@@ -91,6 +91,8 @@ export const MESSAGES: Record<string, (ctx: MsgCtx, msg: any) => void> = {
   },
   "debug": ({ c, ws, now, expel }, msg) => {
     if (!c.world) return;
+    // fork-only (docs/portos-guests.md): a host-admitted guest visit reads no flight recorder (the door's cutoff since it was added, kept)
+    if (c.guestVisit) { ws.send(JSON.stringify({ type: "error", error: "debug history is unavailable during guest visits" })); return; }
     const limit = pageLimit(msg.limit);
     if (msg.script != null) {
       const b = c.world.scripts.inspect(String(msg.script), c.world.sayFloorFor(c));

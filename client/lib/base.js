@@ -57,6 +57,9 @@ const remember = (k, v) => { try { store?.setItem(k, v); } catch { } };
 const picked = globalThis.__ewWorld ?? pickWorld(params, ...rememberedWorlds());
 export const CONFIG = {
   params,
+  // fork-only (docs/portos-guests.md): a host-admitted visitor. No account, no login, no saved name or account taken
+  // or written; the server checks the world admits guests this way.
+  guest: params.get('guest') === '1',
   world: picked.world,
   worldRemembered: picked.remembered,
   spectate: params.has('spectate'),
@@ -69,8 +72,9 @@ export const CONFIG = {
   dev: params.has('dev') || /^(localhost|127\.0\.0\.1|\[::1\])$/.test(globalThis.location?.hostname ?? ''),
 };
 if (params.get('key')) remember('ew-key', CONFIG.token);
-remember('ew-name', CONFIG.name);
-{ let acct = params.get('account') || remembered('ew-account') || '';
+if (!CONFIG.guest) remember('ew-name', CONFIG.name);   // a guest visit keeps the resident's saved name
+if (CONFIG.guest) CONFIG.account = null;
+else { let acct = params.get('account') || remembered('ew-account') || '';
   if (!acct && !/^guest-/.test(CONFIG.name)) acct = CONFIG.name;
   CONFIG.account = acct || null; if (acct) remember('ew-account', acct); }
 

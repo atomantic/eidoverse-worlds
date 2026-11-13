@@ -272,7 +272,8 @@ function admitJoin(c: Client, ws: { send(d: string): void; close(code?: number, 
       const at = agentTokens();
       let account: string | null = auth && c.sub ? c.sub : null;
       let agentName: string | null = null;
-      const proven = accountOf(String(msg.agentToken ?? ""));
+      // fork-only: a guest visit proves no account, by any credential (docs/portos-guests.md)
+      const proven = msg.guest === true ? null : accountOf(String(msg.agentToken ?? ""));
       if (proven && "refused" in proven) {
         ws.send(JSON.stringify({ type: "error", error: proven.refused }));
         c.ws.close?.(4004, "bad agent credential");
@@ -287,7 +288,7 @@ function admitJoin(c: Client, ws: { send(d: string): void; close(code?: number, 
         c.ws.close?.(4004, "reserved name");
         return null;
       }
-      if (!account && TRUST_NAMES) { const keep = typeof msg.account === "string" ? nameAtDoor(msg.account.trim().slice(0, LIMITS.ID_LEN), { typed: false }).name : "";
+      if (!account && TRUST_NAMES && msg.guest !== true) { const keep = typeof msg.account === "string" ? nameAtDoor(msg.account.trim().slice(0, LIMITS.ID_LEN), { typed: false }).name : "";
         account = `local:${(keep || c.id).toLowerCase()}`; }
       if (c.account !== undefined && c.account !== account) {
         ws.send(JSON.stringify({ type: "error", error: "this connection already joined as someone else — reconnect to join as another identity" }));
@@ -591,7 +592,8 @@ const server = Bun.serve({
             return;
           }
           c.heldRejoin = undefined;
-          const auth = c.auth && c.auth.exp > Date.now() ? c.auth : null;
+          const guestVisit = msg.guest === true;
+          const auth = !guestVisit && c.auth && c.auth.exp > Date.now() ? c.auth : null;
           const rendererKey = Boolean(RENDERER_TOKEN) && Boolean(msg.renderer) && String(msg.token ?? "") === RENDERER_TOKEN;
           if (!auth && JOIN_TOKEN && String(msg.token ?? "") !== JOIN_TOKEN && !rendererKey) {
             ws.send(JSON.stringify({ type: "error", error: "bad or missing join token" }));
@@ -619,8 +621,26 @@ const server = Bun.serve({
             }
             c.world = null;
           }
+          if (guestVisit) { c.auth = undefined; c.sub = undefined; }   // nothing this join does may wear the login
           const w = admitJoin(c, ws, msg, auth);
           if (!w) return;
+          c.guestVisit = guestVisit;
+          if (guestVisit) {
+            const wc = (w.log?.live.state().entities?.["@world"]?.c ?? {}) as Record<string, any>;
+            const r = rightsFor(w, c);
+            const why = !c.anonymous ? "a guest visit can't carry an account"
+              : c.spectator || c.renderer ? "a guest visit is embodied, never a watcher or renderer"
+              : r.open ? "this world has no owner to admit guests"
+              : wc["portos/guests"]?.admit !== true ? "this world doesn't admit host guests"
+              : r.rank !== 0 || r.permissions.length || r.gen || r.fly ? "guests here hold more than a visitor may"
+              : null;
+            if (why) {
+              ws.send(JSON.stringify({ type: "error", error: `guest entry refused: ${why}` }));
+              ws.close(4005, "guest admission refused");   // a refused join: the client shows these words, never redials
+              clients.delete(ws);
+              return;
+            }
+          }
           if (w.log && msg.replica !== true && (c.surface ?? "world") === "world") {
             ws.send(JSON.stringify({ type: "error", error: noFoldRefusal(w.name, !!auth && isNativeSession(auth)) }));
             ws.close(4005, "this client doesn't fold the log");

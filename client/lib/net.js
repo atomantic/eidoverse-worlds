@@ -235,6 +235,7 @@ export function sendJoin() {
     ...(rendering && CONFIG.roam ? { roam: true } : {}),
     token: CONFIG.token,
     ...(CONFIG.account ? { account: CONFIG.account } : {}),
+    ...(CONFIG.guest ? { guest: true } : {}),   // fork-only: the host-admitted visitor door (docs/portos-guests.md)
     replica: true,
     session: PAGE_SESSION,
     clock: true,
@@ -477,6 +478,8 @@ let identity;
 let authCfg = null;
 
 async function fetchIdentity() {
+  // fork-only: an explicit host-admitted visitor never adopts a browser account identity (docs/portos-guests.md)
+  if (CONFIG.guest) { identity = null; authCfg = null; return; }
   if (identity !== undefined) return;
   [identity, authCfg] = await Promise.all([
     fetch('/whoami').then((r) => (r.ok ? r.json() : null)).catch(() => null),
@@ -494,7 +497,7 @@ async function fetchIdentity() {
 }
 
 function bounceToLogin() {
-  if (identity || !authCfg?.login || CONFIG.token) return false;
+  if (CONFIG.guest || identity || !authCfg?.login || CONFIG.token) return false;
   if (localStorage.getItem('ew-authed') !== '1') return false;
   const last = Number(sessionStorage.getItem('ew-login-bounce') ?? 0);
   if (Date.now() - last < 60_000) return false;
@@ -924,9 +927,9 @@ async function onSnapshot(msg) {
   const you = nameFromJoinAck(msg.you, { renderer: CONFIG.renderer, spectate: CONFIG.spectate, verified: !!msg.yourSub });
   if (you && you !== CONFIG.name && !msg.renameRefused) {
     CONFIG.name = you;
-    localStorage.setItem('ew-name', you);
+    if (!CONFIG.guest) localStorage.setItem('ew-name', you);   // a guest visit (fork-only) keeps the resident's saved name
     toast(`you're appearing as “${msg.you}”`, 'info', 8000);
-  } else if (msg.renameRefused) { CONFIG.name = msg.you; localStorage.setItem('ew-name', msg.you);
+  } else if (msg.renameRefused) { CONFIG.name = msg.you; if (!CONFIG.guest) localStorage.setItem('ew-name', msg.you);
     try { const u = new URL(location.href); if (u.searchParams.has('name')) { u.searchParams.set('name', msg.you); history.replaceState(null, '', u); } } catch { } }
   if (lastSeq >= 0) void resyncChatAfter(lastSeq);
   if (typeof msg.throughSeq === 'number' && msg.throughSeq > lastSeq) lastSeq = msg.throughSeq;

@@ -50,6 +50,7 @@ export type Client = {
   joins?: import("./msgrate.ts").MsgBucket;
   heldRejoin?: string;
   heldRejoinTimer?: ReturnType<typeof setTimeout>;
+  guestVisit?: boolean;
   verbQueue?: Promise<void>;
   queued?: number;
   arrivedSeq?: number;
