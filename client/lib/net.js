@@ -363,6 +363,7 @@ export function rejoin() {
   intentionalClose = net.ws ?? true;
   try { net.ws?.close(); } catch { }
   net.joined = false;
+  departed = false;   // an explicit re-entry after leaveWorld()
   connect();
 }
 
@@ -370,6 +371,52 @@ let intentionalClose = false;
 let everJoined = false;
 let worldSaved = false;
 let browserSaved = false;
+// ---- departure (fork-only, docs/portos-frame.md `worldDeparture`) ----
+// A host that opens the next world must first see this one let go: no socket retrying, no redial pending, no request
+// left to land after the visitor is gone. the current protocol queues nothing while offline (sendRequest refuses), so what departure
+// cancels is the redial timer, an in-flight connect (generation), and the live and early sockets.
+let departed = false;
+let connectionGeneration = 0;
+let retryTimer = null;
+/** Every redial goes through here, so departure can cancel the one pending. */
+function scheduleRedial(ms) {
+  clearTimeout(retryTimer);
+  retryTimer = setTimeout(() => { retryTimer = null; void connect().catch((e) => report('reconnect', e)); }, ms);
+}
+/** Stop presence and retries before the host opens another world. Resolves once every socket has closed (3 s cap). */
+export async function leaveWorld() {
+  departed = true;
+  connectionGeneration += 1;
+  clearTimeout(retryTimer); retryTimer = null;
+  clearInterval(clockTimer); clockTimer = null;
+  net.joined = false;
+  net.status = 'departed';
+  bus.emit('net', net);
+  failPending();   // nothing still in flight lands for a visitor who has gone
+  const early = globalThis.__ewEarlySocket;
+  globalThis.__ewEarlySocket = null;
+  const sockets = [...new Set([net.ws, early?.ws].filter(Boolean))];
+  await Promise.all(sockets.map((ws) => new Promise((resolve, reject) => {
+    if (ws.readyState === 3) { resolve(); return; }
+    const closed = () => { clearTimeout(timer); ws.removeEventListener('close', closed); resolve(); };
+    const timer = setTimeout(() => {
+      ws.removeEventListener('close', closed);
+      reject(new Error('World connection did not close.'));
+    }, 3000);
+    ws.addEventListener('close', closed);
+    ws.close(1000, 'Leaving world');
+  })));
+}
+// Browsers can freeze a page instead of destroying it during navigation.
+addEventListener('pagehide', () => { void leaveWorld().catch(() => {}); });
+addEventListener('pageshow', (event) => {
+  if (event.persisted && departed) { departed = false; void connect().catch((e) => report('reconnect', e)); }
+});
+
+let intentionalClose = false;   // false, or the socket whose close rejoin() drives (true: one with no socket to name)
+let everJoined = false;   // has this page been let in at all (a snapshot arrived)
+let worldSaved = false;   // has this join remembered its world yet (rememberWorld)
+let browserSaved = false;   // has this PAGE written the browser's last world (once: see rememberWorld)
 
 /** Has anyone made anything here. An empty world is not remembered, so a bare link doesn't lead back to a world nobody
  *  built in (a join never founds one: a mistyped ?world= is refused, server.ts admitJoin). */
@@ -468,7 +515,11 @@ export function loginUrl() {
 }
 
 export async function connect() {
+  if (departed) return;
+  clearTimeout(retryTimer); retryTimer = null;
+  const generation = ++connectionGeneration;
   await fetchIdentity();
+  if (departed || generation !== connectionGeneration) return;   // left (or re-dialled) while identity was asked
   if (!identity && authCfg?.required && authCfg?.login && !CONFIG.token) {
     location.href = authCfg.login;
     return;
@@ -485,14 +536,15 @@ export async function connect() {
       bus.emit('net', net);
       net.ws = early.ws;
       joinRefusal = null; joinRefused = null;
-      while (early.buffered.length) {
+      while (early.buffered.length && !departed && generation === connectionGeneration) {
         const raw = early.buffered.shift();
         const at = early.arrived?.shift();
         let msg;
         try { msg = JSON.parse(raw); } catch { continue; }
         try { await handle(msg, at); } catch (e) { report(`net ${msg.type}`, e); }
       }
-      wireSocket(net.ws);
+      if (departed || generation !== connectionGeneration) return;
+      wireSocket(net.ws);   // live delivery takes over (onopen stays the boot script's)
       return;
     }
     if (!early.closeInfo && early.ws.readyState === 2) await new Promise((res) => {
@@ -514,7 +566,11 @@ export async function connect() {
   net.status = 'connecting';
   bus.emit('net', net);
   net.ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
-  net.ws.onopen = () => { sendJoin(); };
+  const current = net.ws;
+  net.ws.onopen = () => {
+    if (departed || current !== net.ws) { current.close(); return; }   // left, or superseded, while it was opening
+    sendJoin();
+  };
   wireSocket(net.ws);
 }
 
@@ -524,6 +580,7 @@ function wireSocket(ws) {
   ws.onerror = () => { /* onclose always follows; nothing useful here */ };
 
   ws.onmessage = async (ev) => {
+    if (departed || ws !== net.ws) return;   // a visitor who left hears nothing more from that world
     let msg;
     try { msg = JSON.parse(ev.data); } catch { return; }
     try { await handle(msg); } catch (e) { report(`net ${msg.type}`, e); }
@@ -545,6 +602,7 @@ function onSocketClosed(ev) {
   const sock = ev?.target ?? null;
   failPending(sock);
   if (sock && net.ws && sock !== net.ws) { if (sock === intentionalClose) intentionalClose = false; return; }
+  if (departed) return;   // a deliberate leave (leaveWorld): never a redial, never a refusal on the splash
   clearInterval(clockTimer); clockTimer = null;
   net.joined = false;
   if (intentionalClose && (intentionalClose === true || intentionalClose === sock || !sock)) { intentionalClose = false; return; }
@@ -571,7 +629,7 @@ function onSocketClosed(ev) {
   if (ev.code === 4011) {
     net.status = 'retrying';
     bus.emit('net', net);
-    setTimeout(connect, redial.next(REDIAL.full));
+    scheduleRedial(redial.next(REDIAL.full));
     return;
   }
   // 4005 = a refused join (docs/reference/WIRE.md): final, except reason "full", which is transient and retried
@@ -581,7 +639,7 @@ function onSocketClosed(ev) {
     if (!waitBoot(text)) toast(text, 'warn', 8000);
     net.status = 'retrying';
     bus.emit('net', net);
-    setTimeout(connect, redial.next(REDIAL.full));
+    scheduleRedial(redial.next(REDIAL.full));
     return;
   }
   if (ev.code === 4005 && joinRefused?.code === 'old-format') {
@@ -612,7 +670,7 @@ function onSocketClosed(ev) {
   }
   net.status = 'retrying';
   bus.emit('net', net);
-  setTimeout(connect, redial.next());
+  scheduleRedial(redial.next()); // back off instead of hammering (cancellable: leaveWorld)
 }
 
 /** One teardown for a departed participant (leave, kick/ban, the reconnect snapshot's roster prune), so the whole
