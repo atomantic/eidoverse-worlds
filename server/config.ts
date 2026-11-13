@@ -3,7 +3,20 @@ import { join, resolve } from "node:path";
 import { totalmem } from "node:os";
 import { envNumber } from "./limits.ts";
 
+import { readFrameOrigin } from "../shared/portosframe.js";
+
 export const PORT = envNumber("PORT", 8940, (n) => Number.isInteger(n) && n >= 0 && n <= 65535);
+export const EMBED_PARENT_ORIGIN = (() => {
+  const raw = process.env.EMBED_PARENT_ORIGIN ?? "";
+  if (!raw) return "";
+  // An exact origin only. A value carrying a path, a query or even a trailing
+  // slash is refused rather than repaired: the browser compares with ===, so a
+  // repaired value would be a silent mismatch at handshake time.
+  const origin = readFrameOrigin(raw);
+  if (origin) return origin;
+  console.log(`  ⚠ EMBED_PARENT_ORIGIN is not an exact http(s) origin — the frame bridge stays OFF: ${raw}`);
+  return "";
+})();
 export const HOST = process.env.HOST ?? "0.0.0.0";
 export const JOIN_TOKEN = process.env.JOIN_TOKEN ?? "";
 export const RENDERER_TOKEN = process.env.RENDERER_TOKEN ?? "";

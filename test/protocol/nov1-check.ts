@@ -42,6 +42,9 @@ const RULES = [
 ];
 // "v1" where it names something that isn't the old protocol: file (or path prefix) → a pattern found in the line, and why
 const UNRELATED = [
+  // fork-only (docs/portos-frame.md): the PortOS frame contract is versioned on its own, and V1 is ITS first version
+  ["shared/portosframe.js", /[Ff]rame-contract V1|frame contract V1/, "the PortOS frame contract's own version (fork-only)"],
+  ["client/lib/portosframe.js", /[Ff]rame-contract V1|frame contract V1/, "the PortOS frame contract's own version (fork-only)"],
   ["server/directory.ts", /directory|v1 → v2|v1 keyed an agent/, "the authority directory's own file format version (v1 → v2), not the protocol"],
   ["shared/seatcore.js", /SEAT_METHOD/, "a seat-measuring method's name"],
   ["server/store-variants.ts", /LOD v1|v1 contract/, "the geometry-LOD contract's version"],

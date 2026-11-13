@@ -2,7 +2,7 @@ import { nameAtDoor } from "./display-names.ts";
 import { existsSync, appendFileSync, readdirSync } from "node:fs";
 import { fileIncludes } from "./durable.ts";
 import { join } from "node:path";
-import { TRUST_NAMES } from "./config.ts";
+import { TRUST_NAMES, EMBED_PARENT_ORIGIN } from "./config.ts";
 import { checkHello, missingFeatures, versionLine } from "../shared/protocol/hello.js";
 import { featureDecision, KNOWN_FEATURES } from "../shared/protocol/features.js";
 const RENAME_COOLDOWN_MS = envNumber("RENAME_COOLDOWN_DAYS", 7) * 86400000;
@@ -821,6 +821,7 @@ console.log(`  worlds:  ${WORLDS_DIR}`);
 { const t = mintSetupToken(); if (t) console.log(`  ${setupLine(t)}`); }
 if (TRUST_NAMES) console.log(`  ⚠ TRUST_NAMES=1: a typed name IS an account here (local:<name>). Private servers only: anyone who can reach ${HOST}:${PORT} can be anyone.`);
 if (!JOIN_TOKEN) console.log("  ⚠ NO JOIN_TOKEN — the server is OPEN. Fine on a tailnet, wrong on a public box.");
+console.log(EMBED_PARENT_ORIGIN ? `  embedded by: ${EMBED_PARENT_ORIGIN}` : "  embedded by: nobody (EMBED_PARENT_ORIGIN unset — the frame bridge is dormant)");
 if (!existsSync(join(ROOT, "client", "node_modules", "three"))) {
   console.log("  ⚠ client/node_modules is MISSING — browsers will hang at the splash. Run: cd client && bun install");
 }
