@@ -696,6 +696,7 @@ function noteStalePresence(id) {
 
 async function handle(msg, at) {
   switch (msg.type) {
+    case 'managed-flies': bus.emit('managed-flies', msg); return;   // fork-only presence (docs/managed-visitors.md)
     case 'snapshot': startClock(); return onSnapshot(msg);
 
     case 'clock': if (msg.t0 !== undefined) noteRoundTrip(msg.t0, msg.t, localNow()); else noteServerTime(msg.t, at); break;

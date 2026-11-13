@@ -26,6 +26,7 @@ import './lib/realize/emitters.js';
 import './lib/realize/pictures.js';
 import './lib/realize/material.js';
 import { tickSounds } from './lib/realize/sounds.js';
+import { updateManagedFlies } from './lib/managed-flies.js';
 import { tickMotion } from './lib/motion.js';
 import { tickLookAt } from './lib/realize/lookats.js';
 import { tickTexts } from './lib/realize/texts.js';
@@ -459,6 +460,7 @@ registerSystem('me-update', (dt, t, now) => {
 });
 registerSystem('bodydrag', (dt, t, now) => updateBodyDrag(dt, now));
 registerSystem('mods', (dt, t, now) => tickMods(dt, now));
+registerSystem('managed-flies', () => updateManagedFlies());  
 registerSystem('remotes', (dt, t, now) => updateRemotes(dt, now));
 registerSystem('gaze', (dt, t, now) => updateGaze(myState.pos, getMe(), CONFIG.name, now));
 initPlates({ camera, canvas, scene, remotes, myPos: () => (getMe() ? myState.pos : null), presenting: () => isPresenting(),

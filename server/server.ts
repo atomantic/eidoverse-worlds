@@ -15,7 +15,8 @@ import { setupLine } from "./setup.ts";
 import { resolveLibFile } from "./libfile.ts";
 import { standingYFromLyingRoot } from "../shared/presencewire.js";
 import { summarizeGlb } from "./geometry.ts";
-import { World, type Client, worlds, getWorld, wireSettledPose, wireRights, authorityNow } from "./world.ts";
+import { World, type Client, worlds, getWorld, wireSettledPose, wireRights, authorityNow, worldExists } from "./world.ts";
+import { createManagedVisitors } from "./managed-visitors.ts";
 import { isWorldSaved } from "./worldlog.ts";
 import { bootNotice, noFoldRefusal, interruptedVisitorText } from "./oldworlds.ts";
 import { warmIndex } from "./worldindex.ts";
@@ -506,6 +507,14 @@ function holdRejoin(c: Client, ws: unknown, raw: string, deliver: (ws: any, raw:
     try { deliver(ws, r, true); } catch (err) { console.error(`[ws] held re-join for ${c.id}`, err); }
   }, wait);
 }
+const managedVisitors = createManagedVisitors({
+  token: process.env.PORTOS_EIDOVERSE_VISITOR_TOKEN ?? '',
+  allowedWorlds: (process.env.PORTOS_EIDOVERSE_VISITOR_WORLDS ?? '').split(',').map((s) => s.trim()).filter(Boolean),
+  exists: worldExists,
+});
+registerSystem({ name: 'managed-visitor-presence', everyMs: 100, fn: () => {
+  if (managedVisitors.enabled()) for (const [id, world] of worlds) world.broadcast(managedVisitors.publicState(id));
+} });
 
 const server = Bun.serve({
   port: PORT,
@@ -518,6 +527,8 @@ const server = Bun.serve({
   // its words; one larger still gets Bun's bare 413.
   maxRequestBodySize: Math.max(128 * 1024 * 1024, 2 * UPLOAD_CAP),
   async fetch(req, srv) {
+    const managed = await managedVisitors.handle(req);
+    if (managed) return managed;
     return route(req, srv);
   },
   websocket: {
