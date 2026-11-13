@@ -527,7 +527,9 @@ const server = Bun.serve({
   // its words; one larger still gets Bun's bare 413.
   maxRequestBodySize: Math.max(128 * 1024 * 1024, 2 * UPLOAD_CAP),
   async fetch(req, srv) {
-    const managed = await managedVisitors.handle(req);
+    // fork-only (docs/managed-visitors.md): the managed visitor host lane answers its own prefix, and nothing else
+    // the peer socket's own address, never a forwarded header: the lane is server-only loopback
+    const managed = await managedVisitors.handle(req, srv.requestIP(req)?.address ?? '');
     if (managed) return managed;
     return route(req, srv);
   },
