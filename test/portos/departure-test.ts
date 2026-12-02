@@ -2,7 +2,7 @@
 // The REAL client/lib/net.js lifecycle with controlled sockets and timers: departure must cancel a queued redial and an
 // in-flight connect, answer requests still in flight, and close the socket before the host opens the next world — not
 // merely hide a body. Every other module net.js imports is a no-op stub derived from its import list; shared/ is real.
-//   BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 bun tools/departure-test.ts
+//   BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 bun test/portos/departure-test.ts
 // Mutation (must go red): drop `clearTimeout(retryTimer)` from leaveWorld(). (connect() guards departure twice, before
 // and after its identity fetch, so dropping either one alone stays green: the other holds.)
 import { strict as assert } from 'node:assert';

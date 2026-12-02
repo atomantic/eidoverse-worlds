@@ -1,6 +1,6 @@
 // Frame-contract V1 policy — the half that is pure data and can therefore be
 // exercised without a renderer, a browser or a socket. The host side of this
-// contract is PortOS's docs/features/eidoverse.md, "Renderer capabilities and
+// contract is PortOS's Eidoverse feature documentation, "Renderer capabilities and
 // frame contract V1"; docs/portos-frame.md carries our end of it. Fork-only
 // (docs/FORK.md): never offered upstream.
 //

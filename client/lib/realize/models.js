@@ -153,8 +153,8 @@ function indexSceneMount(id, to) {
 function createModel(id, ent) {
   const gen = reserve(id, { kind: 'model', model: ent.model });
   entities.set(id, null);
-  maybePlaceholder(id);  
-  syncCompLight(id);     
+  maybePlaceholder(id);
+  syncCompLight(id);
   if (entities.get(id) === null) bus.emit('materialization', { id });
   if (entDist(ent) > residencyRadius(ent)) return;
   scheduleLoad(id, ent, gen);

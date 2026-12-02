@@ -1,6 +1,6 @@
 // Explicit isolated full-sequencer check of the managed visitor lane (fork-only, docs/managed-visitors.md). Never points
 // at an existing world or port: a fresh temp WORLDS_DIR, a world founded there, an unused loopback port.
-//   bun tools/managed-visitors-scratch.ts
+//   bun test/portos/managed-visitors-scratch.ts
 // Ported to the current protocol: the world is founded with tools/world.ts (joining never founds one), the observer joins with the
 // protocol's hello and replica, and waits use wait.ts `until` (no fixed sleeps).
 import { mkdtempSync, rmSync } from 'node:fs';

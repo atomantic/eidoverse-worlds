@@ -448,7 +448,7 @@ function forgetWorld(name) {
 }
 
 function forgetEmptyWorld() {
-  if (CONFIG.spectate || CONFIG.renderer || builtIn(shadowState.st)) return;
+  if (CONFIG.guest || CONFIG.spectate || CONFIG.renderer || builtIn(shadowState.st)) return;
   forgetWorld(CONFIG.world);
 }
 
@@ -549,6 +549,7 @@ export async function connect() {
     if (!early.closeInfo && early.ws.readyState === 2) await new Promise((res) => {
       const prev = early.ws.onclose; early.ws.onclose = (ev) => { try { prev?.(ev); } finally { res(); } }; setTimeout(res, 2000);
     });
+    if (departed || generation !== connectionGeneration) return;
     if (same && early.closeInfo?.code >= 4000) {
       net.status = 'connecting';
       for (const raw of early.buffered) {

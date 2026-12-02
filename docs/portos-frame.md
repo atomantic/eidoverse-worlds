@@ -5,7 +5,7 @@ PortOS install that embeds this client in an iframe. The wire vocabulary names i
 (`portos:connect`, `eidoverse:ready`, `eidoverse:navigate`), the navigable routes
 are sections of PortOS's own interface, and the entity metadata driving the action
 is the `portos/link` component PortOS writes when it projects its world. The
-normative host-side contract is PortOS `docs/features/eidoverse.md`, section
+normative host-side contract is [PortOS Eidoverse docs](https://github.com/atomantic/PortOS/blob/main/docs/features/eidoverse.md), section
 *Renderer capabilities and frame contract V1*.
 
 ## Capabilities
