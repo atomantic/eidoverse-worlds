@@ -1,23 +1,13 @@
-// server/mainknew.ts — which account the main-era server recorded for a NAME, outside the log being
-// translated: what lets a translation bind a name-only owner, and the boot a name-only server ban (moderation.ts), to an account.
-// What main recorded (upstream main ccd5c53f), and what this reads:
-//   - WORLDS_DIR/.principals.json {sub: {name, kind: human|agent, first, last}}: every account a verified door saw, under the
-//     credential's name at its last sighting (server/access.ts notePrincipal; since 10-17). Main's own grant looked a name up
-//     here, case-insensitively, and bound it only on ONE match (verbs.ts resolveName). Read, the same rule.
-//   - every other main-era log in WORLDS_DIR (log.jsonl, or log.original.jsonl once translated in place): the pairs main's
-//     server stamped itself (verbs.ts): a grant's or ban's {id, sub}, genesis roles' sub, a placer {id, sub}, a behaviour's bySub.
-// Not read: .sessions.json (bearer secrets; every verified session also wrote .principals.json), .bans.json (keyed by the
-// name the BANNER typed, its sub from the same lookup; a ban is no reason to bind anyone), .founding.json (timestamps only).
 import fs from "node:fs";
 import path from "node:path";
 
 type Any = any;
 const ACCOUNTISH = /^(human|agent|aid1|local|service):/;
-export type Known = { subs: string[]; from: string[] };   // distinct raw subs main recorded for the name, and where
+export type Known = { subs: string[]; from: string[] };
 
 /** name (any case) → what main recorded for it. `self`: the world being translated (its own log is read by the mapper). */
 export function mainKnowledge(worldsDir: string, { self }: { self?: string } = {}) {
-  const by = new Map<string, Map<string, Set<string>>>();   // lowercased name → sub → sources
+  const by = new Map<string, Map<string, Set<string>>>();
   const note = (name: unknown, sub: unknown, from: string) => {
     if (typeof name !== "string" || !name || typeof sub !== "string" || !ACCOUNTISH.test(sub) || ACCOUNTISH.test(name)) return;
     const k = name.toLowerCase(); let m = by.get(k); if (!m) by.set(k, (m = new Map()));
@@ -25,7 +15,7 @@ export function mainKnowledge(worldsDir: string, { self }: { self?: string } = {
   const pf = path.join(worldsDir, ".principals.json");
   try { if (fs.existsSync(pf)) for (const [sub, p] of Object.entries<Any>(JSON.parse(fs.readFileSync(pf, "utf8")) ?? {}))
     if (p && typeof p.name === "string" && (p.kind === "human" || p.kind === "agent")) note(p.name, sub, ".principals.json"); }
-  catch { /* unreadable: main's own restore started empty too */ }
+  catch { }
   for (const w of fs.existsSync(worldsDir) ? fs.readdirSync(worldsDir).sort() : []) {
     if (w.startsWith(".") || w === self) continue;
     const d = path.join(worldsDir, w); let f = path.join(d, "log.jsonl");

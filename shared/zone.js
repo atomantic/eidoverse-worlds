@@ -1,5 +1,3 @@
-// shared/zone.js — a world's water bodies, dry pockets and physics volumes in world space (zone + water / water-exclusion / physics-volume: componentspec.js),
-// and the waters/airs shared/water.js reads (mediumAt, inBox, waterPath, swimStep). Pure.
 import { worldPose, offChain } from "./protocol/simlayer.js";
 import { qRotate, qConj } from "./rot.js";
 import { waterParams, mediumAt, waveHeight, inBox, excludes, MAX_WATER, MAX_AIR } from "./water.js";
@@ -24,7 +22,7 @@ export function zonesOf(st, { poseOf = (id) => worldPose(st, id) } = {}) {
     const size = c.zone.size.map((x, i) => Math.abs(x) * scale[i]);
     const toLocal = (p) => qRotate(qConj(q), [p[0] - center[0], p[1] - center[1], p[2] - center[2]]);
     const priority = Number.isInteger(c.zone.priority) ? c.zone.priority : 0;
-    if (wet) {   // a body's box is in its own frame (toLocal, as a pocket's); its surface stays level: the level or its top
+    if (wet) {
       const zoneTop = center[1] + size[1] / 2, bottom = center[1] - size[1] / 2;
       const top = fin(c.water.level) ? Math.max(bottom, Math.min(zoneTop, center[1] + c.water.level * scale[1])) : zoneTop;
       bodies.push({ id, global: false, priority, water: c.water, center, size, q, toLocal, top, bottom });
@@ -37,7 +35,8 @@ export function zonesOf(st, { poseOf = (id) => worldPose(st, id) } = {}) {
 }
 
 /** The physics volumes (componentspec physics-volume on a box or global zone; Godot Area3D's overrides) in world space, in the
- *  order they apply (cmp: the last one a point is in wins): [{id, global, priority, kind, factor, toLocal, size}]. */
+ *  order they apply (cmp: the last one a point is in wins): [{id, global, priority, kind, factor, modes, toLocal, size}]
+ *  (a global one has no toLocal or size; modes null = every mode). */
 export function physicsVolumesOf(st, { poseOf = (id) => worldPose(st, id) } = {}) {
   const out = [];
   for (const id of Object.keys(st?.entities ?? {})) {
@@ -89,14 +88,14 @@ export function waterBox(w) {
   return { min: w.center.map((v, i) => v - h[i]), max: w.center.map((v, i) => v + h[i]) };
 }
 
-/** A water's heading (rad about +Y): the surface mesh turns by it (client/lib/watervolumes.js), its waves stay in world space. */
+/** A water's heading (rad about +Y): the surface mesh turns by it (client/lib/realize/watervolumes.js), its waves stay in world space. */
 export const headingOf = (q) => { const x = qRotate(q ?? [0, 0, 0, 1], [1, 0, 0]); return Math.atan2(-x[2], x[0]); };
 
 const AT_WORLD = { id: "@world", priority: -Infinity };
 const worldFlow = (f, q) => (!Array.isArray(f) || !f.every(fin) ? null : f.length === 2 ? (q ? qRotate(q, [f[0], 0, f[1]]) : [f[0], 0, f[1]]) : f.length === 3 ? (q ? qRotate(q, f) : [...f]) : null);
 /** The one reader of the combine law (the highest-priority body containing p decides, @world's level lowest of all; a pocket
  *  beats every body at or below its priority, @world's included): {medium: "water" | "air", level, flow, body, priority} at p.
- *  level is the surface's world y there (its waves at `time`), flow world-frame m/s; in air, all three are null. */
+ *  level is the surface's world y there (its waves at `time`), flow world-frame m/s; in air, everything but medium is null. */
 export function mediumOf(p, zones, { time = 0, volumes = waterVolumes(zones) } = {}) {
   const w = mediumAt(p, volumes.waters, volumes.airs, time);
   if (w) return { medium: "water", level: waveHeight(w, p[0], p[2], time), flow: worldFlow(w.flow, w.q), body: w.id, priority: w.priority };
@@ -105,15 +104,15 @@ export function mediumOf(p, zones, { time = 0, volumes = waterVolumes(zones) } =
   return { medium: "air", level: null, flow: null, body: null, priority: null };
 }
 
-/** @world's level at p as the client's walk and level dive read it: `level`, unless mediumOf says the point (at most the
- *  surface) is dry: a pocket that keeps @world's water out. No pockets, no change. */
+/** @world's level at p as the client's walk and level dive read it: `level`, or null where the point (lowered to the
+ *  surface if above it) is in a pocket that keeps @world's water out. No pockets, no change. */
 export function worldLevelAt(p, zones, level, { volumes = waterVolumes(zones) } = {}) {
   if (!fin(level)) return null;
-  const q = [p[0], Math.min(p[1], level), p[2]];   // only a pocket keeping @world out decides: a thing's water there is its own reader's
+  const q = [p[0], Math.min(p[1], level), p[2]];
   return volumes.airs.some((a) => inBox(q, a) && excludes(a, AT_WORLD)) ? null : level;
 }
 
-/** What the GPU fog reads (client/lib/watervolumes.js): the highest `maxWater` bodies (slots 1.., slot 0 @world's level), the
+/** What the GPU fog reads (client/lib/realize/watervolumes.js): the highest `maxWater` bodies (slots 1.., slot 0 @world's level), the
  *  last `maxAir` pockets, and each pocket's mask of the slots it clears (bit 0 the level, bit i+1 waters[i]): excludes(). */
 export function fogSlots({ waters = [], airs = [] } = {}, { maxWater = MAX_WATER, maxAir = MAX_AIR } = {}) {
   const ws = waters.slice(-maxWater), as = airs.slice(-maxAir);
@@ -121,7 +120,6 @@ export function fogSlots({ waters = [], airs = [] } = {}, { maxWater = MAX_WATER
   return { waters: ws, airs: as, masks };
 }
 
-// the components and change kinds a rebuild of the bodies reads (client/lib/watervolumes.js; state.js's events)
 const READS = new Set(["zone", "water", "water-exclusion", "physics-volume", "disabled"]);
 /** Does a world change touch what zonesOf read? `entities`: the view's (state.st.entities); `owners`: the ids that held a body
  *  or an exclusion at the last build (a removed one still counts). */
@@ -132,7 +130,7 @@ export function zoneChangeTouches(ev, entities, owners) {
   const { what, comp: name } = ev; if (what === "comp" && !READS.has(name)) return false;
   const id = ev.id; if (owners.has(id)) return true;
   const c = entities?.[id]; if (c && (c.zone || c.water || c["water-exclusion"] || c["physics-volume"])) return true;
-  for (const v of owners) for (let p = entities?.[v]?.parent?.to, n = 0; p && n < 33; p = entities?.[p]?.parent?.to, n++) if (p === id) return true;   // a carrier above one
+  for (const v of owners) for (let p = entities?.[v]?.parent?.to, n = 0; p && n < 33; p = entities?.[p]?.parent?.to, n++) if (p === id) return true;
   return false;
 }
 
@@ -156,7 +154,7 @@ export function lookOf(st, sky, { poseOf = (id) => worldPose(st, id) } = {}) {
   for (const id of Object.keys(st?.entities ?? {}).sort()) { const L = st.entities[id].c.light;
     if (id === "@world" || L?.kind !== "directional" || offChain(st, id)) continue;
     const sunPose = poseOf(id); if (!sunPose) continue;
-    const t = qRotate(sunPose.q ?? [0, 0, 0, 1], [0, 0, 1]);   // it shines along its -Z, so the sun stands along its +Z
+    const t = qRotate(sunPose.q ?? [0, 0, 0, 1], [0, 0, 1]);
     sun = { id, color: Number.isInteger(L.color) ? L.color : 0xffffff, intensity: fin(L.intensity) ? L.intensity : 3, toward: t }; break; }
   return { gradient, sun };
 }

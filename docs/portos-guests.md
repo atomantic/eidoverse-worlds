@@ -46,6 +46,6 @@ navigation message as other PortOS objects (docs/portos-frame.md). The embedding
 resolves the destination and owns admission; the renderer never receives a peer URL to
 follow from scene data.
 
-Verification: `bun tools/protocol/guest-entry-check.ts` (a real scratch sequencer:
+Verification: `bun test/protocol/guest-entry-check.ts` (a real scratch sequencer:
 door key, opt-in, the downgrade of an account's typed name and an agent's credential,
 arrival-only chat, edit and debug refusal, raised guests, spectating).

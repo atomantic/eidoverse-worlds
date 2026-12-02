@@ -1,6 +1,3 @@
-// shared/blast.js — the `force` request's arithmetic (R 10-28, item 4: /boom restored): a radial blast's bounds and its
-// linear falloff to the rim. Pure. The authority applies it (bodyverbs.js force): bodies through the body gate, loose
-// things through the punt. See BLAST in physconst.js for the numbers.
 import { BLAST } from "./protocol/physconst.js";
 
 const clamp = (v, b) => { const n = v === undefined ? b.dflt : Number(v); return Number.isFinite(n) ? Math.min(b.max, Math.max(b.min, n)) : null; };

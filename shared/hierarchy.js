@@ -1,21 +1,3 @@
-// hierarchy — the scene tree as a pure function of the fold (design §3
-// "Children", §5 "Left: Hierarchy"). Dependency-free beyond shared/rot.js;
-// read by the desktop Hierarchy panel, its VR quad, the inspector's Parent
-// field and the agent's `inspect` / `hierarchy` tools.
-//
-// `world` is the fold's entities map ({ id: record }) — state.st.entities in
-// the browser, the agent's folded records in mcpl. A record's `parent`
-// ({ to, socket?, offset?, yaw?, q? }) is the only edge.
-//
-// A child's transform is LOCAL to its parent, exactly as the renderer
-// realizes it (client/lib/realize/models.js execMount): the child is added
-// to its carrier's Object3D, so
-//   position = parent.offset ?? socket.pos ?? [0,0,0]   (carrier frame)
-//   rotation = parent.q ?? R_y(parent.yaw ?? socket.yaw ?? 0)
-//   scale    = the child's own `scale` (the carrier's scale multiplies it)
-// and while mounted the fold's `pos`/`q` on the child are its pre-mount pose,
-// unused until a dismount stamps a new one.
-
 import * as OP from './requests.js';
 import { enc } from './protocol/names.js';
 import { scale3, scaleWire, entScale } from './scale3.js';
@@ -25,20 +7,16 @@ import { socketRole } from './sockbody.js';
 import { r9 } from './protocol/round.js';
 import { modelWord } from './eido.js';
 
-/** A pure turn about +Y (no tilt): such an orientation travels as a bare yaw. */
 const upright = (q) => Math.abs(q[0]) < 1e-9 && Math.abs(q[2]) < 1e-9;
 
-/** The socket a mount names, resolved on its carrier — or null. Only a record in the old spelling has one: an imported old-protocol fold's
- *  (tools/protocol/import-v1/fold.js, which authority-check's M checks draw old-protocol logs by) and a blueprint's own published parts
- *  (blueprint.js). A live record's socket is a child entity, and its mount names that entity (PLAN-sockets-entities). */
+/** The socket a mount names, resolved on its carrier, or null. Only old-spelling records have one (imported folds via
+ *  tools/import-v1/fold.js, which test/protocol/sweep.ts reads through localOf); a live record's socket is a child entity. */
 export function socketOf(world, rel) {
   if (!rel?.socket) return null;
   const s = world?.[rel.to]?.sockets?.[rel.socket];
   return s && typeof s === 'object' ? s : null;
 }
 
-/** Is `rel.to` a carrier this record actually rides (present in the world)?
- *  The renderer leaves a child whose carrier is missing where the fold put it. */
 const ridden = (world, ent) => !!ent?.parent?.to && !!world?.[ent.parent.to];
 
 /** An entity's LOCAL transform: its own pose for a root, the mount's for a
@@ -80,10 +58,8 @@ export function worldPose(world, id) {
   const ent = world?.[id];
   if (!ent) return null;
   const ids = [id, ...ancestors(world, id)].reverse();
-  // the top of the chain is a root: its own pose IS its world pose ({} = "treat as root": no carrier lookups)
   const chain = ids.map((k, i) => { const L = localOf(world[k], i === 0 ? {} : world); return { pos: L.pos, q: L.q ?? qFromYaw(L.yaw), scale: L.scale }; });
   if (chain.length === 1) return chain[0];
-  // a scale is one number or [x,y,z] (shared/scale3.js)
   const w = composePose(chain.map((L) => ({ ...L, scale: scale3(L.scale) })));
   return { ...w, scale: scaleWire(w.scale) };
 }
@@ -119,9 +95,9 @@ export function childrenOf(world, id) {
 export function kindHint(ent) {
   if (!ent) return '?';
   const c = ent.c ?? ent;
-  const words = [typeof c.model === 'string' ? modelWord(c.model).split('_').slice(0, 3).join(' ') : null,   // an address: the word for it, never its hex (shared/eido.js)
+  const words = [typeof c.model === 'string' ? modelWord(c.model).split('_').slice(0, 3).join(' ') : null,
     isMeshBag(c.mesh) ? c.mesh.shape : null, lightOf(c) ? 'light' : null,
-    c.socket && typeof c.socket === 'object' && !Array.isArray(c.socket) ? socketRole(c) : null].filter(Boolean);   // what a socket is for: station, snap or attach (never stored)
+    c.socket && typeof c.socket === 'object' && !Array.isArray(c.socket) ? socketRole(c) : null].filter(Boolean);
   return words.length ? words.join(' + ') : 'empty';
 }
 
@@ -130,7 +106,6 @@ export function kindHint(ent) {
  *  its members from the tree). */
 export function treeOf(world) {
   const kids = new Map(); const roots = [];
-  // ordered by the name a person sees, numbers as numbers (R 10-10: 'domino 11, domino 12, domino 3')
   const nm = (id) => { const l = world[id]?.label; return typeof l === 'string' && l ? l : id; };
   const order = Object.keys(world ?? {}).sort((a, b) => nm(a).localeCompare(nm(b), 'en', { numeric: true, sensitivity: 'base' }) || (a < b ? -1 : a > b ? 1 : 0));
   for (const id of order) {
@@ -171,16 +146,14 @@ export function treeRows(world, { collapsed = new Set(), matches = null, extra =
   return rows;
 }
 
-/** Parent `id` under `to` (or make it a root when `to` is null) WHERE IT STANDS: the authority requests (shared/requests.js)
- *  for the Hierarchy's drag, the Parent card and the agent's edit. Its world pose is kept: under a parent the transform
- *  becomes local to it (pos, q and scale: the renderer composes a child's scale with its carrier's); as a root it is the
- *  world pose. One gesture, one batch, one act — the authority's undo is the way back. Locks are the authority's to ask about. */
+/** The requests (shared/requests.js) that parent `id` under `to` (or make it a root when `to` is null) WHERE IT STANDS:
+ *  its world pose is kept, so the transform becomes local under a parent and world as a root. One batch, one undo step. */
 export function parentOps(world, id, to) {
   const errors = [];
   const ent = world?.[id];
   if (!ent) return { ops: [], errors: [`${id} is not in the world`] };
   to = to == null || to === '' ? null : String(to);
-  const was = ent.parent?.to ?? null;   // a carrier that is gone still counts: unparenting clears the dangling edge
+  const was = ent.parent?.to ?? null;
   if (to === was) return { ops: [], errors: [to ? `${id} is already under ${to}` : `${id} already has no parent`] };
   if (to && !world[to]) return { ops: [], errors: [`no ${to} here to parent under`] };
   const cyc = cycleRefusal(world, id, to);

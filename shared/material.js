@@ -1,13 +1,3 @@
-// material — what a `material` component MEANS: an image on a NAMED node of the thing's model (glTF's material
-// baseColorTexture, Godot's surface_material_override). A standalone image is a picture (shared/picture.js); R 10-27: two
-// shapes, no overlap. Shared by the browser host (client/lib/materialcomp.js), the door and every reader.
-//
-//   material {node, texture, description?, lit?}
-//   comp {id, type: "material", data: null}          # the node wears its own material again
-//
-// `texture` is a picture's source, by the same rule (shared/mediasrc.js); `node` is a node's name as its file spells it
-// (measure lists them). The host clones that node's material, textures the clone and restores the original on removal.
-
 import { mediaTier } from './mediasrc.js';
 import { graphemes, graphemeList, quoted } from './text.js';
 import { PICTURE_LIT, PICTURE_DESCRIPTION_MAX } from './picture.js';

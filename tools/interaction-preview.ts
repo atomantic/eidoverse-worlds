@@ -3,7 +3,7 @@
 // parent page that speaks the frame contract with allow="gamepad". Open the printed URL, walk to the pod, press E, the
 // pad's X / □, or tap its prompt, and read the status line. Ctrl-C stops everything.
 //   bun tools/interaction-preview.ts
-// Ported to the current protocol: worlds are founded with tools/protocol/world.ts (joining never founds one), the seed joins with the protocol's
+// Ported to the current protocol: worlds are founded with tools/world.ts (joining never founds one), the seed joins with the protocol's
 // hello and replica, and the pod is created by request as a `mesh` box (no asset library needed) carrying `portos/link`
 // {route: "/eidoverse", action: "visit"} and an ordinary reaction, so the standalone renderer offers a logged use.
 import { mkdtemp } from 'node:fs/promises';
@@ -25,7 +25,7 @@ const scratch = await mkdtemp(join(tmpdir(), 'eidoverse-interaction-'));
 const env = { ...process.env, WORLDS_DIR: scratch, OPT_DIR: join(scratch, 'opt'), SKIP_OPT_SWEEP: '1', HOST: '127.0.0.1',
   JOIN_TOKEN: key, TRUST_NAMES: '1', WORLD_INSTANCE_NONCE: instance, EMBED_PARENT_ORIGIN: parentOrigin };
 for (const world of ['interaction-a', 'interaction-b']) {
-  const r = Bun.spawnSync([process.execPath, 'tools/protocol/world.ts', 'found', world, '--owner', 'fixture-author'], { cwd: root, env });
+  const r = Bun.spawnSync([process.execPath, 'tools/world.ts', 'found', world, '--owner', 'fixture-author'], { cwd: root, env });
   if (r.exitCode !== 0) throw new Error(`could not found ${world}: ${r.stderr.toString()}`);
 }
 const child = Bun.spawn([process.execPath, 'server/server.ts'], { cwd: root, env: { ...env, PORT: '8993' }, stdout: 'ignore', stderr: 'inherit' });

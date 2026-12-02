@@ -1,13 +1,3 @@
-// server/operators.ts — who operates this server (SERVER_OPERATORS), by ACCOUNT only (security review 10-06 C3).
-// A server operator holds the door's repair powers (access, roles) in every world through `operator-repair` (gate.js operatorRepairs), the
-// unban path of last resort; ordinary requests carry only their role. So the list names proven accounts —
-// "human:discord:<id>", "agent:token:<id>", "aid1:<iss>:<sub>" — never a display name, which anyone can type.
-// An entry with no ":" is refused loudly at boot, never silently ignored: an operator who THINKS they listed themselves must
-// find out now. The server still boots with the good entries (review full-260 L10: refusing boot locked everyone out of every
-// world), and with none left it mints the setup link as a server with no operator does.
-// WORLD_ADMIN is the legacy name, read and merged for one release with a warning (R 10-27; docs/TRANSLATING-OLD-WORLDS.md).
-// First run (R 10-28): with no operator at all, the server mints a one-use setup link; whoever claims it signed in (a browser's session, or an
-// agent's Bearer by POST) becomes the operator, stored in OPERATORS_FILE and merged with the env at every boot (docs/TRANSLATING-OLD-WORLDS.md, "Becoming the operator").
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomBytes, createHash, timingSafeEqual } from "node:crypto";
@@ -18,7 +8,7 @@ import { writePrivate } from "./fsutil.ts";
 export const OPERATORS_FILE = join(WORLDS_DIR, ".operators.json");
 const list = (v: string | undefined) => (v ?? "").split(",").map((s) => s.trim()).filter(Boolean);
 const current = list(process.env.SERVER_OPERATORS), legacy = list(process.env.WORLD_ADMIN);
-let unreadable: string | null = null;   // an operators file that doesn't parse: kept aside (claimSetup) before it is ever replaced
+let unreadable: string | null = null;
 const stored: string[] = existsSync(OPERATORS_FILE) ? (() => {
   try { const j = JSON.parse(readFileSync(OPERATORS_FILE, "utf8")); return Array.isArray(j?.operators) ? j.operators.map(String) : []; }
   catch (e) { unreadable = readFileSync(OPERATORS_FILE, "utf8");
@@ -39,8 +29,7 @@ export const OPERATORS: Set<string> = new Set(raw);
 /** Is this connection's proven account a server operator here? */
 export const isOperator = (account: string | null | undefined): boolean => !!account && OPERATORS.has(account);
 
-// ---- the first-run setup link: in memory only, one use, never logged but in the one boot line ----
-let setupToken: Buffer | null = null;   // its sha256: equal-length, constant-time compare
+let setupToken: Buffer | null = null;
 const digest = (s: string) => createHash("sha256").update(s).digest();
 /** At boot: no operator → a fresh token (256 bits) to print once; else null and none exists. */
 export function mintSetupToken(): string | null {
