@@ -83,6 +83,6 @@ through `main` instead, and re-merging them only manufactures conflicts.
 
 `git config rerere.enabled true` is worth setting: the same handful of
 conflicts (client/main.js system registration, server/config.ts exports, and the
-suite rows in tools/protocol/suites.ts) recur on every sync, and rerere replays them.
-docs/GATE-MANIFEST.md is generated: on a conflict take either side and regenerate it
-(`bun tools/protocol/run.ts --manifest` replaces its generated block; `--check-manifest` confirms).
+suite rows in test/gate/suites.ts) recur on every sync, and rerere replays them.
+docs/contributing/GATE-MANIFEST.md is generated: on a conflict take either side and regenerate it
+(`bun test/gate/run.ts --manifest` replaces its generated block; `--check-manifest` confirms).

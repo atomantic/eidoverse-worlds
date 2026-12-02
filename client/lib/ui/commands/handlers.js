@@ -37,8 +37,8 @@ import * as OP from '../../../../shared/requests.js';
 import { canonicalPoint, CONTACT_POINTS } from '../../../../shared/contact.js';
 import { TOUCH_GAP } from '../../../../shared/reachwire.js';
 import { panelAlpha, setPanelAlpha } from '../stylepanel.js';
-import { readFrameIdentityName } from '../../../shared/portosframe.js';   // fork-only: /name under a PortOS host
-import { portosSession, requestIdentityRename } from '../portosframe.js';
+import { readFrameIdentityName } from '../../../../shared/portosframe.js';   // fork-only: /name under a PortOS host
+import { portosSession, requestIdentityRename } from '../../portosframe.js';
 
 register('help', () => toggleHelp());
 register('flight', () => { for (const line of flightReport().split('\n')) logChat('*', line); });

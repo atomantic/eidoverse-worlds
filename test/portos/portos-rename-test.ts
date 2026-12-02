@@ -1,21 +1,21 @@
 // portos-rename-test.ts — /name under a PortOS host (fork-only, docs/portos-frame.md identityRenameRequest), through the
-// REAL /name handler (commands/handlers.js, commands/registry.js). The frame bridge is a controllable stand-in; every
+// REAL /name handler (ui/commands/handlers.js, ui/commands/registry.js). The frame bridge is a controllable stand-in; every
 // other client module the handler imports is a no-op stub derived from its import list. shared/ is real.
-//   BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 bun tools/portos-rename-test.ts
+//   BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 bun test/portos/portos-rename-test.ts
 import { strict as assert } from 'node:assert';
 import { mock } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resolve, relative, sep } from 'node:path';
 
 const base = resolve(import.meta.dir, '../../client/lib') + sep;
-const REAL = new Set(['commands/handlers.js', 'commands/registry.js']);
+const REAL = new Set(['ui/commands/handlers.js', 'ui/commands/registry.js']);
 const chat: string[] = [];
 const staged: string[] = [];
 const host = { session: false, renames: false };
 const CONFIG: any = { name: 'resident', guest: false };
 const overrides: Record<string, Record<string, unknown>> = {
   'base.js': { CONFIG, bus: { on() {}, emit() {} }, report() {} },
-  'chat.js': { logChat: (_who: string, s: string) => { chat.push(String(s)); } },
+  'ui/chat.js': { logChat: (_who: string, s: string) => { chat.push(String(s)); } },
   'portosframe.js': {
     portosSession: () => host.session,
     requestIdentityRename: (n: string) => { if (!host.session || !host.renames) return false; staged.push(n); return true; },
@@ -42,8 +42,8 @@ for (const [file, names] of wanted) {
   Object.assign(exports, overrides[file] ?? {});
   mock.module(resolve(base, file), () => exports);
 }
-await import('../../client/lib/commands/handlers.js');
-const { dispatch, COMMANDS } = await import('../../client/lib/commands/registry.js');
+await import('../../client/lib/ui/commands/handlers.js');
+const { dispatch, COMMANDS } = await import('../../client/lib/ui/commands/registry.js');
 const last = () => chat.at(-1) ?? '';
 
 // standalone: the current protocol's own answer, nothing crosses a frame

@@ -332,11 +332,23 @@ time.
 | role-grammar | main | `test/shared/role-grammar-test.ts` | bun | 0.3 s | 180 s |
 | rot | main | `test/shared/rot-test.ts` | bun | 0.1 s | 180 s |
 | one-binding | main | `test/client/one-binding-test.ts` | bun | 0.3 s | 180 s |
+| portos-frame | main | `test/portos/portos-frame-test.ts` | bun | ? | 300 s |
+| portos-frame-dom | main | `test/portos/portos-frame-dom-test.ts` | bun | ? | 300 s |
+| departure | main | `test/portos/departure-test.ts` | bun | ? | 300 s |
+| portos-rename | main | `test/portos/portos-rename-test.ts` | bun | ? | 300 s |
+| guest-entry | main | `test/protocol/guest-entry-check.ts` | bun | ? | 300 s |
+| managed-visitors | main | `test/portos/managed-visitors-scratch.ts` | bun | ? | 300 s |
+| client-parse | main | `test/client/client-parse-check.ts` | bun | ? | 300 s |
 | reexport-binding | main | `test/client/reexport-binding-test.mjs` | bun | 0.3 s | 180 s |
 | wiring | main | `test/client/wiring-check.ts` | bun | 0.2 s | 180 s |
 | onepose | main | `test/protocol/onepose-check.ts` | bun | 0.3 s | 180 s |
 | helm-leave | main | `test/client/helm-leave-test.ts` | bun | 0.2 s | 180 s |
 | dismount-height | main | `test/client/dismount-height-test.ts` | bun | 0.2 s | 180 s |
+| ground-sit | main | `test/client/ground-sit-test.ts` | bun | ? | 300 s |
+| input | main | `test/shared/input-test.ts` | bun | ? | 300 s |
+| input-dom | main | `test/client/input-dom-test.ts` | bun | ? | 300 s |
+| limp-input | main | `test/client/limp-input-test.ts` | bun | ? | 300 s |
+| escape-priority | main | `test/client/escape-priority-test.ts` | bun | ? | 300 s |
 | latestread | main | `test/client/latestread-test.ts` | bun | ? | 300 s |
 | chat-mention-insert | main | `test/client/chat-mention-insert-test.ts` | bun | ? | 300 s |
 | chat-mention | main | `test/client/chat-mention-test.mjs` | bun | ? | 300 s |
@@ -664,6 +676,7 @@ time.
 | vrmic-exec | browser | `test/client/vrmic-exec-test.mjs` | Chromium | 0.5 s | 180 s |
 | xr-nullfb | browser | `test/client/xr-nullfb-test.mjs` | Chromium | 0.3 s | 180 s |
 | point-shadow-leak | browser | `test/client/point-shadow-leak-test.mjs` | Chromium | ? | 300 s |
+| loading-recovery | browser | `test/client/loading-recovery-probe.mjs` | Chromium | ? | 300 s |
 | clone-discard | browser | `test/client/clone-discard-check.ts` | Chromium | ? | 300 s |
 | client-tools | browser | `test/harness/run-client.ts --import-only --skip-suites --strict-env` | Chromium | 202 s | 1010 s |
 <!-- END GENERATED -->

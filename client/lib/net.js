@@ -368,10 +368,6 @@ export function rejoin() {
   connect();
 }
 
-let intentionalClose = false;
-let everJoined = false;
-let worldSaved = false;
-let browserSaved = false;
 // ---- departure (fork-only, docs/portos-frame.md `worldDeparture`) ----
 // A host that opens the next world must first see this one let go: no socket retrying, no redial pending, no request
 // left to land after the visitor is gone. the current protocol queues nothing while offline (sendRequest refuses), so what departure
@@ -428,7 +424,7 @@ export const builtIn = (st) => {
 };
 
 function rememberWorld() {
-  if (worldSaved || CONFIG.spectate || CONFIG.renderer || !builtIn(shadowState.st)) return;
+  if (worldSaved || CONFIG.guest || CONFIG.spectate || CONFIG.renderer || !builtIn(shadowState.st)) return;
   worldSaved = true;
   if (loggedOutElsewhere()) return;
   try { sessionStorage.setItem(TAB_WORLD_KEY, CONFIG.world); } catch { /* private mode */ }

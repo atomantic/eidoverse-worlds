@@ -1,5 +1,5 @@
-// tools/protocol/guest-entry-check.ts — the host-admitted guest door (fork-only, docs/portos-guests.md), against a real
-// sequencer. Scratch port, scratch WORLDS_DIR, its own tokens.json; never 8968/8970. usage: bun tools/protocol/guest-entry-check.ts
+// test/protocol/guest-entry-check.ts — the host-admitted guest door (fork-only, docs/portos-guests.md), against a real
+// sequencer. Scratch port, scratch WORLDS_DIR, its own tokens.json; never 8968/8970. usage: bun test/protocol/guest-entry-check.ts
 //   G1  /version advertises capabilities.guestEntry
 //   G2  the door key still applies to a guest
 //   G3  a world whose owner hasn't opted in (@world portos/guests {admit: true}) refuses the guest door
@@ -28,7 +28,7 @@ const DOOR = "test-door";
 const env = (extra = {}) => ({ ...process.env, WORLDS_DIR: W, OPT_DIR: path.join(root, "opt"), SKIP_OPT_SWEEP: "1", HOST: "127.0.0.1",
   BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0", JOIN_TOKEN: DOOR, SERVER_OPERATORS: "", AGENT_TOKENS_PATH: TOK, SESSIONS_PATH: path.join(root, "sessions.json"),
   TRUST_NAMES: "1", ...extra });
-const tool = (args) => { const r = Bun.spawnSync(["bun", "tools/protocol/world.ts", ...args], { cwd: ENGINE, env: env() }); return { code: r.exitCode, out: r.stdout.toString() + r.stderr.toString() }; };
+const tool = (args) => { const r = Bun.spawnSync(["bun", "tools/world.ts", ...args], { cwd: ENGINE, env: env() }); return { code: r.exitCode, out: r.stdout.toString() + r.stderr.toString() }; };
 async function start() {
   const port = freePort(9610);
   const logf = path.join(root, `srv-${port}.log`);

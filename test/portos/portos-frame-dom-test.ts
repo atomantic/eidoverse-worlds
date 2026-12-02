@@ -37,7 +37,8 @@ mock.module(`${base}xr/xrask.js`, () => ({ xrActive: () => false }));
 mock.module(`${base}ui/plainwords.js`, () => ({ nameOf: (id: string) => id, plain: (w: string) => w }));
 mock.module(`${base}net.js`, () => ({ sendRequest: async () => ({ ok: true }) }));
 mock.module(`${base}thingphysics.js`, () => ({ requestWithBody: async (_v: string, a: any) => { uses.push(`${a.id}:${a.action}`); return { ok: true }; } }));
-mock.module(`${base}ui/ui.js`, () => ({ flashHint() {} }));
+mock.module(`${base}ui/ui.js`, () => ({ flashHint() {}, isOverlayOpen: () => false }));
+mock.module(`${base}player/input.js`, () => ({ usePrompt: () => 'E' }));
 mock.module(`${base}ui/markup.js`, () => ({ html: (s: TemplateStringsArray, ...v: unknown[]) => String.raw({ raw: s }, ...v) }));
 
 const { requestIdentityRename, setDepartureHandler, portosSession } = await import('../../client/lib/portosframe.js');
