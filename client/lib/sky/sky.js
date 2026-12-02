@@ -964,7 +964,8 @@ async function renderSkyMesh(a) {
   const { SkyMesh } = await import('three/addons/objects/SkyMesh.js');
   if (!skyMesh) {
     skyMesh = new SkyMesh();
-    skyMesh.scale.setScalar(280);
+    skyMesh.scale.setScalar(10000);
+    skyMesh.position.copy(camera.getWorldPosition(_skyEye));
     skyMesh.material.fog = false;
     skyMesh.userData.noCamCollide = true;
     scene.add(skyMesh);
@@ -1027,7 +1028,11 @@ function applyTuning(a, day, warmth = Math.pow(1 - day, 1.5), sunPos = null, sky
 
 let lastClockTick = 0;
 let updateFailures = 0;
+// the eye's world position: in XR the camera is a child of the rig, so camera.position is only the head's offset in it
+// (the baked dome reads it the same way, sky_baked.js updateBakedDome)
+const _skyEye = new THREE.Vector3();
 export function updateSky(nowMs, t) {
+  if (skyMesh) skyMesh.position.copy(camera.getWorldPosition(_skyEye));
   if (impl === 'eidoverse' && skyApi?.update) {
     try {
       const r = skyApi.update(t);
