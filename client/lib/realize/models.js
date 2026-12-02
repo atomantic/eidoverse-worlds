@@ -14,7 +14,7 @@ import { compKeys } from '../../../shared/protocol/view.js';
 import { encName } from '../../../shared/protocol/names.js';
 import { state, onWorldChange } from '../state.js';
 import { schedule, cancelOwner } from '../render/scheduler.js';
-import { planReconcile, bandForDistance, mountsTouching, collisionOwnedElsewhere, modelOf, offIn, readMesh, meshKeyOf } from './models_field.js';
+import { planReconcile, bandForDistance, mountsTouching, collisionOwnedElsewhere, modelOf, offIn, readMesh, meshKeyOf, loadStatus } from './models_field.js';
 import { prepareMaterial } from '../render/materials.js';
 import { discardObject } from '../render/discard.js';
 import { tracked, reserve, regen, untrack, release } from './lifecycle.js';
@@ -153,20 +153,26 @@ function indexSceneMount(id, to) {
 function createModel(id, ent) {
   const gen = reserve(id, { kind: 'model', model: ent.model });
   entities.set(id, null);
-  maybePlaceholder(id);
-  syncCompLight(id);
+  maybePlaceholder(id);  
+  syncCompLight(id);     
+  if (entities.get(id) === null) bus.emit('materialization', { id });
   if (entDist(ent) > residencyRadius(ent)) return;
   scheduleLoad(id, ent, gen);
 }
 
 function scheduleLoad(id, ent, gen, tier = null) {
   const t0 = tracked.get(id);
-  if (t0) t0.loading = true;
+  if (!t0 || t0.gen !== gen || t0.loading) return;
+  t0.phase = 'queued';
+  t0.loading = true;
   schedule({
     key: `entity:${id}`, owner: `entity:${id}`, lane: 'net',
     priority: () => bandForDistance(camWorld().distanceTo(
       _v.set(...(state.st.entities[id]?.pos ?? [0, 0, 0])))),
     run: async (signal) => {
+      if (signal.aborted || tracked.get(id)?.gen !== gen) return;
+      t0.phase = 'loading';
+      bus.emit('materialization', { id });
       await negotiationReady;
       if (signal.aborted) return;
       const want = tier ?? tierFor(ent, null);
@@ -181,6 +187,9 @@ function scheduleLoad(id, ent, gen, tier = null) {
         if (tracked.get(id)?.gen === gen) untrack(id);
         return;
       }
+      delete t.failedAt;
+      delete t.error;
+      delete t.phase;
       const standing = entities.get(id);
       if (standing && !isPlaceholder(standing) && standing.userData?.lib && !canRetier(id, cur)) {
         resStats.retiersRefused++;
@@ -199,9 +208,13 @@ function scheduleLoad(id, ent, gen, tier = null) {
     },
   }).done.catch((e) => {
     const t = tracked.get(id);
-    if (t?.gen === gen) t.loading = false;
+    if (t?.gen !== gen) return;
+    t.loading = false;
+    delete t.phase;
     if (e?.name === 'AbortError') return;
-    if (t) t.failedAt = Date.now();
+    t.failedAt = Date.now();
+    t.error = 'Could not load this object. Check your connection or try again.';
+    bus.emit('materialization', { id });
     report(`realize spawn ${id}`, e);
   });
 }
@@ -744,6 +757,13 @@ export function residencySweep() {
     const obj = entities.get(id);
     const R = residencyRadius(ent);
     const d = entDist(ent);
+    // proximity decides the displayed status (deferred vs queued/failed and
+    // Retry eligibility): repaint the panel on the transition only
+    const inRange = d <= R;
+    if (t.inRange !== undefined && t.inRange !== inRange && !(obj && !isPlaceholder(obj))) {
+      bus.emit('materialization', { id });
+    }
+    t.inRange = inRange;
     if (obj && !isPlaceholder(obj) && d > R + R_HYST) {
       if (canDemote(id, ent)) demote(id);
     } else if (obj && !isPlaceholder(obj) && !t.loading && obj.userData.lib) {
@@ -760,6 +780,23 @@ export function residencySweep() {
       scheduleLoad(id, ent, regen(id));
     }
   }
+}
+
+/** One bounded client-local snapshot; no loader or folded state is duplicated. */
+export function materializationStatus(id) {
+  const ent = state.st.entities[id];
+  const t = tracked.get(id);
+  if (!ent || !t) return null;
+  const obj = entities.get(id);
+  return loadStatus(t, Boolean(obj && !isPlaceholder(obj)), entDist(ent) <= residencyRadius(ent));
+}
+
+/** Explicit recovery uses the same owned queue, residency gate and backoff. */
+export function retryMaterialization(id) {
+  if (!materializationStatus(id)?.retryAvailable) return false;
+  scheduleLoad(id, state.st.entities[id], regen(id));
+  bus.emit('materialization', { id });
+  return true;
 }
 
 export const residencyDebug = () => {
