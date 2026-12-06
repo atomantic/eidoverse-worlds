@@ -11,7 +11,11 @@ import { tmpdir } from 'node:os';
 import { resolve, join } from 'node:path';
 import { helloOf } from '../shared/protocol/hello.js';
 const root = resolve(import.meta.dir, '..');
-const rendererOrigin = 'http://127.0.0.1:8993';
+const rendererPort = Number(process.env.INTERACTION_PREVIEW_RENDERER_PORT ?? '8993');
+if (!Number.isInteger(rendererPort) || rendererPort < 1 || rendererPort > 65535 || rendererPort === 8994) {
+  throw new Error('INTERACTION_PREVIEW_RENDERER_PORT must be a valid port other than the parent port (8994)');
+}
+const rendererOrigin = `http://127.0.0.1:${rendererPort}`;
 const parentOrigin = 'http://127.0.0.1:8994';
 const key = 'synthetic-interaction-test';
 const instance = crypto.randomUUID();
@@ -28,7 +32,7 @@ for (const world of ['interaction-a', 'interaction-b']) {
   const r = Bun.spawnSync([process.execPath, 'tools/world.ts', 'found', world, '--owner', 'fixture-author'], { cwd: root, env });
   if (r.exitCode !== 0) throw new Error(`could not found ${world}: ${r.stderr.toString()}`);
 }
-const child = Bun.spawn([process.execPath, 'server/server.ts'], { cwd: root, env: { ...env, PORT: '8993' }, stdout: 'ignore', stderr: 'inherit' });
+const child = Bun.spawn([process.execPath, 'server/server.ts'], { cwd: root, env: { ...env, PORT: String(rendererPort) }, stdout: 'ignore', stderr: 'inherit' });
 process.on('exit', () => child.kill());
 process.on('SIGINT', () => process.exit(0));
 let healthy = false;
@@ -38,7 +42,7 @@ for (let attempt = 0; attempt < 100; attempt++) {
   if (healthy) break;
   await Bun.sleep(100);
 }
-if (!healthy) throw new Error('Scratch renderer did not start (is :8993 taken?)');
+if (!healthy) throw new Error(`Scratch renderer did not start on ${rendererOrigin}`);
 
 const seed = new WebSocket(`${rendererOrigin.replace('http', 'ws')}/ws`);
 const messages: any[] = [];

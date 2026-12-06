@@ -97,7 +97,7 @@ For physical acceptance under the frame, run `bun tools/interaction-preview.ts`.
 It founds two disposable worlds in a temp directory, serves them on loopback
 port 8993 with a stand-in parent on 8994 speaking the frame contract with
 `allow="gamepad"`, and touches no installed world (it stops before writing
-anything if 8993 is already taken; `bun tools/interaction-preview-test.ts`
+anything if 8993 is already taken; `bun test/protocol/interaction-preview-check.ts`
 checks that). Open the printed parent URL, then exercise movement, look, jump,
 and held use at the pod; the parent must report that the source departed
 before joining the destination. Opened directly on 8993 (no host session), the

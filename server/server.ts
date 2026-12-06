@@ -650,7 +650,7 @@ const server = Bun.serve({
             if (why) {
               ws.send(JSON.stringify({ type: "error", error: `guest entry refused: ${why}` }));
               ws.close(4005, "guest admission refused");   // a refused join: the client shows these words, never redials
-              clients.delete(ws);
+              unmap(ws);
               return;
             }
           }

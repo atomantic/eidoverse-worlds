@@ -158,7 +158,10 @@ export const SUITES: [string, string, number][] = [ // name, file, tail lines to
   ["departure", "portos/departure-test.ts", 1],
   ["portos-rename", "portos/portos-rename-test.ts", 1],
   ["guest-entry", "protocol/guest-entry-check.ts", 1],
+  ["interaction-preview", "protocol/interaction-preview-check.ts", 1],
   ["managed-visitors", "portos/managed-visitors-scratch.ts", 1],
+  ["managed-visitors-http", "harness/bun-test.ts tools/managed-visitors-test.ts", 3],
+  ["managed-flies-render", "harness/bun-test.ts tools/managed-flies-render-test.ts", 3],
   ["client-parse", "client/client-parse-check.ts", 1], // every module under client/ and shared/ parses (a merge that imports a name twice blanks the page, and no unit suite imports main.js)
   ["reexport-binding", "client/reexport-binding-test.mjs", 1], // no client module uses a name it only re-exports (export { X } from … binds nothing locally)
   ["wiring", "client/wiring-check.ts", 1], // "this product file still says X / no longer says Y" as one table, every row with its controls
