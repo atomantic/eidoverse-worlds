@@ -94,5 +94,5 @@ export function verifyManagedRecovery(root: string, world: string, account: stri
     throw new Error("The replay does not preserve the exact set of existing world owners");
   const rights = effectiveIn(state, actor, { anon: false });
   if (!rights || !isOwner(rights.role) || isBanned(live, actor)) throw new Error("The authenticated account is not an owner after replay");
-  return { identity: actor, role: rights.role, ownerCount: actual.length, entries: live.entries.length };
+  return { identity: actor, role: rights.role, permissions: rights.permissions, ownerCount: actual.length, entries: live.entries.length };
 }

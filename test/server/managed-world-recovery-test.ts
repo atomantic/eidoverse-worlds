@@ -66,6 +66,15 @@ assert.match(applied.replay.identity, /^u-/);
 assert.equal(fs.readFileSync(path.join(bound.d, "log.original.jsonl"), "utf8"), bound.text);
 assert.equal(fs.readFileSync(path.join(applied.backup, "log.jsonl"), "utf8"), bound.text);
 
+const denied = seed("denied");
+const deniedLog = denied.text + JSON.stringify({ seq: 2, ts: 1790000000003, actor: "world", verb: "ban", args: { id: "Ann", sub: owner.sub } }) + "\n";
+fs.writeFileSync(path.join(denied.d, "log.jsonl"), deniedLog);
+const deniedReview = expectStatus(run(["review", "denied"]), "reviewed", 0);
+expectStatus(run(["apply", "denied"], { session, approved: deniedReview.approval }), "rolled-back", 1);
+assert.equal(fs.readFileSync(path.join(denied.d, "log.jsonl"), "utf8"), deniedLog, "the original survived a failed permission replay");
+assert.equal(fs.existsSync(path.join(denied.d, "world.jsonl")), false);
+assert.equal(fs.existsSync(path.join(worlds, WORLD_ROOT_LEASE)), false);
+
 const faults = seed("faults");
 const faultReview = expectStatus(run(["review", "faults"]), "reviewed", 0);
 const applyFault = (extra: Record<string, string>) => run(["apply", "faults"], { session, approved: faultReview.approval }, extra);
