@@ -158,6 +158,7 @@ export const SUITES: [string, string, number][] = [ // name, file, tail lines to
   ["departure", "portos/departure-test.ts", 1],
   ["portos-rename", "portos/portos-rename-test.ts", 1],
   ["guest-entry", "protocol/guest-entry-check.ts", 1],
+  ["portos-resident", "protocol/portos-resident-check.ts", 1],
   ["interaction-preview", "protocol/interaction-preview-check.ts", 1],
   ["managed-visitors", "portos/managed-visitors-scratch.ts", 1],
   ["managed-visitors-http", "harness/bun-test.ts tools/managed-visitors-test.ts", 3],

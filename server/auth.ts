@@ -3,7 +3,7 @@ import { join, resolve } from "node:path";
 import { JtiCache, verifyToken, aid1Slug, type Aid1Payload } from "./aid1.ts";
 import { ROOT } from "./config.ts";
 import { writePrivate } from "./fsutil.ts";
-import { readTokenRegistry } from "../mcpl/token-registry.ts";
+import { isPortosResidentToken, readTokenRegistry } from "../mcpl/token-registry.ts";
 
 import { HN_ISSUER_KEY, HN_ISS, HN_AUD } from "./aid1-issuer.ts";
 export { HN_ISSUER_KEY, HN_ISS, HN_AUD };
@@ -110,6 +110,7 @@ export function agentTokens() {
         const spellings = new Map<string, Set<string>>(); for (const [, v] of entries) { const k = v.id!.toLowerCase(); spellings.set(k, (spellings.get(k) ?? new Set()).add(v.id!)); }
         const refused: string[] = [];
         for (const [tok, v] of entries) {
+          if (isPortosResidentToken(tok)) continue;
           const id = v.id!; names.add(id.toLowerCase());
           if (!ENROLMENT_ID.test(id.toLowerCase()) || spellings.get(id.toLowerCase())!.size > 1) { refused.push(id); continue; }
           for (const s of v.subs ?? []) if (typeof s === "string") bySub.set(s, id);

@@ -13,6 +13,9 @@ export type TokenAuth = {
 
 type Log = Pick<Console, "error" | "warn">;
 
+/** Reserved for the separate world-scoped PortOS credential. Never treated as a legacy or MCP token. */
+export const isPortosResidentToken = (token: string): boolean => token.startsWith("portos-resident-");
+
 function readObject(path: string): Record<string, TokenAuth> {
   const parsed = JSON.parse(readFileSync(path, "utf8"));
   if (!parsed || Array.isArray(parsed) || typeof parsed !== "object") {
@@ -59,6 +62,7 @@ export function readTokenRegistry(tokensPath: string, examplePath: string, log: 
   // `constructor` must never resolve through Object.prototype.
   const accepted: Record<string, TokenAuth> = Object.create(null);
   for (const [token, candidate] of Object.entries(live)) {
+    if (isPortosResidentToken(token)) continue;
     const digest = createHash("sha256").update(token).digest("hex").slice(0, 12);
     if (!token) { log.error(`[mcpl] token registry has an empty key — ignored`); continue; }
     if (exampleKeys.has(token)) {
