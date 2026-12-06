@@ -450,3 +450,18 @@ aside, then copy the backup back under the world's name without its
 
 `rollback <world>` is still the first way back (it undoes the swap byte for
 byte); the backup is for when that can't run.
+
+### Managed recovery fence
+
+Upgraded hosts register the sequencer while it serves a worlds root, and register
+the world CLI and shared identity-directory writers before changes. The fence is
+for **one local worlds root** on a local filesystem; stop old runtime revisions and
+out-of-band file writers before managed recovery. It is not a distributed lock.
+
+The managed recovery contract is not exposed by the regular translate/rollback
+commands. An exclusive recovery process retains the root marker at
+`.world-root-lease/maintenance` through verification. If it is interrupted, a
+runtime or normal write refuses to start rather than serving potentially mixed
+files. Do not manually remove the marker unless all writers are stopped and the
+root has been verified or restored from a verified backup. A normal stop does
+not leave a maintenance marker.

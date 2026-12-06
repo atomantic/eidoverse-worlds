@@ -7,11 +7,14 @@ import { directoryFor, mintId, isMinted, type Entry } from "../server/directory.
 import { custodyAt, modLogAt } from "../server/custody.ts";
 import { custodyFileIn } from "../server/keyfiles.ts";
 import { agentTokens } from "../server/auth.ts";
+import { acquireWorldRootWriter } from "../server/world-root-lease.ts";
 import { syncDir, syncFile } from "../server/durable.ts";
 import { ENGINE } from "../test/gate/common.ts";
 
 const apply = process.argv.includes("--apply"), trust = process.argv.includes("--trust-names");
 const dirs = process.argv.slice(2).filter((a) => !a.startsWith("--"));
+// The rehearsal also creates scratch log files beside each source.
+for (const root of new Set(dirs.map((dir) => path.dirname(path.resolve(dir))))) acquireWorldRootWriter(root);
 const SYSTEM = new Set(["system", "world", "sim"]);
 const keeps = (s: string) => SYSTEM.has(s) || isMinted(s) || s.startsWith("script:") || s.startsWith("addr:");
 const PERSON_KEY = /^(roles|imported-bans):(.+)$/;

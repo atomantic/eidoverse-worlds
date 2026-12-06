@@ -16,6 +16,7 @@ import { ENGINE_CATALOGUE } from "../server/modelcatalogue.ts";
 import { backupWorld, type Backup } from "../server/backups.ts";
 import { isCacheFile } from "../server/statecache.ts";
 import { shellWord, forOperator, CLAIMER } from "../server/oldworlds.ts";
+import { acquireWorldRootWriter } from "../server/world-root-lease.ts";
 import { frameAtExit } from "../server/oneshot.ts";
 
 const [cmd, ...argv0] = process.argv.slice(2);
@@ -25,6 +26,11 @@ const NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
 const die = (m: string) => { console.error(m); process.exit(1); };
 const dieStuck = (m: string) => { console.error(m); process.exit(2); };
 frameAtExit();
+// Dry-run translation can create custody and run old-name upgrades too.
+if (["found", "translate", "rollback", "owner-key"].includes(cmd)) {
+  try { acquireWorldRootWriter(WORLDS_DIR); }
+  catch (error) { die((error as Error).message); }
+}
 
 
 const ORIGINAL = { log: "log.original.jsonl", snapshot: "snapshot.original.json", poses: "poses.original.json" } as const;
