@@ -24,7 +24,7 @@ there and stays silent here.
 `/version` also reports runtime capabilities that are not part of the handshake: `guestEntry` (docs/portos-guests.md) and `largeWorldColliders`, which tells PortOS this engine gives a horizon-scale landscape mesh its collider (upstream PR #334), so it may place one.
 
 `portosResident: 1` advertises one dedicated resident credential path. PortOS generates a
-`portos-resident-v1.` bearer followed by 64 lowercase hex digits and stores only its SHA-256
+`portos-resident-1.` bearer followed by 64 lowercase hex digits and stores only its SHA-256
 in the private `WORLDS_DIR/.portos-resident.json` record (`v: 1`, exact `world`, random
 32-hex `id`, short `name`, and `sha256`). It is honored only for joins to that world and
 GLB uploads naming that world, the latter only with an explicit, current Owner grant.
@@ -32,7 +32,8 @@ The existing door key, bans, and world policy still apply. The credential is not
 for guest/renderer sessions, other worlds, host setup or MCPL. The account identity is
 separate from old resident enrollments; no role is granted by provisioning the file.
 Removing the record refuses new joins and uploads; stop any active resident session as
-well when revoking access.
+well when revoking access. A direct local /health request can ask the running sequencer
+to match the SHA-256 of the already known canonical world root without returning its path.
 | `guestEntry` | `/?guest=1` is a host-admitted visitor door (docs/portos-guests.md) |
 
 **Port to the current protocol.** The old-protocol build also advertised `objectLabels` and `labelPreferences`:

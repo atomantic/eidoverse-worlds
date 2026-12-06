@@ -1,12 +1,12 @@
 // A real scratch authority: scoped presence cannot cross into a second public world or publish without an explicit grant.
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
-import { rename, unlink, writeFile } from "node:fs/promises";
+import { realpath, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { helloOf } from "../../shared/protocol/hello.js";
 import { requester, scratchSequencer } from "../harness/harness.ts";
 
-const token = `portos-resident-v1.${randomBytes(32).toString("hex")}`;
+const token = `portos-resident-1.${randomBytes(32).toString("hex")}`;
 const id = randomBytes(16).toString("hex");
 const operatorKey = randomBytes(32).toString("hex");
 const ownerToken = randomBytes(32).toString("hex");
@@ -46,6 +46,13 @@ const observe = async (...args: Parameters<typeof connect>) => {
 try {
   const version = await (await fetch(run.BASE + "/version")).json();
   assert.equal(version.capabilities.portosResident, 1);
+  const actualRoot = createHash("sha256").update(await realpath(join(run.SCRATCH, "worlds"))).digest("hex");
+  const checkRoot = async (value: string, browser = {}) => (await fetch(run.BASE + "/health", {
+    headers: { "x-portos-resident-root": value, ...browser },
+  })).json();
+  assert.equal((await checkRoot(actualRoot)).portosResidentRootMatches, true);
+  assert.equal((await checkRoot("0".repeat(64))).portosResidentRootMatches, false);
+  assert.equal((await checkRoot(actualRoot, { "sec-fetch-site": "same-origin" })).portosResidentRootMatches, undefined);
   assert.equal((await observe("home-yard", token)).reply.type, "error");
   await writeFile(file + ".next", JSON.stringify({ v: 1, world: "home-yard", id, name: "Fixture resident", sha256: createHash("sha256").update(token).digest("hex") }), { mode: 0o600 });
   await rename(file + ".next", file);

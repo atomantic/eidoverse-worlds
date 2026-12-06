@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, writeFileSync, renameSync, readdirSync, mkdirSync, appendFileSync } from "node:fs";
 import { addressOf } from "./peer.ts";
 import { sfuDiag } from "./sfuadapter.ts";
+import { portosResidentRootMatches } from "./portos-resident.ts";
 import { join, normalize, dirname, basename, sep } from "node:path";
 import { hexOfLibRel } from "../shared/eido.js";
 import { isReservedAnimName } from "../shared/animdefs.js";
@@ -936,8 +937,13 @@ const ROUTES: Route[] = [
   },
   {
     match: (u) => u.pathname === "/health",
-    handler: () => new Response(JSON.stringify({ ok: true, nonce: process.env.BENCH_NONCE ?? null, pid: process.pid }),
-      { headers: { "content-type": "application/json" } }),
+    handler: ({ req, srv }) => {
+      const expectedRoot = req.headers.get("x-portos-resident-root");
+      const direct = ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(addressOf(req, srv)) && !req.headers.has("sec-fetch-site");
+      return new Response(JSON.stringify({ ok: true, nonce: process.env.BENCH_NONCE ?? null, pid: process.pid,
+        ...(direct && expectedRoot ? { portosResidentRootMatches: portosResidentRootMatches(expectedRoot) } : {}) }),
+        { headers: { "content-type": "application/json", "cache-control": "no-store" } });
+    },
   },
   {
     match: (u) => u.pathname === "/client-version",

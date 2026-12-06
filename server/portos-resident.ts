@@ -1,13 +1,13 @@
 /** Dedicated PortOS authentication. Never add these credentials to the legacy/MCPL token registry. */
 import { createHash, timingSafeEqual } from "node:crypto";
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { WORLDS_DIR } from "./config.ts";
 import { WORLD_NAME_RE } from "./limits.ts";
 
 const path = join(WORLDS_DIR, ".portos-resident.json");
 const CAP = 1024;
-const v1Token = /^portos-resident-v1\.[a-f0-9]{64}$/;
+const currentToken = /^portos-resident-1\.[a-f0-9]{64}$/;
 export { isPortosResidentToken } from "../mcpl/token-registry.ts";
 
 type Resident = { v: 1; world: string; id: string; name: string; sha256: string };
@@ -40,7 +40,7 @@ function record(): Resident | null {
 }
 
 export function portosResidentAccount(token: string, world: string): { account: string; name: string } | null {
-  if (!v1Token.test(token)) return null;
+  if (!currentToken.test(token)) return null;
   const resident = record();
   if (!resident || resident.world !== world) return null;
   const digest = createHash("sha256").update(token).digest();
@@ -48,4 +48,11 @@ export function portosResidentAccount(token: string, world: string): { account: 
   // The slash cannot occur in a legacy enrollment id. The random identity id
   // is not derived from the secret; rotating a key keeps any explicit grant.
   return { account: `agent:token:portos-resident/${resident.id}`, name: resident.name };
+}
+
+/** The caller must already know the expected on-disk root. No path is returned. */
+export function portosResidentRootMatches(expected: string): boolean {
+  if (!/^[a-f0-9]{64}$/.test(expected)) return false;
+  try { return createHash("sha256").update(realpathSync(WORLDS_DIR)).digest("hex") === expected; }
+  catch { return false; }
 }
