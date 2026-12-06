@@ -8,6 +8,7 @@ import { featureDecision, KNOWN_FEATURES } from "../shared/protocol/features.js"
 const RENAME_COOLDOWN_MS = envNumber("RENAME_COOLDOWN_DAYS", 7) * 86400000;
 import { PORT, HOST, JOIN_TOKEN, RENDERER_TOKEN, RECORD, ROOT, WORLDS_DIR, LIBRARY_DIR, OPT_DIR, MSG_RATE, JOIN_RATE, JOIN_BURST, FRAME_MS, FRAME_SKIP_BUFFERED, SNAP_TIMEOUT_MS, SNAP_SWEEP_GRACE_MS, SNAP_SWEEP_EVERY_MS, UPLOAD_CAP } from "./config.ts";
 import { type HnSession, agentTokens, accountOf } from "./auth.ts";
+import { isPortosResidentToken, portosResidentAccount } from "./portos-resident.ts";
 import { addrSanctionsFor, saveAddrSanctions, notPersisted } from "./moderation.ts";
 import { entryFor, doorOfWorld, whoOf, settleAccess, sweepAccess, setLoadedWorlds, unavailable, unavailableClose, toldOf, type Told, type Expel } from "./access.ts";
 import { isOperator, mintSetupToken } from "./operators.ts";
@@ -274,7 +275,11 @@ function admitJoin(c: Client, ws: { send(d: string): void; close(code?: number, 
       let account: string | null = auth && c.sub ? c.sub : null;
       let agentName: string | null = null;
       // fork-only: a guest visit proves no account, by any credential (docs/portos-guests.md)
-      const proven = msg.guest === true ? null : accountOf(String(msg.agentToken ?? ""));
+      const agentToken = String(msg.agentToken ?? "");
+      const resident = isPortosResidentToken(agentToken);
+      const proven = resident
+        ? ((msg.guest !== true && !c.renderer && portosResidentAccount(agentToken, wname)) || { refused: "the resident credential was refused" })
+        : msg.guest === true ? null : accountOf(agentToken);
       if (proven && "refused" in proven) {
         ws.send(JSON.stringify({ type: "error", error: proven.refused }));
         c.ws.close?.(4004, "bad agent credential");

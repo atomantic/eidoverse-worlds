@@ -1,11 +1,14 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, readdirSync, statSync, statfsSync, rmSync } from "node:fs";
 import { addressOf } from "./peer.ts";
-import { bearerOf } from "./access.ts";
+import { bearerOf, doorFor, entryFor } from "./access.ts";
 import { join, basename, dirname, relative } from "node:path";
-import { JOIN_TOKEN, UPLOAD_CAP, IMAGE_CAP, ROOT, OPT_DIR, PATCH_DIR, STORE_MIN, LIBRARY_DIR, SKIP_OPT_SWEEP, OPT_MEM_BUDGET_MB, OPT_COST_FACTOR, optChildTimeoutMs, optStopGraceMs } from "./config.ts";
+import { JOIN_TOKEN, UPLOAD_CAP, IMAGE_CAP, ROOT, OPT_DIR, PATCH_DIR, STORE_MIN, LIBRARY_DIR, SKIP_OPT_SWEEP, OPT_MEM_BUDGET_MB, OPT_COST_FACTOR, optChildTimeoutMs, optStopGraceMs, WORLDS_DIR } from "./config.ts";
 import { isStoreOriginal, ktx2VariantPath, lodVariantPath, storeShadowsMissing, verdictStands, freshOver, diskIdentity, sourceSidecar, recordedSource, sameIdentity, verdictMarker, readVerdict, KTX2_RECIPE, LOD_RECIPE } from "./store-variants.ts";
 import { agentTokens, aid1JoinIdentity, sessionOfRequest } from "./auth.ts";
 import { worlds } from "./world.ts";
+import { isPortosResidentToken, portosResidentAccount } from "./portos-resident.ts";
+import { directoryFor } from "./directory.ts";
+import { isOwner } from "../shared/protocol/roles.js";
 import { atomicWrite } from "./fsutil.ts";
 import { storeNew, mkdirDurable, replaceDurable, syncFile, syncDir } from "./durable.ts";
 import { ingestHeightmap } from "./heightmap.ts";
@@ -386,8 +389,27 @@ export async function handleUpload(req: Request, url: URL, srv: UploadSrv): Prom
   return r;
 }
 async function uploadBy(req: Request, url: URL, srv: UploadSrv): Promise<Response> {
-  const upTok = bearerOf(req) || (url.searchParams.get("token") ?? "");
+  const bearer = bearerOf(req);
+  const upTok = bearer || (url.searchParams.get("token") ?? "");
+  const resident = isPortosResidentToken(upTok);
+  const world = url.searchParams.get("world") ?? "";
+  const residentUploader = () => {
+    // PortOS needs only the binary model route. A resident may publish scene
+    // assets only once explicitly granted Owner in its enrolled world.
+    if (!resident || !bearer || req.headers.get("content-type") !== "model/gltf-binary"
+      || url.searchParams.has("as") || url.searchParams.has("token")) return null;
+    const actor = portosResidentAccount(upTok, world);
+    if (!actor) return null;
+    const actorId = directoryFor(WORLDS_DIR).idOfSub(actor.account);
+    const door = actorId ? doorFor(world) : null;
+    if (!door || !isOwner(door.wc[`roles:${actorId}`]) || entryFor(door, { account: actor.account, actorId }, "embody")) return null;
+    return actor.account;
+  };
   const who = () => {
+    if (resident) {
+      const agent = residentUploader();
+      return { ids: agent ? [agent] : [], agent: agent ? "portos" : null, person: null };
+    }
     const key = !!JOIN_TOKEN && upTok === JOIN_TOKEN;
     const agent = agentTokens().byToken.get(upTok) ?? aid1JoinIdentity(upTok)?.slug;
     const s = sessionOfRequest(req), person = s && s.scopes.includes("worlds:join") ? s : null;
@@ -395,7 +417,7 @@ async function uploadBy(req: Request, url: URL, srv: UploadSrv): Promise<Respons
     return { ids, agent, person: person?.name ?? null };
   };
   const first = who(), upAgent = first.agent, upPerson = first.person, stoodOn = first.ids[0];
-  if (JOIN_TOKEN && !stoodOn)
+  if ((resident || JOIN_TOKEN) && !stoodOn)
     return new Response("sign in, or bring the door key (token required)", { status: 401 });
   const upBy = (upPerson ?? url.searchParams.get("by") ?? upAgent ?? "?").slice(0, 64);
   const uploader = stoodOn && stoodOn !== "key" && !(JOIN_TOKEN && upTok === JOIN_TOKEN) ? stoodOn : `address:${ipBucketKey(addressOf(req, srv))}`;
@@ -420,7 +442,7 @@ async function uploadBy(req: Request, url: URL, srv: UploadSrv): Promise<Respons
   if (uploadBudget.perDayBytes > 0 && day.bytes + body.length > uploadBudget.perDayBytes) return dayRefused();
   if (diskNearlyFull(body.length)) return diskFull();
   const charge = () => { day.bytes += body.length; uploadDay.set(uploader, day); };
-  if (JOIN_TOKEN && !who().ids.includes(stoodOn!))
+  if ((resident || JOIN_TOKEN) && !who().ids.includes(stoodOn!))
     return new Response(stoodOn!.startsWith("person:")
       ? "not stored: your sign-in ended while the upload was read (sign in again and resend)"
       : "not stored: the bearer this upload came with could not be confirmed after the read (revoked, expired, or the registry unreadable); renew it and resend", { status: 401 });

@@ -1,6 +1,9 @@
 import { existsSync, readFileSync, writeFileSync, renameSync, readdirSync, mkdirSync, appendFileSync } from "node:fs";
 import { addressOf } from "./peer.ts";
 import { sfuDiag } from "./sfuadapter.ts";
+import { portosResidentAccount, portosResidentRootMatches } from "./portos-resident.ts";
+import { directoryFor } from "./directory.ts";
+import { LIMITS } from "./limits.ts";
 import { join, normalize, dirname, basename, sep } from "node:path";
 import { hexOfLibRel } from "../shared/eido.js";
 import { isReservedAnimName } from "../shared/animdefs.js";
@@ -298,6 +301,9 @@ const AUTH_PAGE = `<!doctype html><meta charset="utf-8"><title>entering…</titl
 })();
 </script>`;
 const AUTH_PAGE_CSP = cspFor(AUTH_PAGE);
+
+const localResidentRequest = (req: Request, srv: { requestIP?(req: Request): { address: string } | null }) =>
+  ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(addressOf(req, srv)) && !req.headers.has("sec-fetch-site");
 
 const ROUTES: Route[] = [
   { match: u => u.pathname === "/native" || u.pathname.startsWith("/native/"), handler: ({ req }) => nativeLogin(req) },
@@ -650,7 +656,7 @@ const ROUTES: Route[] = [
         // what proves a loaded browser bundle speaks them.
         // largeWorldColliders: the engine takes a horizon-scale mesh (colliders.js `oversized`, upstream PR #334);
         // PortOS places its landscape assets only where a runtime says so (eidoverseWorld.js reconciliation).
-        capabilities: { ...FRAME_CAPABILITIES, guestEntry: 1, largeWorldColliders: 1 },   // guestEntry: docs/portos-guests.md
+        capabilities: { ...FRAME_CAPABILITIES, guestEntry: 1, largeWorldColliders: 1, portosResident: 1 },   // guestEntry: docs/portos-guests.md
         ...(process.env.WORLD_INSTANCE_NONCE ? { instance: process.env.WORLD_INSTANCE_NONCE } : {}),
       }),
       { headers: { "content-type": "application/json", "cache-control": "no-store" } }),
@@ -935,9 +941,32 @@ const ROUTES: Route[] = [
     handler: ({ req, url }) => serveFrom(join(ROOT, "shared"), url.pathname.slice("/shared/".length), false, req),
   },
   {
+    // Only the local PortOS operator can resolve a holder that has not entered an invite-only world.
+    // This creates the named account's directory identity, not a world role or an entry grant.
+    match: (u, req) => u.pathname === "/portos-resident/identity" && req.method === "POST",
+    handler: ({ req, srv, url }) => {
+      if (!localResidentRequest(req, srv)) return new Response("local resident setup only", { status: 403 });
+      const world = url.searchParams.get("world") ?? "";
+      const account = portosResidentAccount(bearerOf(req), world);
+      if (!account || !doorFor(world)) return new Response("resident enrollment not verified", { status: 401 });
+      const dir = directoryFor(WORLDS_DIR);
+      const known = dir.idOfSub(account.account);
+      const name = known ? dir.entry(known)?.name ?? account.name : dir.spectatorName(account.name, account.account, LIMITS.ID_LEN);
+      const actor = known ?? dir.resolve({ sub: account.account, name });
+      return new Response(JSON.stringify({ actor, name }), {
+        headers: { "content-type": "application/json", "cache-control": "no-store" },
+      });
+    },
+  },
+  {
     match: (u) => u.pathname === "/health",
-    handler: () => new Response(JSON.stringify({ ok: true, nonce: process.env.BENCH_NONCE ?? null, pid: process.pid }),
-      { headers: { "content-type": "application/json" } }),
+    handler: async ({ req, srv }) => {
+      const expectedRoot = req.headers.get("x-portos-resident-root");
+      const direct = localResidentRequest(req, srv);
+      return new Response(JSON.stringify({ ok: true, nonce: process.env.BENCH_NONCE ?? null, pid: process.pid,
+        ...(direct && expectedRoot ? { portosResidentRootMatches: await portosResidentRootMatches(expectedRoot) } : {}) }),
+        { headers: { "content-type": "application/json", "cache-control": "no-store" } });
+    },
   },
   {
     match: (u) => u.pathname === "/client-version",

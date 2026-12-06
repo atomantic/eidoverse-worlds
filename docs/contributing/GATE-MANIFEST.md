@@ -346,6 +346,7 @@ doesn't pay for its time (nissa, 2026-12-02).
 | departure | main | `test/portos/departure-test.ts` | bun | ? | 300 s |
 | portos-rename | main | `test/portos/portos-rename-test.ts` | bun | ? | 300 s |
 | guest-entry | main | `test/protocol/guest-entry-check.ts` | bun | ? | 300 s |
+| portos-resident | main | `test/protocol/portos-resident-check.ts` | bun | ? | 300 s |
 | interaction-preview | main | `test/protocol/interaction-preview-check.ts` | bun | ? | 300 s |
 | managed-visitors | main | `test/portos/managed-visitors-scratch.ts` | bun | ? | 300 s |
 | managed-visitors-http | main | `test/harness/bun-test.ts tools/managed-visitors-test.ts` | bun | ? | 300 s |
