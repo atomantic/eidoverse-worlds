@@ -56,8 +56,14 @@ try {
   assert.equal((await observe("home-yard", token)).reply.type, "error");
   await writeFile(file + ".next", JSON.stringify({ v: 1, world: "home-yard", id, name: "Fixture resident", sha256: createHash("sha256").update(token).digest("hex") }), { mode: 0o600 });
   await rename(file + ".next", file);
+  const identity = (world: string) => fetch(`${run.BASE}/portos-resident/identity?world=${world}`, { method: "POST", headers: { authorization: `Bearer ${token}` } });
+  assert.equal((await identity("second-yard")).status, 401);
+  const enrolled = await (await identity("home-yard")).json();
+  assert.match(enrolled.actor, /^u-[a-z2-7]{20}$/);
+  assert.equal(enrolled.name, "Fixture resident");
   const home = (await observe("home-yard", token)).reply;
   assert.equal(home.type, "snapshot");
+  assert.equal(home.actor, enrolled.actor);
   assert.notEqual(home.yourRights?.role, "owner");
   assert.equal((await observe("second-yard", token)).reply.type, "error");
   assert.equal((await observe("home-yard", token, { token: "" })).reply.type, "error", "shared door key still applies");

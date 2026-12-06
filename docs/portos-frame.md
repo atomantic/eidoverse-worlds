@@ -33,7 +33,8 @@ for guest/renderer sessions, other worlds, host setup or MCPL. The account ident
 separate from old resident enrollments; no role is granted by provisioning the file.
 Removing the record refuses new joins and uploads; stop any active resident session as
 well when revoking access. A direct local /health request can ask the running sequencer
-to match the SHA-256 of the already known canonical world root without returning its path.
+to match the SHA-256 of the already known canonical world root without returning its path. Local `POST /portos-resident/identity?world=…` with the scoped
+bearer returns only its opaque resident ID and display name for the world owner to grant access.
 | `guestEntry` | `/?guest=1` is a host-admitted visitor door (docs/portos-guests.md) |
 
 **Port to the current protocol.** The old-protocol build also advertised `objectLabels` and `labelPreferences`:
