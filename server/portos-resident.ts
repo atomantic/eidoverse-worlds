@@ -1,6 +1,7 @@
 /** Dedicated PortOS authentication. Never add these credentials to the legacy/MCPL token registry. */
 import { createHash, timingSafeEqual } from "node:crypto";
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from "node:fs";
+import { realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { WORLDS_DIR } from "./config.ts";
 import { WORLD_NAME_RE } from "./limits.ts";
@@ -51,8 +52,10 @@ export function portosResidentAccount(token: string, world: string): { account: 
 }
 
 /** The caller must already know the expected on-disk root. No path is returned. */
-export function portosResidentRootMatches(expected: string): boolean {
+export async function portosResidentRootMatches(expected: string): Promise<boolean> {
   if (!/^[a-f0-9]{64}$/.test(expected)) return false;
-  try { return createHash("sha256").update(realpathSync(WORLDS_DIR)).digest("hex") === expected; }
+  // Bun Windows realpathSync preserves caller spelling (including aliases and
+  // casing); async realpath resolves the on-disk name used by PortOS.
+  try { return createHash("sha256").update(await realpath(WORLDS_DIR)).digest("hex") === expected; }
   catch { return false; }
 }

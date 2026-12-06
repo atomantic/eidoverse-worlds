@@ -960,11 +960,11 @@ const ROUTES: Route[] = [
   },
   {
     match: (u) => u.pathname === "/health",
-    handler: ({ req, srv }) => {
+    handler: async ({ req, srv }) => {
       const expectedRoot = req.headers.get("x-portos-resident-root");
       const direct = localResidentRequest(req, srv);
       return new Response(JSON.stringify({ ok: true, nonce: process.env.BENCH_NONCE ?? null, pid: process.pid,
-        ...(direct && expectedRoot ? { portosResidentRootMatches: portosResidentRootMatches(expectedRoot) } : {}) }),
+        ...(direct && expectedRoot ? { portosResidentRootMatches: await portosResidentRootMatches(expectedRoot) } : {}) }),
         { headers: { "content-type": "application/json", "cache-control": "no-store" } });
     },
   },
