@@ -3,7 +3,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
-import { accountOf, sessionFromCookie } from "../../server/auth.ts";
+import { sessionFromCookie } from "../../server/auth.ts";
+import { portosResidentAccount } from "../../server/portos-resident.ts";
 import { custodyAt } from "../../server/custody.ts";
 import { custodyVerdict } from "../../server/custodycheck.ts";
 import { directoryFor } from "../../server/directory.ts";
@@ -45,12 +46,13 @@ export async function readRecoveryInput(stream: ReadableStream<Uint8Array>): Pro
 function proveAccount(input: RecoveryInput, world: string) {
   if (input.session !== undefined && /^[0-9a-f]{64}$/.test(input.session)) {
     const session = sessionFromCookie(`ew_sess=${input.session}`);
-    if (session?.scopes?.includes("worlds:join") && (!session.nativeWorld || session.nativeWorld === world) && (!session.native || session.nativeWorld === world))
+    if (session && Array.isArray(session.scopes) && session.scopes.includes("worlds:join") && (!session.nativeWorld || session.nativeWorld === world) && (!session.native || session.nativeWorld === world))
       return { account: session.sub, proof: `session:${input.session}` };
   }
   if (input.agentToken !== undefined) {
-    const agent = accountOf(input.agentToken);
-    if (agent && "account" in agent) return { account: agent.account, proof: `agent:${input.agentToken}` };
+    // Legacy agent tokens carry no world scope and are not recovery credentials.
+    const agent = portosResidentAccount(input.agentToken, world);
+    if (agent) return { account: agent.account, proof: `agent:${input.agentToken}` };
   }
   throw new Error("No current Worlds credential proves an account for this world");
 }

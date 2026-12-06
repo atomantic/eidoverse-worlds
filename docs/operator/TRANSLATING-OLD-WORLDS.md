@@ -471,7 +471,9 @@ The local CLI advertises contract v1 with
 `managed-recovery review <world>` against the intended runtime checkout and read
 its `managed-recovery-json` response with status `reviewed`. The process takes
 one JSON document on stdin: `{"session":"<current ew_sess value>"}` using the
-managed Worlds session store, or `{"agentToken":"<current agent credential>"}`.
+managed Worlds runtime’s configured session store (the same `SESSIONS_PATH` /
+`HN_SESSIONS_FILE`), or `{"agentToken":"<world-scoped PortOS resident credential>"}`.
+Legacy agent credentials and the general join key aren’t accepted for recovery.
 Do not put credentials in an argument, shell history, log, or response. The
 world must already map every owner to an account, and the credential must prove
 one of those accounts. Display-name matches and global operators alone aren't
