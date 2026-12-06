@@ -549,7 +549,7 @@ bus.on('key', (e) => {
     if (e.menuClosed) return;
     if (structureTool()) setStructureTool(null);   // an armed building tool drops first (the viewport strip says "Esc to drop")
     else if (cancelSocketArm()) { /* an armed placement is the most transient state */ }
-    else if (ghost) cancelGhost();
+    else if (ghost || holdPending()) cancelGhost();
     else if (socketSelected()) deselectSocket();
     else if (primaryThing()) deselectAll();
     else if (buildMode) setBuildMode(false);

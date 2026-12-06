@@ -13,13 +13,13 @@
 import fs from "node:fs";
 import path from "node:path";
 import { ENGINE, scratch } from "../gate/common.ts";
+import { suite } from "../gate/suite.ts";
 import { tryUntil } from "../gate/wait.ts";
 import { freePort } from "../harness/harness.ts";
 import { helloOf } from "../../shared/protocol/hello.js";
 
 const root = scratch("guest-entry");
-let pass = 0, fail = 0;
-const ok = (cond, what, detail?) => { if (cond) pass++; else { fail++; console.log(`  FAIL ${what}${detail !== undefined ? ` — ${JSON.stringify(detail).slice(0, 400)}` : ""}`); } };
+const S = suite("guest-entry");
 
 const W = path.join(root, "w"); fs.mkdirSync(W, { recursive: true });
 const TOK = path.join(root, "tokens.json");
@@ -56,73 +56,72 @@ async function sock(port) {
   };
 }
 
-ok(tool(["found", "visit", "--owner", "Ann"]).code === 0, "(setup) found visit, Ann owns it");
+S.ok(tool(["found", "visit", "--owner", "Ann"]).code === 0, "(setup) found visit, Ann owns it");
 const srv = await start();
-ok(!srv.dead, "(setup) the server is up", srv.dead ? fs.readFileSync(srv.log + ".err", "utf8").slice(-400) : "");
+S.ok(!srv.dead, "(setup) the server is up", srv.dead ? fs.readFileSync(srv.log + ".err", "utf8").slice(-400) : "");
 try {
   // G1
   const version = await (await fetch(`http://127.0.0.1:${srv.port}/version`)).json();
-  ok(version.capabilities?.guestEntry === 1, "G1 /version advertises guestEntry", version.capabilities);
-  ok(version.capabilities?.largeWorldColliders === 1, "G1b /version advertises largeWorldColliders (PortOS gates its landscapes on it)", version.capabilities);
+  S.ok(version.capabilities?.guestEntry === 1, "G1 /version advertises guestEntry", version.capabilities);
+  S.ok(version.capabilities?.largeWorldColliders === 1, "G1b /version advertises largeWorldColliders (PortOS gates its landscapes on it)", version.capabilities);
 
   const own = await sock(srv.port); const jo = await own.join("visit", "Ann");
-  ok(jo.snapshot?.yourRights?.role === "owner", "(setup) Ann joins as the owner", [jo.errors, jo.snapshot?.yourRights]);
+  S.ok(jo.snapshot?.yourRights?.role === "owner", "(setup) Ann joins as the owner", [jo.errors, jo.snapshot?.yourRights]);
   const said = await own.req("say", { text: "Example conversation before the visit." });
-  ok(said.ok, "(setup) the owner says something before the guest comes", said);
+  S.ok(said.ok, "(setup) the owner says something before the guest comes", said);
 
   // G2
   const nokey = await sock(srv.port); const jn = await nokey.join("visit", "visitor-one", { guest: true, token: "" });
-  ok(!jn.snapshot && jn.errors.some((e) => /join token/.test(e)), "G2 a guest still needs the door key", jn.errors);
+  S.ok(!jn.snapshot && jn.errors.some((e) => /join token/.test(e)), "G2 a guest still needs the door key", jn.errors);
 
   // G3
   const early = await sock(srv.port); const je = await early.join("visit", "visitor-one", { guest: true });
-  ok(!je.snapshot && je.errors.some((e) => /doesn't admit host guests/.test(e)) && early.closed === 4005, "G3 a world that hasn't opted in refuses the guest door (4005)", [je.errors, early.closed]);
+  S.ok(!je.snapshot && je.errors.some((e) => /doesn't admit host guests/.test(e)) && early.closed === 4005, "G3 a world that hasn't opted in refuses the guest door (4005)", [je.errors, early.closed]);
 
   // G4
   const optin = await own.req("set", { id: "@world", component: "portos/guests", value: { admit: true } });
-  ok(optin.ok, "(G4 setup) the owner opts the world in", optin);
+  S.ok(optin.ok, "(G4 setup) the owner opts the world in", optin);
   const guest = await sock(srv.port); const jg = await guest.join("visit", "Ann", { guest: true, agentToken: "tok-rowan" });
   const r = jg.snapshot?.yourRights;
-  ok(!!jg.snapshot && r?.guest === true && r?.role === "member" && r?.rank === 0 && r?.permissions?.length === 0 && !r?.gen && !r?.fly,
+  S.ok(!!jg.snapshot && r?.guest === true && r?.role === "member" && r?.rank === 0 && r?.permissions?.length === 0 && !r?.gen && !r?.fly,
     "G4 an opted-in world admits the guest at the base rung with no permission, not as the owner whose name it typed nor the agent whose token rode along", [jg.errors, r]);
-  ok(jg.snapshot && jg.snapshot.actor !== jo.snapshot.actor, "G4 the guest is not the owner's identity", [jg.snapshot?.actor, jo.snapshot?.actor]);
+  S.ok(jg.snapshot && jg.snapshot.actor !== jo.snapshot.actor, "G4 the guest is not the owner's identity", [jg.snapshot?.actor, jo.snapshot?.actor]);
 
   // G5
   const chat = JSON.stringify(jg.snapshot?.state?.recentChat ?? []) + JSON.stringify(jg.snapshot?.entries ?? []);
-  ok(!chat.includes("Example conversation before the visit."), "G5 the guest's snapshot holds nothing said before it came");
+  S.ok(!chat.includes("Example conversation before the visit."), "G5 the guest's snapshot holds nothing said before it came");
   const hello = await guest.req("say", { text: "Hello from the example guest." });
-  ok(hello.ok, "G5 the guest may speak", hello);
+  S.ok(hello.ok, "G5 the guest may speak", hello);
   guest.raw({ type: "history", reqId: "gh", limit: 50 });
   const hist = await guest.next((m) => m.type === "history" && m.reqId === "gh", "the guest's history read");
   const histText = JSON.stringify(hist);
-  ok(!histText.includes("Example conversation before the visit.") && histText.includes("Hello from the example guest."), "G5 the guest's history read starts at its arrival", hist?.entries?.slice?.(-3));
+  S.ok(!histText.includes("Example conversation before the visit.") && histText.includes("Hello from the example guest."), "G5 the guest's history read starts at its arrival", hist?.entries?.slice?.(-3));
 
   // G6
   const made = await guest.req("create", { components: { label: "forbidden" } });
-  ok(made.ok === false && !!made.refused, "G6 a guest can't build", made);
+  S.ok(made.ok === false && !!made.refused, "G6 a guest can't build", made);
   guest.raw({ type: "debug", reqId: "gd", limit: 5 });
   const dbg = await guest.next((m) => (m.type === "debug" && m.reqId === "gd") || (m.type === "error" && /debug history/.test(m.error)), "the guest's debug read");
-  ok(dbg?.type === "error", "G6 a guest reads no flight recorder", dbg);
+  S.ok(dbg?.type === "error", "G6 a guest reads no flight recorder", dbg);
   const odbg = (own.raw({ type: "debug", reqId: "od", limit: 5 }), await own.next((m) => m.type === "debug" && m.reqId === "od", "the owner's debug read"));
-  ok(odbg?.type === "debug", "G6 …while an ordinary join still does", odbg?.type);
+  S.ok(odbg?.type === "debug", "G6 …while an ordinary join still does", odbg?.type);
 
   // G7
   const raised = await own.req("set", { id: "@world", component: "default-role", value: { role: "builder", guests: "builder" } });
-  ok(raised.ok, "(G7 setup) the owner raises guests to builder", raised);
+  S.ok(raised.ok, "(G7 setup) the owner raises guests to builder", raised);
   const more = await sock(srv.port); const jm = await more.join("visit", "visitor-two", { guest: true });
-  ok(!jm.snapshot && jm.errors.some((e) => /hold more than a visitor/.test(e)), "G7 a world whose guests build refuses the guest door", jm.errors);
+  S.ok(!jm.snapshot && jm.errors.some((e) => /hold more than a visitor/.test(e)), "G7 a world whose guests build refuses the guest door", jm.errors);
   const lowered = await own.req("set", { id: "@world", component: "default-role", value: { role: "builder" } });
-  ok(lowered.ok, "(G7) guests back to the base rung", lowered);
+  S.ok(lowered.ok, "(G7) guests back to the base rung", lowered);
 
   // G8
   const watch = await sock(srv.port); const jw = await watch.join("visit", "visitor-three", { guest: true, spectate: true });
-  ok(!jw.snapshot && jw.errors.some((e) => /embodied/.test(e)), "G8 a guest visit is never a watcher", jw.errors);
+  S.ok(!jw.snapshot && jw.errors.some((e) => /embodied/.test(e)), "G8 a guest visit is never a watcher", jw.errors);
   const again = await sock(srv.port); const ja = await again.join("visit", "visitor-four", { guest: true });
-  ok(!!ja.snapshot, "G8 …and the door still opens for an embodied guest", ja.errors);
+  S.ok(!!ja.snapshot, "G8 …and the door still opens for an embodied guest", ja.errors);
 
   for (const s of [own, nokey, early, guest, more, watch, again]) s.close();
 } finally {
   srv.proc.kill();
 }
-console.log(`[guest-entry-check] ${pass} passed, ${fail} failed`);
-process.exit(fail ? 1 : 0);
+S.done();
