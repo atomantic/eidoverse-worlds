@@ -465,3 +465,30 @@ runtime or normal write refuses to start rather than serving potentially mixed
 files. Do not manually remove the marker unless all writers are stopped and the
 root has been verified or restored from a verified backup. A normal stop does
 not leave a maintenance marker.
+
+The local CLI advertises contract v1 with
+`bun tools/world.ts managed-recovery describe`. To review, use
+`managed-recovery review <world>` against the intended runtime checkout and read
+its `managed-recovery-json` response with status `reviewed`. The process takes
+one JSON document on stdin: `{"session":"<current ew_sess value>"}` using the
+managed Worlds session store, or `{"agentToken":"<current agent credential>"}`.
+Do not put credentials in an argument, shell history, log, or response. The
+world must already map every owner to an account, and the credential must prove
+one of those accounts. Display-name matches and global operators alone aren't
+sufficient; no ownership is inferred or reassigned.
+
+For apply, drain and stop the upgraded sequencer and any other writers on that
+root. Invoke `managed-recovery apply <world>` with the **same credential** and
+the reviewed `approval` hash in the stdin JSON. Apply checks the source, report,
+actual checkout revision and source tree, and credential again while holding
+the exclusive root fence. The normal verified backup and in-place translation
+are followed by an eager, read-only authority replay to verify the account's
+identity, effective owner role, and the exact set of mapped owners.
+
+Only exit zero plus a matching `applied` receipt permits resuming the managed
+update. `rolled-back` means replay failed and the original log was verified
+after rollback; stop the update. A missing receipt, nonzero exit with
+`recovery-required`, or persistent lease is ambiguous: do not start the
+sequencer. The verified backup and existing swap marker, when present, remain
+available for operator recovery. This contract does not authorize deleting a
+lease or changing an ownership binding.
