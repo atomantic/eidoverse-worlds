@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import crypto from "node:crypto";
 import path from "node:path";
-import { WORLDS_DIR } from "../server/config.ts";
+import { ROOT, WORLDS_DIR } from "../server/config.ts";
 import { directoryFor } from "../server/directory.ts";
 import { foundWorld, isWorldSaved } from "../server/worldlog.ts";
 import { syncDir, syncTree } from "../server/durable.ts";
@@ -16,15 +16,17 @@ import { ENGINE_CATALOGUE } from "../server/modelcatalogue.ts";
 import { backupWorld, type Backup } from "../server/backups.ts";
 import { isCacheFile } from "../server/statecache.ts";
 import { shellWord, forOperator, CLAIMER } from "../server/oldworlds.ts";
-import { acquireWorldRootWriter } from "../server/world-root-lease.ts";
+import { acquireWorldRootMaintenance, acquireWorldRootWriter } from "../server/world-root-lease.ts";
+import { MANAGED_RECOVERY_VERSION, readRecoveryInput, reviewManagedRecovery, verifyManagedRecovery } from "./import-v1/managed-recovery.ts";
 import { frameAtExit } from "../server/oneshot.ts";
 
 const [cmd, ...argv0] = process.argv.slice(2);
 const DD = argv0.indexOf("--"), rest = DD < 0 ? argv0 : argv0.slice(0, DD), AFTER_DD = DD < 0 ? [] : argv0.slice(DD + 1);
 const flag = (k: string) => { const i = rest.indexOf(`--${k}`); return i >= 0 ? rest[i + 1] : undefined; };
 const NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
-const die = (m: string) => { console.error(m); process.exit(1); };
-const dieStuck = (m: string) => { console.error(m); process.exit(2); };
+class ManagedRefusal extends Error { constructor(message: string, readonly ambiguous = false) { super(message); } }
+const die = (m: string) => { if (cmd === "managed-recovery") throw new ManagedRefusal(m); console.error(m); process.exit(1); };
+const dieStuck = (m: string) => { if (cmd === "managed-recovery") throw new ManagedRefusal(m, true); console.error(m); process.exit(2); };
 frameAtExit();
 // Dry-run translation can create custody and run old-name upgrades too.
 if (["found", "translate", "rollback", "owner-key"].includes(cmd)) {
@@ -205,6 +207,7 @@ function translateInPlace(name: string, approval: Approval, approvedSource: { si
     + `${MANIFEST} records what the swap did; \`${cli(`rollback ${name}`)}\` undoes it.`);
   console.log(`backup: ${backup!.dir} (${backup!.files} file(s), ${backup!.bytes} bytes, each verified against its SHA256SUMS before anything moved; nothing writes to it again, and rollback leaves it)`);
   if (rest.includes("--json")) console.log(`result-json ${JSON.stringify({ world: name, backup: backup!.dir, report: approval.report, people: r!.people, ownerWarning: ownerWarning(name, r!.people), ...(r!.claimed ? { claimed: { name: r!.claimed.name, account: r!.claimed.account } } : {}), rollback: cli(`rollback ${name}`) })}`);
+  return { backup: backup!.dir, digest: r!.digest };
 }
 
 function rollback(name: string) {
@@ -289,7 +292,73 @@ function finishSwap(name: string, at: { D: string; temps: string[]; oldLog: bool
     + `${ORIGINAL.log} is the untouched original log, renamed, never written. "${name}" is a translated world.`);
 }
 
-if (cmd === "found") {
+async function managedRecovery() {
+  const say = (status: string, data: Record<string, unknown> = {}) =>
+    console.log(`managed-recovery-json ${JSON.stringify({ v: MANAGED_RECOVERY_VERSION, status, ...data })}`);
+  if (rest.length === 1 && rest[0] === "describe" && !AFTER_DD.length) {
+    say("available", { review: "existing-world-owner", apply: "exclusive-local-root", verification: "eager-replay", credentials: "stdin" });
+    return;
+  }
+  const [verb, world] = rest;
+  if (AFTER_DD.length || rest.length !== 2 || !["review", "apply"].includes(verb) || !NAME.test(world ?? "")) {
+    say("refused", { reason: "usage: managed-recovery describe | managed-recovery <review|apply> <world>" });
+    process.exitCode = 1;
+    return;
+  }
+  let release: (() => void) | undefined, keepFenced = false;
+  let began = false, originalHash: string | undefined;
+  let applied: Record<string, unknown> | undefined;
+  const dest = path.join(WORLDS_DIR, world), original = path.join(dest, "log.jsonl");
+  const intact = () => {
+    if (!originalHash || isSwapUnfinished(dest) || fs.existsSync(path.join(dest, "world.jsonl")) || fs.existsSync(path.join(dest, MANIFEST))) return false;
+    return fs.lstatSync(original, { throwIfNoEntry: false })?.isFile() && sha(original) === originalHash;
+  };
+  try {
+    const input = await readRecoveryInput(Bun.stdin.stream());
+    if (verb === "apply" && !/^[0-9a-f]{64}$/.test(input.approved ?? "")) die("A fresh approval hash is required for apply");
+    release = (verb === "apply" ? acquireWorldRootMaintenance : acquireWorldRootWriter)(WORLDS_DIR);
+    if (isSwapUnfinished(dest) || fs.existsSync(path.join(dest, "world.jsonl")) || fs.existsSync(path.join(dest, MANIFEST))) die("This world is already translated or interrupted; automatic recovery will not modify it");
+    const reviewed = await reviewManagedRecovery(WORLDS_DIR, ROOT, world, input);
+    if (verb === "review") {
+      say("reviewed", { world, approval: reviewed.approved, target: reviewed.target, source: reviewed.report.source, report: reviewed.report });
+      return;
+    }
+    if (input.approved !== reviewed.approved) die("The reviewed source, target, ownership or credential changed; review it again");
+    originalHash = reviewed.report.source.sha256;
+    const cust = custodyAt(custodyFileIn(WORLDS_DIR));
+    const approval = makeApproval(world, reviewed.translatorHash, { operator: { key: cust.operator(), sign: (msg) => cust.signOperator(msg) } });
+    began = true;
+    const translated = translateInPlace(world, approval, reviewed.report.source);
+    try {
+      const replay = verifyManagedRecovery(WORLDS_DIR, world, reviewed.account, reviewed.ownerAccounts, translated.digest);
+      applied = { world, target: reviewed.target, source: reviewed.report.source, backup: translated.backup, replay };
+    } catch {
+      // No writer can have used this world between swap and verification. Use
+      // the existing byte checks; if rollback refuses, retain the fence.
+      rollback(world);
+      if (!intact()) throw new Error("Rollback could not verify the original");
+      say("rolled-back", { world, backup: translated.backup, reason: "Permission replay did not preserve the reviewed owner" });
+      process.exitCode = 1;
+    }
+  } catch (error) {
+    if (began) {
+      keepFenced = true;
+      if (!(error instanceof ManagedRefusal && error.ambiguous)) {
+        try { keepFenced = !intact(); } catch { /* Inconclusive: leave the fence. */ }
+      }
+    }
+    say(keepFenced ? "recovery-required" : "refused", { reason: (error as Error).message });
+    process.exitCode = keepFenced ? 2 : 1;
+  } finally {
+    if (!keepFenced) release?.();
+  }
+  if (applied) say("applied", applied);
+}
+
+if (cmd === "managed-recovery") {
+  await managedRecovery();
+  process.exit(process.exitCode ?? 0);
+} else if (cmd === "found") {
   const name = rest[0], owner = flag("owner");
   if (!name || !NAME.test(name) || !owner) die("usage: found <name> --owner <your id> [--title …]");
   const dest = path.join(WORLDS_DIR, name);
