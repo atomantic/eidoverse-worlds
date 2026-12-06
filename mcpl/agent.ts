@@ -32,6 +32,7 @@ import { makeNavGrid, NAV_SUBSTEP, NAV_NUDGE, NAV_STEP, type NavProbe, type NavT
 import { names } from "../shared/places.js";
 import { colliderOf } from "../shared/components.js";
 import { MOVER, TRACK, walkToward, toleranceOf, waterStance } from "../shared/mover.js";
+import { FOLD_RELEASED, inspectBody } from "../shared/flightbody.js";
 import { foldedIn, wingFoldPresence } from "../shared/wingpresence.js";
 import { bodyModeTracker, isBodyMode, readBodyMode } from "../shared/bodymode.js";
 import { clampBodyScale } from "../shared/presencewire.js";
@@ -535,6 +536,8 @@ export class WorldAgent {
               if (msg.restore.clip && msg.restore.clip !== "ragdoll") this.clip = msg.restore.clip;
               if (msg.restore.pose && msg.restore.clip !== "ragdoll") { this.heldPose = msg.restore.pose; this.heldPoseAuthored = true; }
               this.wingsFolded = foldedIn(msg.restore) === true;
+              this.fitFold();
+              if (this.wingsFolded) void this.loadBodyBones();
               this.bodyMode = readBodyMode(msg.restore);
             }
             this.restoredPose = true;
@@ -542,6 +545,7 @@ export class WorldAgent {
             for (const p of msg.present) { this.rememberBody(p.id, p.avatar, p.pose, p.declares); if (typeof p.actorId === "string") this.actorIds.set(p.id, p.actorId); }
             if (!(msg as any).state) { this.closed = true; clearTimeout(timeout); reject(new Error("the server sent no world snapshot (an old server?)")); break; }
             this.replica = makeReplica();
+            this.senses.skyStamp = this.senses.clockStamp = null;
             if (!this.replica.adopt(msg)) { this.closed = true; clearTimeout(timeout); reject(new Error(`unknown-version: the world speaks ${msg.dialect} v${msg.v}; this agent reads another (D5)`)); break; }
             this.briefing = resolveBriefing(msg.briefing, this.resolveRelative ? this.httpBase + "/" : null);
             this.st.recentChat = structuredClone(msg.chat?.recentChat ?? []);
@@ -644,6 +648,7 @@ export class WorldAgent {
               this.senses.hearSay(e, true);
             }
             if (r.sky) this.senses.skyStamp = r.sky;
+            if (r.clock) this.senses.clockStamp = r.clock;
             if (r.changed) await this.applyView(true, r.actor ?? null, r.ts ?? null);
             break;
           }
@@ -744,6 +749,9 @@ export class WorldAgent {
       source: p.pose?.clip === "ragdoll" ? "physics" : "unknown" });
   }
 
+  /** This body's pose as body_state reads it: on a mount, the seat's position and orientation. */
+  selfPose() { return this.bodyObservation(this.name)?.pose ?? null; }
+
   private withBodyFrame(observation: BodyObservation): BodyObservation {
     const mount = this.mounts.get(observation.who);
     if (!mount || !observation.pose) return observation;
@@ -753,7 +761,7 @@ export class WorldAgent {
       : `nothing of ${observation.who}'s body was read, since their seat can't be placed: ${effective.why}` };
     const clip = bodyOf(this.socketRec(mount.to)?.station)?.clip ?? "sitchair";
     return { ...observation, frame: { source: "mount", to: mount.to, seat: effective.seat ?? null },
-      pose: { ...observation.pose, p: effective.pos, yaw: effective.yaw, clip,
+      pose: { ...observation.pose, p: effective.pos, yaw: effective.yaw, q: effective.quat, clip,
         ...(clip === (observation.pose.clipTimeSlot ?? observation.pose.clip) ? {} : { clipTime: undefined }) } };
   }
 
@@ -898,7 +906,7 @@ export class WorldAgent {
           if (fx.ok) this.senses.noteEmitter(actor, id, was?.particles ?? null, now?.particles ?? null, fx.pos, ts);
           else this.noteEffGap(id, fx.why);
         }
-        if (comp === "motion" || comp?.startsWith("motion:") || comp === "collider" || comp === "structure" || comp === "disabled") this.ground.trackSupport(this.ground.syncSupport(id));
+        if (comp === "motion" || comp?.startsWith("motion:") || comp === "openable" || comp === "pivot" || comp === "collider" || comp === "structure" || comp === "disabled") this.ground.trackSupport(this.ground.syncSupport(id));
         break;
     }
   }
@@ -988,7 +996,8 @@ export class WorldAgent {
   /** anim {stop}. which null: every anim this body plays or holds, each layer, and any held pose; then the CURRENT
    *  body-mode's own resting anim plays (restClip; never the bind pose) and the body-mode is unchanged (to stand up,
    *  declare stand or walk). A name: only that layer; "live" names every ad-libbed one (joints, tracks). Returns what
-   *  was stopped (empty: nothing by that name was playing, which is a note, not an error). */
+   *  was stopped (empty: nothing by that name was playing, which is a note, not an error). A fold release the unfold
+   *  makes is left in foldReleaseUnsaid for the caller's answer to say. */
   async stopAnims(which: string | null): Promise<string[]> {
     const hit = this.anims.filter((a) => which == null || a.name === which);
     this.animEnded("stopped", (a) => hit.includes(a));
@@ -996,7 +1005,10 @@ export class WorldAgent {
     if (which == null || kinds.has("live")) { if (this.heldPose && (which == null || this.heldPoseAuthored)) this.setPose(null); }
     if ((which == null || kinds.has("track")) && this.joined && this.ws?.readyState === 1) this.ws.send(JSON.stringify({ type: "anim", stop: true }));
     const epoch = this.bodyEpoch, before = new Set(this.anims);
-    if ((which == null || kinds.has("pose")) && this.wingsFolded) await this.foldWings(false);
+    if ((which == null || kinds.has("pose")) && this.wingsFolded) {
+      // its answer isn't the stop's: a release it said is unsaid again, for the stop's answer (tools.ts anim) to say
+      if ((await this.foldWings(false)).text.includes(FOLD_RELEASED)) this.foldReleaseUnsaid = true;
+    }
     const newer = this.bodyEpoch !== epoch || this.anims.some((a) => !before.has(a) && a.kind !== "track");
     if ((which == null || kinds.has("clip")) && !newer) {
       if (this.clip === "ragdoll") this.setPose(null);
@@ -1295,6 +1307,16 @@ export class WorldAgent {
 
   bodyBoneNames: string[] | null = null;
   private bodyBonesFor: string | null = null;
+  bodyBonesFailedFor: string | null = null;
+  foldReleaseUnsaid = false;
+
+  private fitFold() {
+    const known = this.bodyBoneNames && this.bodyBonesFor === this.avatar;
+    if (!this.wingsFolded || !known || inspectBody(this.bodyBoneNames!).canAnimateWings) return;
+    this.wingsFolded = false; this.foldReleaseUnsaid = true;
+    const said = { ts: Date.now(), kind: "act" as const, who: this.name, text: FOLD_RELEASED };
+    this.inbox.push(said); this.onEvent?.(said);
+  }
 
   async loadBodyBones(): Promise<string[] | null> {
     const avatar = this.avatar;
@@ -1310,8 +1332,11 @@ export class WorldAgent {
       if (this.avatar === avatar) {
         this.bodyBoneNames = names;
         this.bodyBonesFor = avatar;
+        this.bodyBonesFailedFor = null;
+        this.fitFold();
       }
     } catch (e) {
+      if (this.avatar === avatar && this.bodyBonesFor !== avatar) this.bodyBonesFailedFor = avatar;
       console.warn(`[door] couldn't read the bones of ${avatar}: ${(e as Error).message}`);
     }
     return this.bodyBoneNames;
@@ -1323,6 +1348,8 @@ export class WorldAgent {
   endFlight(why: FlightEnd) { return this.flying.endFlight(why); }
   takeOff() { return this.flying.takeOff(); }
   foldWings(fold: boolean) { return this.flying.foldWings(fold); }
+  /** An answer's text, with a fold release no answer has said yet (fitFold, stopAnims), if there is one. */
+  withFoldRelease(text: string) { return this.flying.withRelease({ ok: true, text }).text; }
   glideTo(x: number, z: number, took?: { course?: number; got?: string }) { return this.flying.glideTo(x, z, took); }
   climbTo(alt: number) { return this.flying.climbTo(alt); }
   landAt(x: number, z: number) { return this.flying.landAt(x, z); }
@@ -2079,10 +2106,12 @@ export class WorldAgent {
    *  with the new path and every client rebuilds this remote. Position, held
    *  pose, and identity all carry over; only the body changes. */
   setAvatar(path: string) {
-    if (this.flight) this.endFlight("avatar");
+    if (path !== this.avatar) this.foldReleaseUnsaid = false;
     this.avatar = path;
     this.bodyBoneNames = null;
     this.bodyBonesFor = null;
+    this.bodyBonesFailedFor = null;
+    if (this.wingsFolded) void this.loadBodyBones();
     this.selfBodyGeneration = ++this.bodyGenerationCounter;
     this.bodyReader?.forget(this.name);
     this.endFloat();
