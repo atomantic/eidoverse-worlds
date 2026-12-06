@@ -39,7 +39,7 @@ assert.equal(fs.existsSync(path.join(worlds, ".custody.json")), false);
 resume();
 const childWriter = run(["-e", `const { acquireWorldRootWriter } = await import(${JSON.stringify(modulePath)}); acquireWorldRootWriter(process.env.WORLDS_DIR); process.exit(0);`]);
 assert.equal(childWriter.exitCode, 0, childWriter.stderr.toString());
-assert.deepEqual(fs.readdirSync(path.join(worlds, WORLD_ROOT_LEASE)), [], "normal writer exit clears its registration");
+assert.deepEqual(fs.readdirSync(worlds), [], "normal writer exit leaves no registration or lease");
 
 const writersFromAnotherProcess = Bun.spawn([process.execPath, "-e", `const { acquireWorldRootWriter } = await import(${JSON.stringify(modulePath)}); acquireWorldRootWriter(process.env.WORLDS_DIR); console.log("ready"); setInterval(() => {}, 10000);`],
   { cwd: ENGINE, env, stdout: "pipe", stderr: "inherit" });

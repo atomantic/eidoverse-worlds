@@ -1,3 +1,4 @@
+import "./world-root-runtime.ts";
 import { nameAtDoor } from "./display-names.ts";
 import { existsSync, appendFileSync, readdirSync } from "node:fs";
 import { fileIncludes } from "./durable.ts";
@@ -49,9 +50,6 @@ import { newBucket, admitMessage } from "./msgrate.ts";
 import { DEFAULT_BODY } from "../shared/avatardefs.js";
 import { mintSfuCredential, setSfuConsent, setSfuModeratorMute, revokeSfuLeg, sfuDiag,
   sfuAcceptAnswer, sfuAcceptIce, sfuNegotiate, sfuSetPosition, registerSfuSender, admitSfuLeg, liveLegState, sfuLegAdmitted, markSfuLegAdmitted } from "./sfuadapter.ts";
-import { acquireWorldRootWriter } from "./world-root-lease.ts";
-// Hold across all joins, writes and the final pose/log flush at shutdown.
-acquireWorldRootWriter(WORLDS_DIR);
 bootIncarnation(process.env.RELAY_STATE_DIR ?? OPT_DIR);
 
 installSfuTransportGuard((err, kind) => markVoiceDegraded(`${kind}: ${String(err).slice(0, 120)}`));

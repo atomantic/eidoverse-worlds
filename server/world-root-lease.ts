@@ -8,8 +8,9 @@ import crypto from "node:crypto";
 import { mkdirDurable, syncDir } from "./durable.ts";
 
 export const WORLD_ROOT_LEASE = ".world-root-lease";
+const WRITER_PREFIX = ".world-root-writer-";
 const localHost = crypto.createHash("sha256").update(os.hostname()).digest("hex").slice(0, 24);
-const writerName = /^writer-([0-9a-f]{24})-([1-9][0-9]*)-[0-9a-f]{24}$/;
+const writerName = /^\.world-root-writer-([0-9a-f]{24})-([1-9][0-9]*)-[0-9a-f]{24}$/;
 type Release = () => void;
 const writers = new Map<string, { count: number; entry: string }>();
 const exclusive = new Set<string>();
@@ -20,10 +21,8 @@ export class WorldRootBusy extends Error {
 
 function layout(root: string) {
   mkdirDurable(path.resolve(root));
-  const dir = path.join(fs.realpathSync(root), WORLD_ROOT_LEASE);
-  mkdirDurable(dir);
-  if (!fs.lstatSync(dir).isDirectory()) throw new Error("Worlds root lease path is not a directory");
-  return { dir, maintenance: path.join(dir, "maintenance") };
+  const dir = fs.realpathSync(root);
+  return { dir, maintenance: path.join(dir, WORLD_ROOT_LEASE) };
 }
 
 function present(file: string): boolean {
@@ -58,7 +57,7 @@ export function acquireWorldRootWriter(root: string): Release {
     ++own.count;
     return once(() => { if (--own.count === 0) releaseWriter(dir, own.entry); });
   }
-  const entry = path.join(dir, `writer-${localHost}-${process.pid}-${crypto.randomBytes(12).toString("hex")}`);
+  const entry = path.join(dir, `${WRITER_PREFIX}${localHost}-${process.pid}-${crypto.randomBytes(12).toString("hex")}`);
   fs.mkdirSync(entry, { mode: 0o700 });
   try {
     if (present(maintenance)) throw new WorldRootBusy("managed recovery is holding its maintenance lease");
@@ -94,7 +93,7 @@ export function acquireWorldRootMaintenance(root: string): Release {
   }
   try {
     for (const name of fs.readdirSync(dir)) {
-      if (name === "maintenance") continue;
+      if (!name.startsWith(WRITER_PREFIX)) continue;
       if (isDeadLocalWriter(name)) {
         try { fs.rmdirSync(path.join(dir, name)); }
         catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }

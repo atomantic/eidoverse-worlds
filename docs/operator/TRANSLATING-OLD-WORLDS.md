@@ -460,7 +460,7 @@ out-of-band file writers before managed recovery. It is not a distributed lock.
 
 The managed recovery contract is not exposed by the regular translate/rollback
 commands. An exclusive recovery process retains the root marker at
-`.world-root-lease/maintenance` through verification. If it is interrupted, a
+`.world-root-lease` through verification. If it is interrupted, a
 runtime or normal write refuses to start rather than serving potentially mixed
 files. Do not manually remove the marker unless all writers are stopped and the
 root has been verified or restored from a verified backup. A normal stop does
