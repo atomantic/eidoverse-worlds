@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { WorldRootBusy, withWorldRootWriter } from "../../server/world-root-lease.ts";
 import { directoryFor, foldName, isMinted, accountTag, nameTagKey, ACCOUNT_SHAPE } from "../../server/directory.ts";
 import { modLogAt } from "../../server/custody.ts";
 import { isWorldDir } from "../../server/livehost.ts";
@@ -26,21 +27,23 @@ export function bindIdentity(worldsDir: string, world: string, who: string, acco
   const wd = path.join(worldsDir, world);
   if (!isWorldDir(wd)) return no(`there is no world "${world}" in ${worldsDir} (an old-format world is upgraded first: docs/operator/TRANSLATING-OLD-WORLDS.md)`);
   if (!ACCOUNT_SHAPE.test(account ?? "") || !WELL_FORMED.test(account)) return no(`"${String(account).slice(0, 80)}" isn't an account: human:<provider>:<id>, agent:token:<id>, aid1:<iss>:<sub> or local:<name> (the "sub" /whoami shows)`);
-  const dir = directoryFor(worldsDir); const named = ownIn(wd);
-  const ids = isMinted(who) ? (named.has(who) ? [who] : []) : [...named].filter((id) => { const n = dir.nameOf(id); return n != null && foldName(n) === foldName(who); });
-  if (!ids.length) return no(`nobody called "${who.slice(0, 64)}" has a record of their own in "${world}" (an entry they wrote, a role, a ban or mute)`);
-  const imported = ids.filter((id) => dir.entry(id)?.kind === "imported");
-  if (!imported.length) return no(`${ids.map((id) => `${dir.nameOf(id)} (${id})`).join(", ")} in "${world}" ${ids.length > 1 ? "aren't" : "isn't"} an imported identity (${ids.map((id) => dir.entry(id)?.kind ?? "unknown").join(", ")}): only a name with no account yet is bound; to move a role between people, operator-repair set/delete`);
-  if (imported.length > 1) return no(`${imported.length} imported identities in "${world}" are called "${who}" (${imported.join(", ")}): name one by its id`);
-  const id = imported[0], name = dir.nameOf(id) ?? id;
-  const worn = dir.idOfSub(account);
-  if (worn && worn !== id) return no(`that account already wears ${dir.nameOf(worn) ?? "an identity"} (${worn}) on this server: it can't be two people. Joining the two into one person is an alias merge, coming with portable identity; until then, to give them ${name}'s roles, operator-repair set/delete (docs/operator/TRANSLATING-OLD-WORLDS.md)`);
-  const tag = accountTag(account, nameTagKey(worldsDir));
-  dir.bind(id, account);
-  const out: Out = { ok: true, id, name, account: `${account.split(":").slice(0, 2).join(":")}:… (tag ${tag})`, logged: "world.mod.jsonl" };
-  const rec = { ts: Date.now(), actor: "system", verb: "bind", who: id, by: String(by).slice(0, 64), operator: true };
-  try { modLogAt(path.join(wd, "world.mod.jsonl")).appendMod(rec); } catch (e) { out.logged = null; out.warn = `bound, but world.mod.jsonl took no record (${(e as Error)?.message ?? e}): add this line by hand: ${JSON.stringify(rec)}`; }
-  return out;
+  return withWorldRootWriter(worldsDir, () => {
+    const dir = directoryFor(worldsDir); const named = ownIn(wd);
+    const ids = isMinted(who) ? (named.has(who) ? [who] : []) : [...named].filter((id) => { const n = dir.nameOf(id); return n != null && foldName(n) === foldName(who); });
+    if (!ids.length) return no(`nobody called "${who.slice(0, 64)}" has a record of their own in "${world}" (an entry they wrote, a role, a ban or mute)`);
+    const imported = ids.filter((id) => dir.entry(id)?.kind === "imported");
+    if (!imported.length) return no(`${ids.map((id) => `${dir.nameOf(id)} (${id})`).join(", ")} in "${world}" ${ids.length > 1 ? "aren't" : "isn't"} an imported identity (${ids.map((id) => dir.entry(id)?.kind ?? "unknown").join(", ")}): only a name with no account yet is bound; to move a role between people, operator-repair set/delete`);
+    if (imported.length > 1) return no(`${imported.length} imported identities in "${world}" are called "${who}" (${imported.join(", ")}): name one by its id`);
+    const id = imported[0], name = dir.nameOf(id) ?? id;
+    const worn = dir.idOfSub(account);
+    if (worn && worn !== id) return no(`that account already wears ${dir.nameOf(worn) ?? "an identity"} (${worn}) on this server: it can't be two people. Joining the two into one person is an alias merge, coming with portable identity; until then, to give them ${name}'s roles, operator-repair set/delete (docs/operator/TRANSLATING-OLD-WORLDS.md)`);
+    const tag = accountTag(account, nameTagKey(worldsDir));
+    dir.bind(id, account);
+    const out: Out = { ok: true, id, name, account: `${account.split(":").slice(0, 2).join(":")}:… (tag ${tag})`, logged: "world.mod.jsonl" };
+    const rec = { ts: Date.now(), actor: "system", verb: "bind", who: id, by: String(by).slice(0, 64), operator: true };
+    try { modLogAt(path.join(wd, "world.mod.jsonl")).appendMod(rec); } catch (e) { out.logged = null; out.warn = `bound, but world.mod.jsonl took no record (${(e as Error)?.message ?? e}): add this line by hand: ${JSON.stringify(rec)}`; }
+    return out;
+  });
 }
 
 /** the CLI: bind <world> <identity-or-name> <account> [--by <who>] → exit 0 when bound */
@@ -48,7 +51,9 @@ export function bindCli(argv: string[], worldsDir: string): number {
   const i = argv.indexOf("--by"); const by = i >= 0 ? argv[i + 1] : undefined; const words = i < 0 ? argv : argv.filter((_, k) => k !== i && k !== i + 1);
   const [world, who, account] = words;
   if (!world || !who || !account || words.length !== 3) { console.error("usage: WORLDS_DIR=<dir> bun tools/operator/operator-repair.ts bind <world> <identity-or-name> <account> [--by <who asked>]"); return 2; }
-  const r = bindIdentity(worldsDir, world, who, account, by ? { by } : {});
+  let r: Out;
+  try { r = bindIdentity(worldsDir, world, who, account, by ? { by } : {}); }
+  catch (error) { if (!(error instanceof WorldRootBusy)) throw error; r = { ok: false, refused: error.message }; }
   if (!r.ok) { console.error(`refused: ${r.refused}. Nothing was changed.`); return 1; }
   console.log(`bound ${r.name} (${r.id}) in "${world}" to ${r.account}: whoever signs in with that account is ${r.name} now, with their roles. ${r.logged ? `Recorded in ${r.logged} as an operator repair.` : "NOT recorded."}`);
   if (r.warn) console.error(`warning: ${r.warn}`);

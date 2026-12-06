@@ -13,6 +13,7 @@ import { readCustody } from "./custodycheck.ts";
 import { replaceDurable, withFileLock } from "./durable.ts";
 import { sha256 } from "../shared/protocol/hash.js";
 import { envNumber } from "./limits.ts";
+import { withWorldRootWriter } from "./world-root-lease.ts";
 
 // kind is about the ACCOUNT, never what holds it (PROTOCOL §6a rule 3): "account" (one is bound), "anon" (none: a guest),
 // "imported" (a name from an imported log, no account yet). Older files' "human"/"agent" read as "account".
@@ -165,7 +166,7 @@ export function lockFor(file: string) {
   const lock = `${file}.lock`;
   return <T>(f: () => T): T => {
     const n = held.get(lock) ?? 0; held.set(lock, n + 1);
-    try { if (n > 0) return f(); fs.mkdirSync(path.dirname(file), { recursive: true }); return withFileLock(lock, WAIT_MS, f); }
+    try { if (n > 0) return f(); fs.mkdirSync(path.dirname(file), { recursive: true }); return withWorldRootWriter(path.dirname(file), () => withFileLock(lock, WAIT_MS, f)); }
     finally { if (n === 0) held.delete(lock); else held.set(lock, n); }
   };
 }

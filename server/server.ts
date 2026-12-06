@@ -1,3 +1,4 @@
+import "./world-root-runtime.ts";
 import { nameAtDoor } from "./display-names.ts";
 import { existsSync, appendFileSync, readdirSync } from "node:fs";
 import { fileIncludes } from "./durable.ts";

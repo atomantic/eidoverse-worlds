@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { withWorldRootWriter } from "./world-root-lease.ts";
 
 export const CUSTODY_FILE = ".custody.json";
 export const DIRECTORY_FILE = ".directory.json";
@@ -11,7 +12,9 @@ const warned = new Set<string>();
 export function keyFileIn(worldsDir: string, name: string): string {
   const file = path.join(path.resolve(worldsDir), name), old = OLD_NAMES[name] && path.join(path.resolve(worldsDir), OLD_NAMES[name]);
   if (old && fs.existsSync(old)) {
-    if (!fs.existsSync(file)) { fs.renameSync(old, file); console.log(`[keys] renamed ${old} → ${name} (once: the names pass of 2026-10-07)`); }
+    if (!fs.existsSync(file)) withWorldRootWriter(worldsDir, () => {
+      if (fs.existsSync(old) && !fs.existsSync(file)) { fs.renameSync(old, file); console.log(`[keys] renamed ${old} → ${name} (once: the names pass of 2026-10-07)`); }
+    });
     else if (!warned.has(old)) { warned.add(old); console.warn(`[keys] ${old} is left beside ${name}: the current file is the one read; the old one is not merged (remove it when you're sure)`); }
   }
   return file;

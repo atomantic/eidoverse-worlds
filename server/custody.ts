@@ -1,3 +1,4 @@
+import { withWorldRootWriter } from "./world-root-lease.ts";
 import { appendDurable, readLogBytes, replaceDurable, mkdirDurable, withFileLock } from "./durable.ts";
 import fs from "node:fs";
 import path from "node:path";
@@ -33,14 +34,14 @@ function openCustody(file: string) {
   const minting = (missing: () => boolean, mint: () => void) => {
     if (!missing()) return;
     mkdirDurable(path.dirname(file));   // the keys file's directory is named in its parent, which a crash can lose too
-    withFileLock(lock, LOCK_WAIT_MS, () => {
+    withWorldRootWriter(path.dirname(file), () => withFileLock(lock, LOCK_WAIT_MS, () => {
       sync();
       if (missing()) {
         const was = { sequencer: c.sequencer, operator: c.operator, holders: { ...c.holders } };
         mint();
         try { save(); } catch (e) { Object.assign(c, was); throw e; }
       }
-    });
+    }));
   };
   return {
     sequencer(): string { minting(() => !c.sequencer, () => { c.sequencer = mk(); }); return c.sequencer!.pub; },
