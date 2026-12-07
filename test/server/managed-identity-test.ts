@@ -99,7 +99,7 @@ expect(mi(["apply", "plain"], { account: "local:ann" }), "refused", 1, "approval
   assert.match(expect(mi(["review", "wrote"], { account: "local:cal" }), "refused", 1, "has-records").reason, /"other"/);
   expect(mi(["review", "dupes"], { account: "local:dee" }), "refused", 1, "ambiguous-imported");
   expect(mi(["review", "member"], { account: "local:eve" }), "refused", 1, "not-owner");
-  expect(mi(["review", "legacy"], { account: "local:hal" }), "refused", 1, "not-v4");
+  expect(mi(["review", "legacy"], { account: "local:hal" }), "refused", 1, "not-translated");
   expect(mi(["review", "plain"], { account: "human:test:ann" }), "refused", 1, "account-shape");
   expect(mi(["review", "plain"], { account: "local:nobody" }), "refused", 1, "no-imported");
   expect(mi(["review", "fresh"], { account: "local:bea", imported: annImported }), "refused", 1, "imported-mismatch");

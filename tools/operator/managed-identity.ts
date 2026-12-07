@@ -59,7 +59,7 @@ const worldDirsIn = (root: string) => fs.readdirSync(root).filter((n) => NAME.te
 export function reviewManagedIdentity(root: string, world: string, input: IdentityInput) {
   if (!NAME.test(world)) no("usage", `"${world.slice(0, 64)}" isn't a world name`);
   const wd = path.join(root, world);
-  if (!isWorldDir(wd)) no("not-v4", `"${world}" is not a translated (v4) world on this server`);
+  if (!isWorldDir(wd)) no("not-translated", `"${world}" is not a translated world on this server`);
   const local = LOCAL.exec(input.account);
   if (!local) no("account-shape", "The account must be a TRUST_NAMES account, local:<name>");
   const folded = foldName(local![1]);

@@ -457,7 +457,7 @@ Status `applied` adds `released`, `posesDropped`, `logged` and `replay`
 again; the account's next sign-in is the imported owner.
 
 Status `refused` (exit 1) changes nothing and names a `code`: `usage`,
-`input`, `approval-required`, `root-busy`, `not-v4` (not a translated
+`input`, `approval-required`, `root-busy`, `not-translated` (not a translated
 world), `account-shape` (not `local:<name>`), `no-imported`,
 `ambiguous-imported` (two imported identities share the name),
 `imported-mismatch`, `not-owner`, `already-adopted`, `shared-identity` (the
