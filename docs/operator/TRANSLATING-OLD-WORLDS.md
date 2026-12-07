@@ -421,6 +421,53 @@ front of you. Give them the world, and clear the old record's role:
 owner's rights change at once; each repair is the operator's own recorded
 act, marked `operator: true`.
 
+**On a managed host (TRUST_NAMES, no operator session).** A host such as
+PortOS whose person signs in with a typed name (`local:<name>`) has no
+operator session for `set`/`delete`. It adopts the imported owner locally
+instead, with `bun tools/world.ts managed-identity`:
+
+    WORLDS_DIR=<dir> bun tools/world.ts managed-identity describe
+    echo '{"account":"local:ann"}' | WORLDS_DIR=<dir> bun tools/world.ts managed-identity review <world>
+    echo '{"account":"local:ann","approved":"<approval>"}' | WORLDS_DIR=<dir> bun tools/world.ts managed-identity apply <world>
+
+Each prints one `managed-identity-json` line (`v: 1`). Stdin is
+`{"account": "local:<name>", "imported"?: "u-…", "approved"?: "<hex>"}`;
+`imported`, when given, must be the identity review finds. Review runs beside
+a running sequencer. It picks the one `kind: "imported"` identity with no
+account whose folded name is the account's `<name>`, which holds a record in
+that world and holds owner on `@world`. If the account already wears an
+identity, that identity must have **no record of its own in any world on the
+server** (no entry it wrote, role, ban or mute); a remembered pose isn't a
+record. Status `reviewed` gives `imported` (`id`, `name`), `accountTag`,
+`willRelease` (the account's current identity, or `null` when it never
+signed in) and `approval`. The approval is an HMAC from the custody secret
+over the contract version, the root, the world, the imported identity, the
+account, the identity released, and digests of the directory and of the
+world's `world.jsonl` and `world.mod.jsonl`.
+
+Apply needs the sequencer and every other writer stopped: it takes the root's
+maintenance lease (`root-busy` otherwise), checks everything again, and
+refuses `stale-approval` if anything the approval covers changed. It then
+drops the released identity's pose from every world's `poses.json`, forgets
+that identity (it can't come back from a stale copy of the directory), binds
+the account to the imported identity, and appends
+`{verb: "adopt", who, released, operator: true}` to `world.mod.jsonl`.
+Status `applied` adds `released`, `posesDropped`, `logged` and `replay`
+(`identity`, `role: "owner"`, read back from disk). Start the sequencer
+again; the account's next sign-in is the imported owner.
+
+Status `refused` (exit 1) changes nothing and names a `code`: `usage`,
+`input`, `approval-required`, `root-busy`, `not-v4` (not a translated
+world), `account-shape` (not `local:<name>`), `no-imported`,
+`ambiguous-imported` (two imported identities share the name),
+`imported-mismatch`, `not-owner`, `already-adopted`, `shared-identity` (the
+current identity wears other accounts too), `has-records` (the current
+identity has history of its own: joining two people is an alias merge, which
+this repair doesn't do; use `set`/`delete` above), `stale-approval`, or
+`error`. Status `failed` (`apply-incomplete`, exit 2) lists the steps `done`;
+each leaves a state the sequencer can serve, and a fresh review shows what
+is left.
+
 **3. Nobody is locked out.** A server operator enters every world and can
 always run operator-repair there: to set or clear anyone's role, the world's
 `access` and `default-role`, or lift a ban. If an owner is lost, banned, or

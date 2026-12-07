@@ -16,8 +16,9 @@ import { ENGINE_CATALOGUE } from "../server/modelcatalogue.ts";
 import { backupWorld, type Backup } from "../server/backups.ts";
 import { isCacheFile } from "../server/statecache.ts";
 import { shellWord, forOperator, CLAIMER } from "../server/oldworlds.ts";
-import { acquireWorldRootMaintenance, acquireWorldRootWriter } from "../server/world-root-lease.ts";
+import { acquireWorldRootMaintenance, acquireWorldRootWriter, WorldRootBusy } from "../server/world-root-lease.ts";
 import { MANAGED_RECOVERY_VERSION, readRecoveryInput, reviewManagedRecovery, verifyManagedRecovery } from "./import-v1/managed-recovery.ts";
+import { MANAGED_IDENTITY_VERSION, IdentityRefusal, readIdentityInput, reviewManagedIdentity, applyManagedIdentity, verifyManagedIdentity } from "./operator/managed-identity.ts";
 import { frameAtExit } from "../server/oneshot.ts";
 
 const [cmd, ...argv0] = process.argv.slice(2);
@@ -355,7 +356,47 @@ async function managedRecovery() {
   if (applied) say("applied", applied);
 }
 
-if (cmd === "managed-recovery") {
+/** managed-identity: adopt an unbound imported owner for a TRUST_NAMES account (tools/operator/managed-identity.ts).
+ *  One `managed-identity-json` line: available, reviewed, applied, refused {code, reason} (exit 1; nothing changed) or
+ *  failed {code: "apply-incomplete", done} (exit 2; each step done is a servable state, and review shows what is left). */
+async function managedIdentity() {
+  const say = (status: string, data: Record<string, unknown> = {}) =>
+    console.log(`managed-identity-json ${JSON.stringify({ v: MANAGED_IDENTITY_VERSION, status, ...data })}`);
+  if (rest.length === 1 && rest[0] === "describe" && !AFTER_DD.length) {
+    say("available", { verbs: ["review", "apply"], adopts: "unbound-imported-owner", releases: "recordless-identity", accounts: "local", input: "stdin" });
+    return;
+  }
+  const [verb, world] = rest;
+  if (AFTER_DD.length || rest.length !== 2 || !["review", "apply"].includes(verb) || !NAME.test(world ?? "")) {
+    say("refused", { code: "usage", reason: "usage: managed-identity describe | managed-identity <review|apply> <world>" });
+    process.exitCode = 1;
+    return;
+  }
+  let release: (() => void) | undefined;
+  const done: string[] = [];
+  try {
+    const input = await readIdentityInput(Bun.stdin.stream());
+    if (verb === "apply" && !/^[0-9a-f]{64}$/.test(input.approved ?? "")) throw new IdentityRefusal("approval-required", "A fresh approval from review is required for apply");
+    try { release = (verb === "apply" ? acquireWorldRootMaintenance : acquireWorldRootWriter)(WORLDS_DIR); }
+    catch (error) { if (error instanceof WorldRootBusy) throw new IdentityRefusal("root-busy", error.message); throw error; }
+    const reviewed = reviewManagedIdentity(WORLDS_DIR, world, input);
+    const consequence = { world, imported: reviewed.imported, accountTag: reviewed.accountTag };
+    if (verb === "review") { say("reviewed", { ...consequence, willRelease: reviewed.willRelease, approval: reviewed.approved }); return; }
+    if (input.approved !== reviewed.approved) throw new IdentityRefusal("stale-approval", "The directory, the world or the consequence changed since review; review it again");
+    const applied = applyManagedIdentity(WORLDS_DIR, reviewed, input.account, done);
+    const replay = verifyManagedIdentity(WORLDS_DIR, world, input.account, reviewed.imported.id);
+    say("applied", { ...consequence, released: reviewed.willRelease, ...applied, replay });
+  } catch (error) {
+    if (error instanceof IdentityRefusal) { say("refused", { code: error.code, reason: error.message }); process.exitCode = 1; }
+    else if (!done.length) { say("refused", { code: "error", reason: (error as Error)?.message ?? String(error) }); process.exitCode = 1; }
+    else { say("failed", { code: "apply-incomplete", done, reason: (error as Error)?.message ?? String(error) }); process.exitCode = 2; }
+  } finally { release?.(); }
+}
+
+if (cmd === "managed-identity") {
+  await managedIdentity();
+  process.exit(process.exitCode ?? 0);
+} else if (cmd === "managed-recovery") {
   await managedRecovery();
   process.exit(process.exitCode ?? 0);
 } else if (cmd === "found") {

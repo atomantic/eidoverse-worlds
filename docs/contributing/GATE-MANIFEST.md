@@ -227,6 +227,7 @@ doesn't pay for its time (nissa, 2026-12-02).
 | library-decode | main | `test/server/library-decode-test.ts` | bun | 2.6 s | 180 s |
 | idle-stall | main | `test/server/idle-stall-test.ts` | bun | 22.8 s | 180 s |
 | managed-world-recovery | main | `test/server/managed-world-recovery-test.ts` | bun | ? | 300 s |
+| managed-identity | main | `test/server/managed-identity-test.ts` | bun | ? | 300 s |
 | world-root-lease | main | `test/server/world-root-lease-test.ts` | bun | ? | 300 s |
 | join-canary | main | `test/server/join-canary-test.ts` | bun | ? | 300 s |
 | fetchbytes | main | `test/client/fetchbytes-test.mjs` | bun | 0.5 s | 180 s |
