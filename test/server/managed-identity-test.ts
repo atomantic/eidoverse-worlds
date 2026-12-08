@@ -13,7 +13,7 @@ import { tryUntil } from "../gate/wait.ts";
 import { freePort, scratchState } from "../harness/harness.ts";
 import { WORLD_ROOT_LEASE } from "../../server/world-root-lease.ts";
 import { directoryAt } from "../../server/directory.ts";
-import { directoryFileIn } from "../../server/keyfiles.ts";
+import { custodyFileIn, directoryFileIn } from "../../server/keyfiles.ts";
 import { helloOf } from "../../shared/protocol/hello.js";
 import { readLog, fold } from "../../shared/protocol/fold.js";
 import { effectiveIn } from "../../shared/protocol/authority.js";
@@ -42,6 +42,15 @@ const directory = () => directoryAt(directoryFileIn(worlds));
 const dirBytes = () => fs.readFileSync(directoryFileIn(worlds), "utf8");
 const poses = (w: string) => { const f = path.join(worlds, w, "poses.json"); return fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, "utf8")) : {}; };
 const importedNamed = (name: string) => Object.entries<any>(JSON.parse(dirBytes()).ids).filter(([, e]) => e.kind === "imported" && e.name === name).map(([id]) => id);
+// Success receipts name an account tag, never the account, and never a custody private key. The assertion text stays free of both.
+const noSecrets = (r: { out: string; err: string }) => {
+  const text = `${r.out}\n${r.err}`;
+  assert.equal(/local:[^\s"\\]+/.test(text), false, "the verb printed an account");
+  const c = JSON.parse(fs.readFileSync(custodyFileIn(worlds), "utf8"));
+  const privs = [c.sequencer?.priv, c.operator?.priv, ...Object.values(c.holders ?? {}).map((k: any) => k?.priv)]
+    .filter((p): p is string => typeof p === "string" && p.length > 8);
+  assert.equal(privs.some((p) => text.includes(p)), false, "the verb printed custody material");
+};
 
 v1("plain", [["world", "grant", { id: "Ann", role: "owner" }], ["Ann", "say", { text: "mine" }]]);
 v1("fresh", [["world", "grant", { id: "Bea", role: "owner" }], ["Bea", "say", { text: "mine" }]]);
@@ -82,12 +91,25 @@ try {
   // apply cannot run while the sequencer holds the root (checked before anything is read)
   assert.match(expect(mi(["apply", "fresh"], { account: "local:bea", approved: "0".repeat(64) }), "refused", 1, "root-busy").reason, /sequencer or other writer/);
   await tryUntil("Bea's poses are remembered", () => !!poses("fresh") && Object.keys(poses("fresh")).length > 0 && Object.keys(poses("other")).length > 0, { ms: 5000, step: 100 });
+  // PortOS reviews while the sequencer is up (it stops the writer only for apply) and passes the reviewed id back.
+  const live = mi(["review", "fresh"], { account: "local:bea" });
+  const liveAnswer = expect(live, "reviewed", 0);
+  assert.equal(liveAnswer.imported.id, beaImported);
+  assert.equal(liveAnswer.willRelease, directory().idOfSub("local:bea"));
+  assert.deepEqual(Object.keys(liveAnswer).sort(), ["accountTag", "approval", "imported", "status", "v", "willRelease", "world"]);
+  noSecrets(live);
+  const livePlain = mi(["review", "plain"], { account: "local:ann" });
+  assert.equal(expect(livePlain, "reviewed", 0).willRelease, null);
+  assert.equal(livePlain.answer.imported.id, annImported);
+  noSecrets(livePlain);
 } finally { await s1.stop(); }
 const beaFresh = directory().idOfSub("local:bea")!, calFresh = directory().idOfSub("local:cal")!;
 assert.ok(beaFresh && beaFresh !== beaImported && calFresh, "joining minted fresh identities for the accounts");
 assert.ok(poses("fresh")[beaFresh] && poses("other")[beaFresh], "the fresh identity has a pose in both worlds it visited");
 
-const described = expect(mi(["describe"], undefined), "available", 0);
+const describedRun = mi(["describe"], undefined);
+const described = expect(describedRun, "available", 0);
+noSecrets(describedRun);
 assert.deepEqual(described.verbs, ["review", "apply"]);
 expect(mi(["review"], { account: "local:ann" }), "refused", 1, "usage");
 expect(mi(["review", "plain"], "not json"), "refused", 1, "input");
@@ -112,7 +134,9 @@ expect(mi(["apply", "plain"], { account: "local:ann" }), "refused", 1, "approval
 { const r = expect(mi(["review", "plain"], { account: "local:ann" }), "reviewed", 0);
   assert.deepEqual(r.imported, { id: annImported, name: "Ann" }); assert.equal(r.willRelease, null); assert.match(r.accountTag, /^[0-9a-f]{4}$/);
   assert.match(r.approval, /^[0-9a-f]{64}$/);
-  const a = expect(mi(["apply", "plain"], { account: "local:ann", approved: r.approval }), "applied", 0);
+  const appliedPlain = mi(["apply", "plain"], { account: "local:ann", imported: annImported, approved: r.approval });
+  const a = expect(appliedPlain, "applied", 0);
+  noSecrets(appliedPlain);
   assert.equal(a.released, null); assert.deepEqual(a.posesDropped, []); assert.equal(a.logged, "world.mod.jsonl");
   assert.deepEqual(a.replay, { identity: annImported, role: "owner" });
   assert.equal(directory().idOfSub("local:ann"), annImported);
@@ -131,7 +155,9 @@ expect(mi(["apply", "plain"], { account: "local:ann" }), "refused", 1, "approval
   expect(mi(["apply", "fresh"], { account: "local:bea", approved: r2.approval }), "refused", 1, "stale-approval");
   assert.equal(directory().idOfSub("local:bea"), beaFresh, "nothing was released by a refused apply");
   const r3 = expect(mi(["review", "fresh"], { account: "local:bea" }), "reviewed", 0);
-  const a = expect(mi(["apply", "fresh"], { account: "local:bea", approved: r3.approval }), "applied", 0);
+  const appliedFresh = mi(["apply", "fresh"], { account: "local:bea", imported: beaImported, approved: r3.approval });
+  const a = expect(appliedFresh, "applied", 0);
+  noSecrets(appliedFresh);
   assert.equal(a.released, beaFresh); assert.deepEqual(a.posesDropped, ["fresh", "other"]);
   assert.deepEqual(a.replay, { identity: beaImported, role: "owner" });
   const d = directory();
