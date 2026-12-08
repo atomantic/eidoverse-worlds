@@ -10,7 +10,9 @@ const WELL_FORMED = /^(human:[a-z0-9_-]+:|agent:token:|aid1:\S+:|local:)\S+$/i;
 const NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
 type Out = { ok: true; id: string; name: string; account: string; logged: string | null; warn?: string } | { ok: false; refused: string };
 
-function ownIn(dir: string): Set<string> {
+/** The minted ids with a record of their own in world `dir`: an accepted entry they wrote, a role, a ban or mute on them
+ *  (being named in someone else's entry, or a remembered pose, is not one). */
+export function ownIn(dir: string): Set<string> {
   const out = new Set<string>(), mine = (id: unknown) => { if (typeof id === "string" && isMinted(id)) out.add(id); };
   const lines = (f: string) => { const p = path.join(dir, f); return fs.existsSync(p) ? fs.readFileSync(p, "utf8").split("\n").filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } }) : []; };
   const log = readLog(fs.readFileSync(path.join(dir, "world.jsonl")));

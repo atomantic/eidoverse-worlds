@@ -78,7 +78,7 @@ export function directoryAt(file: string, now: () => number = Date.now) {
   if (fs.existsSync(file) && JSON.parse(fs.readFileSync(file, "utf8")).v !== 2) save();
   const refresh = () => { if (!fs.existsSync(file)) return;
     const disk = JSON.parse(fs.readFileSync(file, "utf8")) as File;
-    for (const [id, e] of Object.entries(disk.ids ?? {})) if (!d.ids[id]) { d.ids[id] = unkind(e); index(id, e); } else takeBinds(id, e); };
+    for (const [id, e] of Object.entries(disk.ids ?? {})) if (tomb.has(id)) continue; else if (!d.ids[id]) { d.ids[id] = unkind(e); index(id, e); } else takeBinds(id, e); };
   let seen = -1; const fresh = () => { try { const m = fs.statSync(file).mtimeMs; if (m !== seen) { refresh(); seen = m; } } catch { } };
   const add = (e: Entry) => { let id = mintId(); while (d.ids[id] || anon.has(id)) id = mintId(); d.ids[id] = e; index(id, e);
     try { save(); } catch (err) { delete d.ids[id]; for (const s of e.subs) byKey.delete(e.world ? `${s}|${e.world}` : s); throw err; }
@@ -115,7 +115,7 @@ export function directoryAt(file: string, now: () => number = Date.now) {
     /** add identities planned elsewhere (the translator's, once its log is written); never overwrites one */
     put(entries: Record<string, Entry>) { locked(() => { refresh(); for (const [id, e] of Object.entries(entries)) { if (d.ids[id]) throw new Error(`identity ${id} exists`);
         for (const s of e.subs) { const k = e.world ? `${s}|${e.world}` : s; if (byKey.has(k)) throw new Error(`${s} already wears ${byKey.get(k)}`); } }
-      for (const [id, e] of Object.entries(entries)) { d.ids[id] = e; index(id, e); } save(); }); },
+      for (const [id, e] of Object.entries(entries)) { d.ids[id] = e; tomb.delete(id); index(id, e); } save(); }); },
     /** a person changed the name they type (not a collision suffix, not a sign-in's name): starts the rename cooldown */
     markRenamed(id: string) { const e = d.ids[id]; if (e) { e.renamedAt = now(); save(); } },
     /** Forget identities a translation minted, when it is rolled back (tools/world.ts rollback): only those still
@@ -126,6 +126,15 @@ export function directoryAt(file: string, now: () => number = Date.now) {
       for (const [id, was] of Object.entries(planned)) { const e = d.ids[id]; if (!e) continue;
         if (JSON.stringify(e) === JSON.stringify(was)) { delete d.ids[id]; tomb.add(id); for (const s of was.subs) byKey.delete(e.world ? `${s}|${e.world}` : s); removed.push(id); } else kept.push(id); }
       if (removed.length) save(); return { removed, kept }; });
+    },
+    /** Managed identity repair (tools/operator/managed-identity.ts): forget one account's identity so the account can wear
+     *  another, only while it is still EXACTLY `was` (the caller checked, under the root's maintenance lease, that it holds
+     *  no record in any world). Tombstoned like forgetPlanned's: neither a save's merge nor a refresh from disk brings it back. */
+    forgetIdentity(id: string, was: Entry): boolean {
+      return locked(() => { refresh(); const e = d.ids[id];
+        if (!e || JSON.stringify(e) !== JSON.stringify(was)) return false;
+        delete d.ids[id]; tomb.add(id); for (const s of e.subs) { const k = e.world ? `${s}|${e.world}` : s; if (byKey.get(k) === id) byKey.delete(k); }
+        save(); return true; });
     },
     nameOf: (id: string): string | null => get(id)?.name ?? null,
     entry: (id: string): Entry | null => get(id),
