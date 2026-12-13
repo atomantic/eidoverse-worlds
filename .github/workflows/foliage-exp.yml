@@ -1,0 +1,48 @@
+# fork-only experiment: does foliage pin its page on macOS CI when getup-browser runs just before it?
+name: foliage-exp
+on:
+  push:
+    branches: [exp/foliage-after-getup]
+  workflow_dispatch:
+jobs:
+  exp:
+    name: ${{ matrix.order }} (${{ matrix.rep }})
+    strategy:
+      fail-fast: false
+      matrix:
+        order: ['getup-browser foliage', 'foliage', 'point-shadow-leak heightmap-readiness-browser foliage']
+        rep: [1, 2, 3]
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - name: install
+        run: |
+          bun install --frozen-lockfile
+          (cd client && bun install --frozen-lockfile)
+          bun test/gate/run.ts --siblings
+          bun node_modules/playwright/cli.js install chromium
+      - name: asset library
+        run: bun test/gate/run.ts --library "$RUNNER_TEMP/eidoverse-video"
+      - name: run
+        env:
+          EIDOVERSE_DIR: ${{ runner.temp }}/eidoverse-video
+          FOL_TRACE: ${{ runner.temp }}/fol-trace.log
+        run: |
+          mkdir -p /tmp/g; export TMPDIR=/tmp/g
+          ( while sleep 15; do echo "== $(date -u +%T)"; ps -Ao pid,ppid,pcpu,pmem,etime,comm -r | head -12; done ) > "$RUNNER_TEMP/ps.log" 2>&1 &
+          SAMPLER=$!
+          bun test/gate/run.ts ${{ matrix.order }} || rc=$?
+          kill $SAMPLER || true
+          exit ${rc:-0}
+      - name: foliage trace
+        if: always()
+        run: cat "$RUNNER_TEMP/fol-trace.log" || echo "no trace"
+      - name: process samples
+        if: always()
+        run: cat "$RUNNER_TEMP/ps.log" || true

@@ -25,6 +25,7 @@ try {
   const pg = await page();
   const errs = [];
   pg.on('pageerror', (e) => errs.push(String(e)));
+  const P0 = Date.now(); pg.on('console', async (m) => { const t = m.text(); if (t.startsWith('[fol]')) { const l = `  ${t} (wall +${Date.now() - P0}ms)`; console.log(l); if (process.env.FOL_TRACE) (await import('node:fs')).appendFileSync(process.env.FOL_TRACE, l + '\n'); } });
   await pg.goto(`${world.origin}/?world=staging&name=folprobe&key=${world.key}`, { waitUntil: 'domcontentloaded', timeout: 60000 });
   await pg.waitForFunction(() => globalThis.__ewEngineUp && globalThis.EW?.overdraw, null, { timeout: 60000 });
   await drawn(pg, 120);   // the boot's first frames
@@ -34,6 +35,8 @@ try {
   const pixels = !(pre.gone && pre.webgpu && process.platform === 'win32');
   const r = await Promise.race([pg.evaluate(async (pixels) => {
     const T0 = performance.now();
+    const S = (s) => console.log(`[fol] ${s} @${Math.round(performance.now() - T0)}ms`);
+    S("start");
     const { THREE, scene, renderer } = await import('./lib/core.js');
     const { prepareObject } = await import('./lib/render/materials.js');
     const F = await import('./lib/vegetation/foliage.js');
@@ -87,7 +90,9 @@ try {
     const shot = async () => { await worldFrames(1); stage.add(root); try { return await shotOnStage(); } finally { scene.add(root); } };
     const shotOnStage = async () => {
       // rt is bound only for the compile's synchronous start (it reads the target then): a page frame unbinds a stale one
+      S("shot: compileAsync");
       renderer.setRenderTarget(rt); const compiled = renderer.compileAsync(stage, cam); renderer.setRenderTarget(null); await compiled;
+      S("shot: compiled");
       const fr = new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse));
       const want = []; root.traverseVisible((o) => { if (o.isMesh && o.material.visible !== false && fr.intersectsObject(o)) want.push(o); });
       const label = (o) => o.userData.foliageCore ? `core${leaves.indexOf(o.parent)}` : o === glass ? 'glass' : `leaf${leaves.indexOf(o)}`;
@@ -98,24 +103,33 @@ try {
         if (!missing.length) { tries = t; break; }
         await new Promise((f) => requestAnimationFrame(f));
       }
+      S(`shot: drew tries=${tries} missing=${missing.length}; reading pixels`);
       return { tries, want: want.length, missing, ms: Math.round(performance.now() - t0), px: Array.from(await renderer.readRenderTargetPixelsAsync(rt, 0, 0, W, H)) };
     };
+    S("soft1");
     const soft1 = pixels ? await shot() : null;
+    S("overdraw soft");
     const odSoft = pixels ? await EW.overdraw({ mode: 'actual', w: W, camera: cam }) : null;
     F.setFoliageMode('fast');
     for (let i = 0; i < 600 && F.foliageDebug().showing < reg.meshes; i++) await new Promise((f) => requestAnimationFrame(f));
+    S("fast warmed");
     const fastDbg = F.foliageDebug();
+    S("fast shot");
     const fast = pixels ? await shot() : null;
+    S("overdraw fast");
     const odFast = pixels ? await EW.overdraw({ mode: 'actual', w: W, camera: cam }) : null;
     const glassUntouched = glass.material.depthFunc === glassFunc0 && !glass.children.length;
     const rc = new THREE.Raycaster(new THREE.Vector3(0.1, 50, -190), new THREE.Vector3(0, 0, -1));
     const hits = rc.intersectObjects(leaves, true).map((h) => h.object.name || 'leaf');
     F.setFoliageMode('soft');
+    S("soft2");
     const soft2 = pixels ? await shot() : null;
     // the control: soft → 30 world frames → soft, no fast between (different = time alone moved the picture)
+    S("control");
     const gap = 30;
     let softC = null, gapMs = 0;
     if (pixels) { const g0 = performance.now(); await worldFrames(gap); gapMs = Math.round(performance.now() - g0); softC = await shot(); }
+    S("clones");
     delete be.draw;   // the backend's own draw (a prototype method) again
     // THE CLONE PATH (review 2, H1): a loaded prototype is prepared without foliage, every placement is a skeletonClone
     // registered on its own — one clone placed before 'fast', one after; both must get a core the mode reaches
@@ -136,6 +150,7 @@ try {
     prepareObject(bproto, { kind: 'model', foliage: false });
     const behind = skeletonClone(bproto);
     { const d = new THREE.Vector3(); mainCam.getWorldDirection(d); behind.position.copy(mainCam.getWorldPosition(new THREE.Vector3())).addScaledVector(d, -30); }
+    S("warm behind");
     const culledAtCompile = [];
     const origCA = renderer.compileAsync.bind(renderer);
     renderer.compileAsync = (o, ...rest) => { if (o?.userData?.foliageCore) culledAtCompile.push(o.frustumCulled); return origCA(o, ...rest); };
@@ -155,6 +170,7 @@ try {
     const autoEff = F.foliageEffective();
     scene.remove(root);
     const gone = !!(globalThis.__gpuLost?.fired || renderer._isDeviceLost);
+    S("done");
     return { ms: Math.round(performance.now() - T0), reg, fastDbg, soft1, fast, soft2, softC, gap, gapMs, odSoft: odSoft?.byTag?.canopy, odFast: odFast?.byTag?.canopy, glassUntouched, hits, autoEff, protoCores, cloneFast, cloneHits, cloneSoft, culledAtCompile, soft0: THREE.LessEqualDepth, gone };
   }, pixels), new Promise((_, rej) => setTimeout(() => rej(new Error('page pinned 120 s')), 120000))]);
   pageMs = r.ms;
