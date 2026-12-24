@@ -24,7 +24,7 @@ import path from "node:path";
 import { ENGINE, scratch, archiveTo, linkInto } from "../gate/common.ts";
 import { labClock, pinned } from "../gate/clock.ts";
 import { suite } from "../gate/suite.ts";
-import { runMutants } from "../gate/mutants.ts";
+import { runMutants, mutantTree, selfRunner } from "../gate/mutants.ts";
 import { LAB_CATALOGUE } from "../harness/labmodels.js";   // the suites' model table (a base or mutant tree reads it from here)
 
 const argv = process.argv.slice(2);
@@ -50,16 +50,11 @@ const MUTANTS: [string, string, string, string, string[]][] = [
   ["an old record's twin keys each get an id", "shared/protocol/authority/blueprints.js", "if (!seen.has(p.key)) { seen.add(p.key); return ids.get(p.key); }", "return ids.get(p.key);", ["N3"]],
 ];
 
-function copyTree(tag: string) {
-  const d = scratch(tag);
-  for (const sub of ["shared", "server", "tools", "test", "defs", "client"]) if (fs.existsSync(path.join(ENGINE, sub))) fs.cpSync(path.join(ENGINE, sub), path.join(d, sub), { recursive: true, filter: (s) => !s.includes("node_modules") });
-  for (const f of ["package.json", "tsconfig.json", "bunfig.toml"]) if (fs.existsSync(path.join(ENGINE, f))) fs.copyFileSync(path.join(ENGINE, f), path.join(d, f));
-  linkInto(fs.realpathSync(path.join(ENGINE, "node_modules")), path.join(d, "node_modules"));
-  return d;
-}
-const runSelf = (tree: string, only: string[] | null) => { const r = Bun.spawnSync(["bun", path.join(ENGINE, "test/protocol/build-check.ts"), "--tree", tree, ...(only ? ["--only", only.join(",")] : [])], { cwd: ENGINE, env: { ...process.env, BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" } });
-  return { code: r.exitCode, out: r.stdout.toString() + r.stderr.toString() }; };
-if (argv.includes("--mutants")) await runMutants("build-check", MUTANTS, { tree: () => copyTree("bmut"), run: runSelf });
+const runSelf = selfRunner("test/protocol/build-check.ts");
+if (argv.includes("--mutants")) await runMutants("build-check", MUTANTS, {
+  tree: () => mutantTree("bmut", { copy: ["shared", "server", "tools", "test", "defs", "client", "package.json", "tsconfig.json", "bunfig.toml"] }),
+  run: runSelf,
+});
 if (argv.includes("--base")) {
   const d = scratch("bbase"); const r0 = archiveTo(ENGINE, BASE, ["shared", "server", "tools", "defs", "client", "package.json"], d);
   if (r0.exitCode !== 0) { console.log(`FAIL can't extract ${BASE}`); process.exit(1); }
@@ -97,7 +92,7 @@ const T0 = (pos: number[], yaw = 0) => ({ pos, q: [0, Math.sin(yaw / 2), 0, Math
 function cast(s: any) {
   s.call("olive", "create-world", { title: s.name });
   s.call("olive", "set", { id: "@world", component: "bounds", value: { min: [-200, 0, -200], max: [200, 50, 200] } });
-  for (const [who, role] of [["bob", "builder"], ["vic", "member"], ["ann", "member"]]) s.call("olive", "set", { id: "@world", component: `roles:${who}`, value: { role } });
+  for (const [who, role] of [["bob", "builder"], ["vic", "basic"], ["ann", "basic"]]) s.call("olive", "set", { id: "@world", component: `roles:${who}`, value: { role } });
 }
 // a 4 × 4 room (cells 0..3), a door in its south wall (the edge z = 4, x 1..2) and a window in its east wall (x = 4, z 1..2),
 // made by the editor's own planner (shared/structure-edit.js), as the Room / Door / Window tools make one
@@ -137,7 +132,7 @@ const cases: { id: string; what: string; run: (s: any) => any; good: (o: any) =>
       s.call("olive", "create", { id: "home", model: PLACEHOLDER, components: { transform: T0([10, 0, 10]), structure: house() } });
       const floorTop = 0.1;   // GRID_DEFAULTS.slabT: the floor's top
       const r: any = {};
-      r.book = s.call("olive", "create", { id: "mug", model: "book", components: { transform: T0([12, floorTop, 12]), grabbable: { who: "member" } } });
+      r.book = s.call("olive", "create", { id: "mug", model: "book", components: { transform: T0([12, floorTop, 12]), grabbable: { who: "basic" } } });
       r.bookWarn = (s.call("olive", "lint", { id: "mug" }).warnings ?? []).map((x: any) => `${x.kind}:${x.with ?? x.into ?? x.above ?? ""}`);
       r.placed = s.call("bob", "create", { id: "crate-2", model: "crate", place: { at: [12.5, 12.5] } });
       r.placedY = s.w().state().entities["crate-2"]?.c.transform?.pos?.[1];
@@ -203,7 +198,7 @@ const cases: { id: string; what: string; run: (s: any) => any; good: (o: any) =>
 
   // ---------------- K: a script from the editor ----------------
   // the card's requests (client/lib/edit/scriptplan.js), as client/lib/edit/scriptcard.js sends them: upload, then ONE batch
-  { id: "K1", what: "the editor's new use-script: upload → one batch (script:<name> + its reaction) → a visitor's use runs it → scripts {id} lists it active", run(s) { cast(s);
+  { id: "K1", what: "the editor's new use-script: upload → one batch (script:<name> + its reaction) → a basic-role participant's use runs it → scripts {id} lists it active", run(s) { cast(s);
       if (!NS) return { planner: "absent" };
       s.call("olive", "create", { id: "bell", model: "crate", components: { transform: T0([0, 0, 0]), label: "a bell" } });
       const thing = s.w().state().entities.bell.c;
@@ -214,7 +209,7 @@ const cases: { id: string; what: string; run: (s: any) => any; good: (o: any) =>
       const acts = s.w().entries.filter((e: any) => e.kind === "request" && e.verb === "batch").length;
       const use = s.call("vic", "use", { id: "bell" });
       const st = s.w().state().entities.bell.c;
-      const view = s.call("vic", "scripts", { id: "bell" });
+      const view = s.call("olive", "scripts", { id: "bell" });   // the roster is inspection (vic's use is the point)
       const said = s.w().entries.filter((e: any) => e.kind === "say").map((e: any) => e.body?.text).at(-1) ?? null;
       return { name: plan.name, action: plan.action, up: show(up), inst: show(inst), acts, use: show(use), ran: use.script?.status ?? null, counter: st["local/counter"] ?? null, said,
         listed: (view.scripts ?? []).map((x: any) => `${x.script}:${x.status}`) }; },
@@ -229,8 +224,9 @@ const cases: { id: string; what: string; run: (s: any) => any; good: (o: any) =>
       const chime = s.call("vic", "use", { id: "gate", action: "chime" }); const counter = s.w().state().entities.gate.c["local/counter"] ?? null;
       const bad = NS.planNewScript({ id: "gate", name: "tick", text: NS.TEMPLATES.timer, trigger: "timer", every: 2 }, thing);
       const dup = NS.planNewScript({ id: "gate", name: "chime", text: "x", trigger: "use" }, s.w().state().entities.gate.c);
-      return { action: plan.action, inst: show(inst), kept: r?.use?.kind ?? null, chime: show(chime), ran: chime.script?.status ?? null, counter, bad: bad.errors, dup: dup.errors }; },
-    good: (o) => o.action === "chime" && o.inst === "ok" && o.kept === "toggle" && o.chime === "ok" && o.ran === "ran" && o.counter?.n === 1 && o.bad?.length === 1 && o.dup?.length === 1 },
+      // (that the script ran is read from its counter: how it ran isn't in a basic visitor's reply, perceive.js REPLY)
+      return { action: plan.action, inst: show(inst), kept: r?.use?.kind ?? null, chime: show(chime), counter, bad: bad.errors, dup: dup.errors }; },
+    good: (o) => o.action === "chime" && o.inst === "ok" && o.kept === "toggle" && o.chime === "ok" && o.counter?.n === 1 && o.bad?.length === 1 && o.dup?.length === 1 },
   { id: "K2b", what: "…and when the script's name is already one of its actions, the new script takes a free one: neither existing reaction is replaced (review of #260)", run(s) { cast(s);
       if (!NS) return { planner: "absent" };
       s.call("olive", "create", { id: "gate2", model: "crate", components: { transform: T0([2, 0, 0]), openable: { open: false }, reactions: { use: { kind: "toggle", component: "openable" }, chime: { kind: "toggle", component: "openable" } } } });

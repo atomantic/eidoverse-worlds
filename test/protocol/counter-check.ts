@@ -72,7 +72,7 @@ const USE = (W: any, id: string, action: string, actor: string) => { Bun.sleepSy
 
 console.log("\ncounter button — the twelve checks (PR #208 review)");
 const W = scratchLive();                                       // olive founds it: the owner
-for (const [who, role] of [["bld-a", "builder"], ["bld-b", "builder"], ["vis", "member"]]) W.call("set", { id: "@world", component: `roles:${who}`, value: { role } });
+for (const [who, role] of [["bld-a", "builder"], ["bld-b", "builder"], ["vis", "basic"]]) W.call("set", { id: "@world", component: `roles:${who}`, value: { role } });
 // builders here own only what they made (roles.js: the built-in builder holds editOthers; the owner narrows it): C9's "separate authority"
 if (!red("C9")) { const rd = W.call("set", { id: "@world", component: "role-defs", value: { builder: { can: { editOthers: false } } } }); if (!rd.ok) throw new Error(`role-defs: ${J(rd.refused)}`); }
 
@@ -94,9 +94,9 @@ let H = "";
 { if (red("C1")) W.call("set", { id: "@world", component: "roles:vis", value: { role: "builder" } });
   const v = W.call("publish", { from: "counter", name: "Counter" }, "vis");
   const b = W.call("publish", { from: "counter", name: "Counter" }, "bld-a"); H = hashOf(b);
-  check("C1 publish by a builder succeeds and names a sha256: hash; by a visitor is refused (rights)",
+  check("C1 publish by a builder succeeds and names a sha256: hash; by a basic-role participant is refused (rights)",
     b.ok && /^sha256:[0-9a-f]{64}$/.test(H) && !!W.c("@world")[`blueprints:${H.slice(7)}`] && v.ok === false && v.refused?.code === "rights", J({ builder: code(b), hash: H, visitor: code(v), why: v.refused?.reason }));
-  if (red("C1")) W.call("set", { id: "@world", component: "roles:vis", value: { role: "member" } });
+  if (red("C1")) W.call("set", { id: "@world", component: "roles:vis", value: { role: "basic" } });
 }
 
 // ---- C2 one world grants it, another cannot use it ----
@@ -122,7 +122,7 @@ let H = "";
 { const before = textOf(W, "copy-a"); const n0 = W.entries().length;
   const r = W.call("use", { id: "copy-a", action: "increment" }, "vis");
   const changes = W.entries().slice(n0).filter((e: any) => e.kind === "change").length;
-  check("C4 a visitor's use {action: 'increment'} is refused (rights: the handler's who: 'builder'); the count is unchanged in the fold and nothing changed",
+  check("C4 a basic-role participant's use {action: 'increment'} is refused (rights: the handler's who: 'builder'); the count is unchanged in the fold and nothing changed",
     r.ok === false && r.refused?.code === "rights" && textOf(W, "copy-a") === before && before === "0" && changes === 0, J({ r: code(r), why: r.refused?.reason, before, after: textOf(W, "copy-a"), changes }));
 }
 
@@ -189,7 +189,7 @@ let H = "";
   const insp = W.call("inspect", { id: "copy-a" }, "late-comer");
   check("C10 deleting script:counter leaves the thing standing with its text count visible (the fallback); a use now finds no handler; the prior use acts are still in history {id}",
     del.ok && !!W.c("copy-a") && textOf(W, "copy-a") === t0 && t0 === "2" && !("script:counter" in (W.c("copy-a") ?? {})) && after.ok === false && after.refused?.code === "no-handler"
-    && scriptRows.length === 2 && insp.ok && J(insp).includes("«2»") && W.entries().length === n0 + 3,
+    && scriptRows.length === 2 && insp.ok && J(insp).includes("«2»") && W.entries().length === n0 + 2,   // the delete and its change: the refused use appends nothing
     J({ del: code(del), stands: !!W.c("copy-a"), text: textOf(W, "copy-a"), after: code(after), why: after.refused?.reason, scriptRows: scriptRows.map((h: any) => h.seq) }));
 }
 
@@ -205,12 +205,12 @@ let H = "";
   // is @world.blueprints:<hash> (isPublished, authority/blueprints.js), so the refusal reads `not-published` — the registry entry is gone
   check("C11 the blueprint record deleted from @world and the world reopened: it opens, the copy stands with its text, a new create {from} of that hash is refused (not-published: the registry has no such key), history intact",
     del.ok && st.status === "ok" && !(key in st.entities["@world"].c) && !!W.c("copy-a") && textOf(W, "copy-a") === "2" && mk.ok === false && mk.refused?.code === "not-published"
-    && (hist.entries ?? []).some((h: any) => h.by === "script:copy-a") && insp.ok && W.entries().length === n0 + (del.skipped ? 0 : 2) + 1,   // the delete: its act + its change; the refused create: its act (§7: a refusal is an act carrying it)
+    && (hist.entries ?? []).some((h: any) => h.by === "script:copy-a") && insp.ok && W.entries().length === n0 + (del.skipped ? 0 : 2),   // the delete: its act + its change; the refused create appends nothing (§7)
     J({ del: code(del), status: st.status, keyGone: !(key in st.entities["@world"].c), text: textOf(W, "copy-a"), mk: code(mk), why: mk.refused?.reason, entries: [n0, W.entries().length] }));
 }
 
 // ---- C12 owner, invoker and affected participant rights are independently tested ----
-{ // copy-b's script was installed by the copy (bld-b made it): its sponsor is bld-b. A visitor may not write the sign by hand…
+{ // copy-b's script was installed by the copy (bld-b made it): its sponsor is bld-b. A basic-role participant may not write the sign by hand…
   const byHand = W.call("set", { id: "copy-b", component: "text", value: { text: "0" } }, "vis");
   USE(W, "copy-b", "increment", "bld-b");   // → 1, so a reset is a change
   const n0 = W.entries().length;
@@ -220,8 +220,9 @@ let H = "";
   const scr = W.entries().slice(n0).find((e: any) => e.kind === "request" && e.verb === "script"); const ch = W.entries().slice(n0).find((e: any) => e.kind === "change");
   const notMine = W.call("delete", { id: "copy-a" }, "bld-b");      // bld-b didn't make copy-a
   const mine = W.call("delete", { id: "copy-b" }, "bld-b");         // bld-b made copy-b
-  check("C12 a non-owner builder may not delete another's copy; its owner may; a visitor's use runs with the SPONSOR's rights (act names sponsor ≠ trigger) where the visitor's own set is refused",
-    byHand.ok === false && byHand.refused?.code === "rights" && r.ok && r.script?.status === "ran" && scr?.body?.sponsor === "bld-b" && scr?.body?.trigger?.actor !== scr?.body?.sponsor && scr?.body?.trigger?.actor === "vis"
+  check("C12 a non-owner builder may not delete another's copy; its owner may; a basic-role participant's use runs with the SPONSOR's rights (act names sponsor ≠ trigger) where the basic-role participant's own set is refused",
+    // (that the script ran is read from the log: how it ran isn't in a basic visitor's reply, perceive.js REPLY)
+    byHand.ok === false && byHand.refused?.code === "rights" && r.ok && scr?.body?.sponsor === "bld-b" && scr?.body?.trigger?.actor !== scr?.body?.sponsor && scr?.body?.trigger?.actor === "vis"
     && ch?.actor === "script:copy-b" && notMine.ok === false && notMine.refused?.code === "rights" && mine.ok && !W.c("copy-b"),
     J({ byHand: code(byHand), r: code(r), script: r.script, sponsor: scr?.body?.sponsor, trigger: scr?.body?.trigger, change: ch?.actor, notMine: code(notMine), mine: code(mine) }));
 }

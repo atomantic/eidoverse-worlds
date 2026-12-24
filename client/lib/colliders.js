@@ -4,6 +4,7 @@ import { bus } from './base.js';
 import { MeshBVH, estimateMemoryInBytes } from 'three-mesh-bvh';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { gridAccumulator, decideSupportClass, validTopGrid } from '../../shared/supportclass.js';
+import { BODY_AVOID_R, occupiedEntry } from '../../shared/spawn.js';
 
 const UP = new THREE.Vector3(0, 1, 0);
 export const colliders = new Map();
@@ -17,6 +18,7 @@ function buildExact(obj) {
   const geoms = [];
   let meshes = 0;
   obj.traverse((o) => {
+    if (o.userData?.collision === false || o.userData?.isGizmo) return;
     if (!o.isMesh || !o.geometry?.attributes?.position) return;
     meshes++;
     for(let parent=o;parent&&parent!==obj.parent;parent=parent.parent)
@@ -28,6 +30,10 @@ function buildExact(obj) {
       if(o.isInstancedMesh){o.getMatrixAt(i,instance);transform.multiply(instance);}
       const g = o.geometry.index ? o.geometry.toNonIndexed() : o.geometry.clone();
       g.applyMatrix4(transform);
+      if (transform.determinant() < 0) {
+        const p = g.getAttribute('position');
+        for (let t = 0; t + 2 < p.count; t += 3) { const x = p.getX(t + 1), y = p.getY(t + 1), z = p.getZ(t + 1); p.setXYZ(t + 1, p.getX(t + 2), p.getY(t + 2), p.getZ(t + 2)); p.setXYZ(t + 2, x, y, z); }
+      }
       const clean = new THREE.BufferGeometry();
       clean.setAttribute('position',g.getAttribute('position'));
       geoms.push(clean);
@@ -60,6 +66,7 @@ function localBox(obj) {
   _lbInv.copy(obj.matrixWorld).invert();
   const box = new THREE.Box3();
   obj.traverse((o) => {
+    if (o.userData?.collision === false || o.userData?.isGizmo) return;
     const g = o.geometry;
     if (!g) return;
     if (g.boundingBox === null) g.computeBoundingBox();
@@ -98,6 +105,10 @@ function bucketAdd(id, entry) {
   entry.cells = [];
   const x0 = Math.floor((obj.position.x - r) / CELL), x1 = Math.floor((obj.position.x + r) / CELL);
   const z0 = Math.floor((obj.position.z - r) / CELL), z1 = Math.floor((obj.position.z + r) / CELL);
+  // A footprint that isn't finite (misread scale, corrupt bbox) is refused: keep the process. Same bucketRemove contract
+  // as a normal entry (no cells). A finite one over 4,096 cells (about 512 m a side) is a landscape: it never enters the
+  // loop below, so it can't fill memory with cells; it is filed once in `oversized` (one Set entry, no cells). Refusing
+  // it left a kilometre-wide island with no collider at all: walked through, fallen through.
   const spanX = x1 - x0 + 1, spanZ = z1 - z0 + 1;
   if (!Number.isFinite(spanX) || !Number.isFinite(spanZ)) {
     console.error(`[colliders] bucketAdd ${id} abstained — footprint not finite (r=${r}m s=${s})`);
@@ -150,6 +161,7 @@ export function topLie(obj, box) {
   const rel = new THREE.Matrix4();
   const v = new THREE.Vector3();
   obj.traverse((o) => {
+    if (o.userData?.collision === false || o.userData?.isGizmo) return;
     if (!o.isMesh || !o.geometry?.attributes?.position) return;
     const pos = o.geometry.attributes.position;
     rel.multiplyMatrices(inv, o.matrixWorld);
@@ -497,6 +509,48 @@ export function raySegment(origin, dir, far, ignoreId = null) {
   return bestT === Infinity ? null : bestT;
 }
 
+const _brO = new THREE.Vector3(), _brRay = new THREE.Ray(), _brPost = new THREE.Box3();
+/** A body standing at (x, y, z), `tall` high, as /unstuck reads it (shared/unstuck.js colliderProbes). → {inside, room}.
+ *  inside: its feet are within a box (a box is solid all through). A mesh is never solid around them: a closed shell is
+ *  a boulder or a one-shell room alike, and only the walker's own test says a body there is held. A support grid has no
+ *  inside. room: a body could land here. Nothing over the feet within `tall` (a grid by the cell they stand in, never
+ *  its box), and on an exact mesh the face under them is a front face (three-mesh-bvh's DoubleSide raycast answers
+ *  either side at the same distance, so the normal tells), so nothing lands on an underside from within. */
+export function bodyRoom(x, y, z, tall) {
+  let inside = false, room = true;
+  const feet = y + 0.05, head = tall - 0.05;
+  for (const [, e] of nearColliders(x, z, 0.5)) {
+    if (!e.box || e.mask || e.camGhost) continue;
+    const F = frameOf(e), o = e.obj, s = o.scale?.x || 1, h = head / s;
+    _brO.set(x - o.position.x, feet - o.position.y, z - o.position.z);
+    if (F.yaw) _brO.applyAxisAngle(UP, -F.yaw);
+    _brO.divideScalar(s);
+    if (F.grid) {
+      const g = F.grid, gx = Math.floor(((_brO.x - g.minX) / g.w) * g.n), gz = Math.floor(((_brO.z - g.minZ) / g.d) * g.n);
+      const top = gx >= 0 && gx < g.n && gz >= 0 && gz < g.n ? g.tops[gz * g.n + gx] : null;
+      if (top !== null && top > _brO.y && top - _brO.y < h) room = false;
+      continue;
+    }
+    if (F.exact?.bvh) {
+      _brRay.origin.copy(_brO); _brRay.direction.set(0, -1, 0);
+      const under = F.exact.bvh.raycastFirst(_brRay, THREE.DoubleSide);
+      if (under?.face && under.face.normal.y < 0) room = false;
+      _brRay.direction.set(0, 1, 0);
+      const above = F.exact.bvh.raycastFirst(_brRay, THREE.DoubleSide);
+      if (above && above.distance < h) room = false;
+      continue;
+    }
+    let box = F.box;
+    if (F.pillar) {
+      const mx = (box.min.x + box.max.x) / 2, mz = (box.min.z + box.max.z) / 2;
+      _brPost.min.set(mx - 0.25, box.min.y, mz - 0.25); _brPost.max.set(mx + 0.25, box.max.y, mz + 0.25); box = _brPost;
+    }
+    if (box.containsPoint(_brO)) { inside = true; continue; }
+    if (_brO.x >= box.min.x && _brO.x <= box.max.x && _brO.z >= box.min.z && _brO.z <= box.max.z && box.min.y > _brO.y && box.min.y - _brO.y < h) room = false;
+  }
+  return { inside, room };
+}
+
 let blockedTop = null;
 export const lastBlockedTop = () => blockedTop;
 const touched = new Set();
@@ -633,8 +687,20 @@ export function resolveColliders(pos, terrainAt, r = MOVER.body.radius, tall = M
 }
 
 /** Nearest sittable surface to a point: a horizontal top at chair-ish height within `range`. DESIGN.md's geometry affordances:
- *  no authoring, the geometry is the affordance. Returns {y, x, z, yaw, id} or null. */
-export function findSeat(pos, range = 1.2, skip = null) {
+ *  no authoring, the geometry is the affordance. Returns {y, x, z, yaw, id} or null.
+ *  When `occupied` positions are passed, skips occupied single seats and picks a free lateral slot on wide benches. */
+export function findSeat(pos, range = 1.2, skip = null, occupied = null) {
+  const spotTaken = (x, y, z) => {
+    if (!occupied?.length) return false;
+    for (const raw of occupied) {
+      const o = occupiedEntry(raw);
+      if (!o) continue;
+      // Only count bodies actually seated near the seat top (<= 0.2 m vertically) so someone standing on the floor
+      // next to a chair (rise 0.25–0.85 m) never prevents sitting in it.
+      if (Math.abs(o.y - y) <= 0.2 && Math.hypot(o.x - x, o.z - z) < o.r) return true;
+    }
+    return false;
+  };
   let best = null;
   for (const [id, e0] of nearColliders(pos.x, pos.z, range)) {
     const { obj, mask } = e0; const { yaw, box, exact, pillar, grid } = frameOf(e0);
@@ -645,12 +711,27 @@ export function findSeat(pos, range = 1.2, skip = null) {
     const topY = obj.position.y + box.max.y * sc;
     const rise = topY - pos.y;
     if (rise < 0.25 || rise > 0.85) continue;
-    _local.set((box.min.x + box.max.x) / 2 * sc, 0, (box.min.z + box.max.z) / 2 * sc)
-      .applyAxisAngle(UP, yaw);
+    const midX = (box.min.x + box.max.x) / 2 * sc, midZ = (box.min.z + box.max.z) / 2 * sc;
+    _local.set(midX, 0, midZ).applyAxisAngle(UP, yaw);
     const cx = obj.position.x + _local.x, cz = obj.position.z + _local.z;
-    const d = Math.hypot(cx - pos.x, cz - pos.z);
-    if (d > range) continue;
-    if (!best || d < best.d) best = { d, id, x: cx, z: cz, y: topY, yaw: yaw };
+    if (!spotTaken(cx, topY, cz)) {
+      const d = Math.hypot(cx - pos.x, cz - pos.z);
+      if (d <= range && (!best || d < best.d)) best = { d, id, x: cx, z: cz, y: topY, yaw };
+      continue;
+    }
+    const sizeX = (box.max.x - box.min.x) * sc, sizeZ = (box.max.z - box.min.z) * sc;
+    const alongX = sizeX >= sizeZ, longLen = Math.max(sizeX, sizeZ);
+    const usable = longLen - 0.44;
+    if (longLen < 1.1 || usable < BODY_AVOID_R) continue;
+    const count = Math.max(2, Math.round(usable / 0.7) + 1);
+    for (let i = 0; i < count; i++) {
+      const off = -usable / 2 + (usable * i) / (count - 1);
+      _local.set(alongX ? midX + off : midX, 0, alongX ? midZ : midZ + off).applyAxisAngle(UP, yaw);
+      const sx = obj.position.x + _local.x, sz = obj.position.z + _local.z;
+      if (spotTaken(sx, topY, sz)) continue;
+      const d = Math.hypot(sx - pos.x, sz - pos.z);
+      if (d <= range && (!best || d < best.d)) best = { d, id, x: sx, z: sz, y: topY, yaw };
+    }
   }
   return best;
 }
@@ -667,10 +748,11 @@ export function surfaceUnder(x, z, terrainAt, maxY = Infinity, skipId = null) {
       _local.set(x - obj.position.x, 0, z - obj.position.z)
         .applyAxisAngle(UP, -yaw).divideScalar(s);
       const fromY = (Math.min(maxY, obj.position.y + box.max.y * s) - obj.position.y) / s;
-      _ray.origin.set(_local.x, fromY + 0.01, _local.z);
+      // Start 1 world cm above maxY so a face at maxY is hit at any scale.
+      _ray.origin.set(_local.x, fromY + 0.01 / Math.abs(s), _local.z);
       _ray.direction.set(0, -1, 0);
-      const hit = exact.bvh.raycastFirst(_ray, THREE.DoubleSide);
-      if (hit) {
+      // One raycast returns every face down the column; take the highest at or below maxY.
+      for (const hit of exact.bvh.raycast(_ray, THREE.DoubleSide)) {
         const topY = obj.position.y + hit.point.y * s;
         if (topY > y && topY <= maxY) { y = topY; onto = id; }
       }

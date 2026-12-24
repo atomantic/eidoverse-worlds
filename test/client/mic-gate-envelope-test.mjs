@@ -10,13 +10,13 @@ import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { mock } from "bun:test";
 import { fileURLToPath } from "node:url";
 import { suite } from "../gate/suite.ts";
+import { fakeClock } from "../harness/fake-clock.ts";
 GlobalRegistrator.register({ url: "http://localhost/?world=t&name=p" });
 const lib = (p) => fileURLToPath(new URL(`../../client/lib/${p}`, import.meta.url));
 
 let W = 5000;       // the wall clock, ms
 let A = 10;         // the audio clock, s
-const realPerf = performance.now.bind(performance);
-performance.now = () => W;
+const clock = fakeClock({ perf: () => W });
 
 class Param {
   constructor() { this.ev = []; this.refuse = null; }
@@ -105,7 +105,7 @@ adv(24.9);
 fresh(); press(); adv(100); release(); adv(10);
 close();
 adv(46);
-check('push-to-talk turned off 10 ms into the tail: still shut 55 ms after the release (not an 830 ms fade)',
+check('push-to-talk turned off 10 ms into the tail: still shut 55 ms after the release (not a voice-activation fade)',
   g() === 0 && mg.gateSending() === false, `gain=${f(g())} sending=${mg.gateSending()}`);
 adv(20); close(); press(); adv(100);
 check('...and the gate opens again afterwards', g() > 0.999, f(g()));
@@ -150,5 +150,5 @@ mute(); mg.detachSource(); mg.attachSource(streamOf()); adv(2);
     made === null && mg.gateUnavailable() === true && mg.gateLookahead() === null && mg.gateRunning() === true,
     `made=${made} unavailable=${mg.gateUnavailable()} lookahead=${mg.gateLookahead()} running=${mg.gateRunning()}`); }
 
-performance.now = realPerf;
+clock.restore();
 done();

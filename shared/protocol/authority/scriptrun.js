@@ -1,17 +1,19 @@
 import { grabOf } from "../../grab.js";
 import { isIdentity, REDACTED } from "../fold.js";
 import { dec } from "../names.js";
+import { roleLabel } from "../roles.js";
 import * as SR from "../scriptrules.js";
+import { objectsOn } from "../features.js";
 import { effectFor, effectBlobName, EFFECT_KIND, ESSENTIAL_NAMES } from "../../particle_effects.js";
 import { livePoses, digestOf, simSnapshotOf, lostPlace, ends, endsUnder } from "../simlayer.js";
-import { CTX, UP } from "./ctx.js";
+import { CTX, UP, offClock } from "./ctx.js";
 import { Refusal, refuse, said } from "./refuse.js";
 import { readback, purgedSeqs, delOp, holdsCustody, isE, opsQuiet, setOp, versionSeq } from "./storage.js";
 import { worldT } from "./math.js";
 import { r3 } from "../round.js";
-import { isBanned, isScriptActor, lastSetterOf, may, muteOf, roleOf } from "./rights.js";
+import { isBanned, isScriptActor, lastSetterOf, may, muteOf, roleOf, youHold } from "./rights.js";
 import { bodyGate, farFrom } from "./bodyconsent.js";
-import { scriptUse } from "./use.js";
+import { scriptUse, useScopeWhy } from "./use.js";
 import { DRY, DUTY, allScripts, budgetOf, dutyLeft, dutyLog, limitWhose, logRt, overCpu, pausedBy, presentOf, rtKey, rtOf, sampleOf, scopeIds, scriptDepth, scriptsCfg, sponsorOf, uploadEffect } from "./scripts.js";
 const admit = (...a) => UP.admit(...a);
 const changeEntry = (...a) => UP.changeEntry(...a);
@@ -32,7 +34,7 @@ const settleSim = (...a) => UP.settleSim(...a);
 
 const recorded = (ev) => { const { text, to, args, ...rest } = ev; return ev.seq !== undefined ? rest : ev; };
 const ANON_EVENTS = new Set(["enter", "leave"]), GRIP_EVENTS = new Set(["grab", "release"]);
-const anonEvent = ({ by: _by, ...rest }) => rest;
+const anonEvent = ({ by: _by, seq: _seq, ...rest }) => rest;
 const overBudget = (st, B, cfg, key, sponsor, cost) => (B.mine >= cfg.rate ? `${key} logged ${B.mine} activations in the last minute; the rate is ${cfg.rate}`
   : B.all + cost > cfg.budget ? `this world's scripts wrote ${B.all} entries in the last hour; the budget is ${cfg.budget}, ${limitWhose(st, cfg, "budget")}`
   : B.bySponsor + cost > B.share ? `${said(sponsor)}'s scripts wrote ${B.bySponsor} entries in the last hour; each of the ${B.sponsors} sponsors here gets ${B.share} of the world's ${cfg.budget}` : null);
@@ -41,9 +43,17 @@ const pausedWhy = (rt) => `paused after ${rt.fails} failed activations in a row$
   "fix what failed, then set the script again; setting the same value only retries, which helps if the cause has passed";
 const sourceWhy = (blob, unreadable, src) => `${unreadable ? `its source ${src} couldn't be read here` : !blob ? `its source ${src} isn't stored here`
   : `its source ${src} isn't ${SR.LANG} source`}; upload the source again (upload {text}) and set the reply's src in the script`;
+/** A script runs as its sponsor, not as whoever set it off: what its run says (its log, a builder's to read) is the same
+ *  whoever pulled the lever, so the asker's view (CTX.seen, the stand-ins for what they named) is set aside while it runs.
+ *  Their reply doesn't carry the run (perceive.js REPLY has no script). */
 function activate(w, id, name, ev) {
+  if (!CTX.seen && !CTX.alias) return activateAs(w, id, name, ev);
+  const asker = { seen: CTX.seen, alias: CTX.alias }; CTX.seen = null; CTX.alias = null;
+  try { return activateAs(w, id, name, ev); } finally { Object.assign(CTX, asker); }
+}
+function activateAs(w, id, name, ev) {
   const st = w.state(), key = `script:${name}`, v = st.entities[id]?.c[key], cfg = scriptsCfg(st);
-  const { cause, dry, requester, ...event } = ev;
+  const { cause, dry, requester, privateSay, ...event } = ev;
   const rt = dry ? { console: [] } : rtOf(w, id, name);
   const out = (status, extra = {}) => { if (!dry) { const { logs, ...line } = extra; logRt(w, rt, { on: ev.on, status, ...line, ...(logs ? { logs } : {}), ...(ev.on === "say" && Number.isInteger(ev.seq) ? { sayAt: ev.seq } : {}) }); rt.status = status; }
     return { script: key, id, status, ...extra }; };
@@ -70,15 +80,16 @@ function activate(w, id, name, ev) {
     if (D0.length >= DRY.n) return out("refused", { code: "rate", why: `${said(who)} has asked for ${D0.length} dry runs in the last minute; at most ${DRY.n}` });
     D0.push(now0); w.presenceDirty = true; }
   const t0 = performance.now();
-  const res = w.scripts.run({ text: blob.text, self: id, key, event, knobs: v.knobs ?? {}, now, seed, api: SR.API, st,
+  // off the request's clock: script time is DUTY's to share, and follow-ups keep their own time (docs/guide/SCRIPTS.md, Limits)
+  const res = offClock(() => w.scripts.run({ text: blob.text, self: id, key, event, knobs: v.knobs ?? {}, now, seed, api: SR.API, st, ...(w.scriptWallMs != null ? { limits: { wallMs: w.scriptWallMs } } : {}),
     near: (r) => [...here].filter(([, at]) => at && dist(at, me) <= r).map(([k, at]) => ({ id: k, d: r3(dist(at, me)) })).sort((p, q) => (p.id < q.id ? -1 : p.id > q.id ? 1 : 0)), count: () => here.size,
-    name: (who) => (typeof who === "string" && (isIdentity(who) || isScriptActor(who)) ? CTX.nameOf?.(who) ?? dec(who) ?? null : null) });
+    name: (who) => (typeof who === "string" && (isIdentity(who) || isScriptActor(who)) ? CTX.nameOf?.(who) ?? dec(who) ?? null : null) }), false);
   { const ms = performance.now() - t0; dutyLog.push({ at: performance.now(), ms, w: w.worldId }); }
-  if (!dry) { const ms = performance.now() - t0;
+  if (!dry && res.code !== "unavailable") { const ms = performance.now() - t0;   // a starved run isn't billed to its sponsor
     (w.presence.scriptRuns ??= []).push({ ts: now, id, key, sponsor: sp.sponsor, ms: Math.round(ms) }); w.presenceDirty = true; }
   if (!res.ok) return fail(res.code, res.why, res.logs);
   const logs = res.logs.length ? { logs: res.logs } : {};
-  const ops = SR.elide(st, SR.stampMotions(st, res.ops, now));
+  const ops = SR.elide(st, SR.stampMotions(st, SR.stampRoots(res.ops, objectsOn(w)), now));
   const uses = res.uses ?? [];
   if (!ops.length && !res.says.length && !res.bodies.length && !uses.length) { if (!dry) rt.fails = 0; return out("nothing", { why: res.ran ? "nothing changed: no entry" : `it has no handler for '${ev.on}'`, ...logs }); }
   const cap = { kind: "script", key, id, sponsor: sp.sponsor, ids: scopeIds(st, id, v.scope?.ids), comps: v.scope?.comps ?? [], create: !!v.scope?.create };
@@ -86,18 +97,22 @@ function activate(w, id, name, ev) {
   if (res.says.length && !v.scope?.say) return mark("scope", `${key} doesn't declare say: true`);
   if (res.says.length && muteOf(w, sp.sponsor, "chat")) return mark("muted", `its sponsor ${said(sp.sponsor)} is muted in this world's chat; nothing ran`);
   for (const b of res.bodies) if (!(v.scope?.bodies ?? []).includes(b.kind)) return mark("scope", `${key} doesn't declare bodies: ['${b.kind}']`);
-  for (const u of uses) if (!cap.ids.includes(u.id)) return mark("scope", `${key} on ${id} may use only ${cap.ids.join(", ") || "nothing"}, not ${u.id}`);
   { const why = overBudget(st, B, cfg, key, sp.sponsor, 1 + (ops.length ? 1 : 0) + res.says.length + uses.length); if (why) return mark("budget", why); }
   let plan = null;
   if (ops.length) try { plan = admit(w, st, { actor: `script:${id}`, cap }, ops); } catch (e) { if (!(e instanceof Refusal)) throw e; return mark(e.code, e.reason); }
+  for (const u of uses) { const why = useScopeWhy(cap, plan?.after ?? st, u); if (why) return mark("scope", why); }   // read where the use acts: after this act's own ops
   for (const b of res.bodies) { const far = farFrom(w, `script:${id}`, id === "@world" ? null : worldT(st, id)?.pos, b.to); if (far) return mark(far.code, `${far.reason}: ${id === "@world" ? "put the script on a placed thing" : "bring the thing and its target closer"}`); }
   if (dry) return { script: key, id, status: "would-run", would: plan?.ops ?? [], says: res.says, bodies: res.bodies, ...(uses.length ? { uses } : {}), sponsor: sp.sponsor, fuel: res.fuel, note: "dry: nothing was written; body effects still meet each body's consent when it runs", ...logs };
   const gates = [];
   for (const b of res.bodies) { const g = bodyGate(w, `script:${id}`, b.to, b.kind, { spec: b.spec, script: key, sponsor: sp.sponsor }); if (!g.ok) return mark(g.code, g.reason); gates.push({ ...b, consent: g.consent, deliver: g.deliver }); }
   const anon = ANON_EVENTS.has(ev.on) || (GRIP_EVENTS.has(ev.on) && ev.seq === undefined);
-  const actE = { kind: "request", actor: `script:${id}`, verb: "script", ...(cause !== undefined ? { cause } : {}),
-    body: { script: key, src: v.src, sponsor: sp.sponsor, sponsorAt: sp.sponsorAt, on: ev.on, ...(ev.by && !anon ? { trigger: { actor: ev.by, ...(ev.seq !== undefined ? { seq: ev.seq } : {}) } } : {}),
-      event: anon ? anonEvent(recorded(event)) : recorded(event), seq: actSeq - 1, seed, depth, engine: SR.ENGINE, api: SR.API, ...(res.reads ? { reads: res.reads } : {}),
+  const hide = anon || privateSay === true;
+  const actCause = privateSay === true ? sp.sponsorAt : cause;
+  // N-audit (#67): recorded depth must match recorded cause (depthOf walks a.cause); cascade limit above still checks true cause.
+  const actDepth = privateSay === true ? 1 + (actCause !== undefined ? scriptDepth(w, actCause) : 0) : depth;
+  const actE = { kind: "request", actor: `script:${id}`, verb: "script", ...(actCause !== undefined ? { cause: actCause } : {}),
+    body: { script: key, src: v.src, sponsor: sp.sponsor, sponsorAt: sp.sponsorAt, on: ev.on, ...(ev.by && !hide ? { trigger: { actor: ev.by, ...(ev.seq !== undefined ? { seq: ev.seq } : {}) } } : {}),
+      event: hide ? anonEvent(recorded(event)) : recorded(event), ...(privateSay === true ? { private: true } : { seq: actSeq - 1 }), seed, depth: actDepth, engine: SR.ENGINE, api: SR.API, ...(res.reads ? { reads: res.reads } : {}),
       ...(gates.length ? { bodies: gates.map((g) => ({ kind: g.kind, to: `body:${g.to}` })) } : {}), ...(uses.length ? { uses } : {}) } };
   const sayE = (t, c) => ({ kind: "say", actor: `script:${id}`, cause: c, body: { text: t } });
   let act, state = null;
@@ -108,7 +123,7 @@ function activate(w, id, name, ev) {
     for (const t of res.says) (w.sayQ ??= []).push(w.append(sayE(t, act)));
   } finally { w.pinTs = null; }
   for (const g of gates) g.deliver();
-  rt.fails = 0; const used = uses.map((u) => scriptUse(w, id, sp.sponsor, act, u));
+  rt.fails = 0; const used = uses.map((u) => scriptUse(w, id, sp.sponsor, act, u, cap));
   return out("ran", { act, ...(state !== null ? { state } : {}), ops: ops.length, sponsor: sp.sponsor, ...(used.length ? { uses: used.map(({ script: _s, ...u }) => u) } : {}), ...logs });
 }
 function withAuthority(w, fn) {
@@ -130,6 +145,7 @@ export function settle(w, { maxTicks = 8 } = {}) {
     const n0 = w.entries.length;
     CTX.work = { left: Infinity, until: Infinity, k: 0 };
     restampEngine(w); settleSim(w); returnDue(w); checkpointSim(w);
+    CTX.work = UP.workOf(w);   // the cascades the beat sets off are budgeted as a request's are
     drainAll(w);
     return w.entries.length - n0;
   });
@@ -308,19 +324,27 @@ function drainScripts(w) {
         if (hit) activate(w, id, name, { on: `changed:${hit.comp}`, id: hit.id, comp: hit.comp, by: (isE(w.entries[e.cause]) ? w.entries[e.cause].actor : null) ?? e.actor, seq, cause: seq }); }
       continue; }
     const seq = w.sayQ.shift(); const e = w.entries[seq]; if (!isE(e) || e.kind !== "say") continue;
+    const priv = typeof w.sayIsPrivate === "function" && w.sayIsPrivate(e.actor);
     for (const { id, name, v } of scripts) { if (!(Array.isArray(v.on) && v.on.includes("say")) || e.actor === `script:${id}`) continue;
-      activate(w, id, name, { on: "say", by: e.actor, text: String(e.body?.text ?? ""), ...(e.body?.to ? { to: e.body.to } : {}), seq, cause: seq }); }
+      if (typeof w.scriptHearsSay === "function" && !w.scriptHearsSay(st, id, sponsorOf(w, id, `script:${name}`)?.sponsor ?? null, e.actor)) continue;
+      activate(w, id, name, { on: "say", by: e.actor, text: String(e.body?.text ?? ""), ...(e.body?.to ? { to: e.body.to } : {}), seq, cause: seq, ...(priv ? { privateSay: true } : {}) }); }
   }
   if (w.changedQ) w.changedQ.length = 0; if (w.sayQ) w.sayQ.length = 0;
 }
 const sandboxUp = (w) => (typeof w.scripts?.available === "function" ? w.scripts.available() : true);
 const SANDBOX_DOWN = "this server's script sandbox isn't available (it didn't load, or the host can't isolate scripts), so no script runs here; only the server's operator can repair or enable it, and asking again won't change it until then";
-const ringFor = (lines, floor) => lines.map(({ sayAt, ...l }) => (floor != null && sayAt !== undefined && sayAt <= floor ? { ts: l.ts, on: l.on, status: l.status, hidden: "a say from before you arrived" } : l));
-function scriptStatus(w, st, id, name, v, floor = null) {
+const ringFor = (lines, floor, audible) => lines.map(({ sayAt, ...l }) => {
+  if (floor == null || sayAt === undefined) return l;
+  if (sayAt <= floor) return { ts: l.ts, on: l.on, status: l.status, hidden: "a say from before you arrived" };
+  if (audible && !audible(sayAt)) return { ts: l.ts, on: l.on, status: l.status, hidden: "a say you could not hear" };
+  return l;
+});
+function scriptStatus(w, st, id, name, v, floor = null, actor = null) {
   const key = `script:${name}`, sp = sponsorOf(w, id, key), rt = w.presence.scripts?.[rtKey(id, name)], cfg = scriptsCfg(st);
   let src = null, unreadable = false; try { src = w.getBlob(v.src); } catch (e) { unreadable = e?.code !== "ENOENT"; }
+  const audible = floor != null && typeof w.sayAudible === "function" ? (seq) => w.sayAudible(actor, seq) : null;
   const base = { id, script: key, src: v.src, sponsor: sp?.sponsor ?? null, sponsorAt: sp?.sponsorAt ?? null, on: v.on ?? [], ...(v.every ? { every: v.every, always: !!v.always } : {}), scope: v.scope,
-    ...(src?.text && SR.looksMinified(src.text) ? { note: "the source looks minified: hard to review" } : {}), last: ringFor(rt?.console?.slice(-3) ?? [], floor) };
+    ...(src?.text && SR.looksMinified(src.text) ? { note: "the source looks minified: hard to review" } : {}), last: ringFor(rt?.console?.slice(-3) ?? [], floor, audible) };
   if (!sp) return { ...base, status: "not-installed", why: UNSPONSORED };
   if (sp && isBanned(w, sp.sponsor)) return { ...base, status: "suspended", why: `sponsor ${said(sp.sponsor)} is banned` };
   if (v.paused === true) { const pb = pausedBy(w, id, key);
@@ -334,15 +358,15 @@ function scriptStatus(w, st, id, name, v, floor = null) {
   const role = roleOf(st, sp?.sponsor); const lost = [];
   for (const x of scopeIds(st, id, v.scope?.ids)) for (const c of v.scope?.comps ?? []) { if (sp?.sponsor && lacks(w, st, sp.sponsor, { op: "set", id: x, comp: sampleOf(c) }, null, { viaCap: true })) lost.push(`${x}.${c}`); }
   if (lost.length) { const since = lastSetterOf(w, "@world", `roles:${sp.sponsor}`);
-    return { ...base, status: "dormant", why: `dormant: sponsor ${said(sp.sponsor)} (${role} now${since ? `, since seq ${since.seq}` : ""}) can no longer change ${lost.join(", ")}`, adopt: `an owner may: adopt {id: '${id}', script: '${name}'}` }; }
+    return { ...base, status: "dormant", why: `dormant: sponsor ${said(sp.sponsor)} (${roleLabel(st.entities["@world"]?.c, role)} now${since ? `, since seq ${since.seq}` : ""}) can no longer change ${lost.join(", ")}`, adopt: `an owner may: adopt {id: '${id}', script: '${name}'}` }; }
   return { ...base, status: rt?.status === "asleep" ? "asleep" : "active" };
 }
-function scriptsOf(w, st, id, floor = null) {
-  return { scripts: allScripts(st).filter((x) => !id || x.id === id).map((x) => scriptStatus(w, st, x.id, x.name, x.v, floor)),
+function scriptsOf(w, st, id, floor = null, actor = null) {
+  return { scripts: allScripts(st).filter((x) => !id || x.id === id).map((x) => scriptStatus(w, st, x.id, x.name, x.v, floor, actor)),
     ...(id && id !== "@world" ? {} : { imported: importedBehaviours(w, st) }), config: scriptsCfg(st), sandbox: w.scripts ? (sandboxUp(w) === true ? SR.ENGINE : "unavailable") : "none" };
 }
 /** The status view for a host's own readers (a server's debug panel): what `scripts {id?}` answers, without a request. */
-export function scriptsView(w, id, floor = null) { if (!w.exists || w.state().status !== "ok") return { scripts: [], imported: [] }; return withAuthority(w, () => scriptsOf(w, w.state(), id, floor)); }
+export function scriptsView(w, id, floor = null, actor = null) { if (!w.exists || w.state().status !== "ok") return { scripts: [], imported: [] }; return withAuthority(w, () => scriptsOf(w, w.state(), id, floor, actor)); }
 const IMPORTED_WHY = "an imported behaviour, carried by translation from the world's old log. It doesn't run here: it was written for the old script API (world.emit, world.kv) with its author's rights and no declared scope. Re-install it as script:<name> on the thing it belongs to: rewrite the source for today's script API (docs/guide/SCRIPTS.md), upload {text}, then set script:<name> {src, scope, on}";
 function importedBehaviours(w, st) {
   return Object.entries(st.entities["@world"]?.c ?? {}).filter(([k]) => k.startsWith("imported-behavior:")).map(([k, b]) => ({ id: "@world", behavior: k,
@@ -351,7 +375,7 @@ function importedBehaviours(w, st) {
 const SCRIPT_VERBS = {
   upload(w, actor, a) {
     if (a.effect !== undefined) return uploadEffect(w, actor, a);
-    if (!may(w.state(), actor, "scripts")) refuse("rights", `uploading a script needs the scripts permission; you are ${roleOf(w.state(), actor)}`, "ask the world's owner", { needs: "scripts" });
+    if (!may(w.state(), actor, "scripts")) refuse("rights", `uploading a script needs the scripts permission; ${youHold(w.state(), actor)}`, "ask the world's owner", { needs: "scripts" });
     if (typeof a.text !== "string") refuse("shape", "upload {text}: the script's JavaScript source", "docs/guide/SCRIPTS.md");
     { const now = w.now(), U = ((w.presence.uploads ??= {})[actor] ??= []).filter((t) => now - t < 60000); w.presence.uploads[actor] = U;
       if (U.length >= SR.LIMITS.uploads) refuse("rate", `${said(actor)} has uploaded ${U.length} sources in the last minute; at most ${SR.LIMITS.uploads}`, "slow down");
@@ -374,12 +398,15 @@ const SCRIPT_VERBS = {
     const was = sponsorOf(w, a.id, key); ctx.actExtra = { adopts: { script: key, was: was?.sponsor ?? null, wasAt: was?.sponsorAt ?? null } }; ctx.refs.add(a.id);
     return [delOp(a.id, key), setOp(a.id, key, v)]; }),
   scripts(w, actor, a) { const st = w.state();
+    // what runs where, and why, is how a world was made: inspection
+    const all = !CTX.seen;   // the dispatch's answer (authority.js askerSees)
     if (a.test !== undefined) {
       if (!may(st, actor, "build")) refuse("rights", "a dry run needs builder (it spends the authority's time)", "");
       if (!a.test || typeof a.test !== "object" || typeof a.test.on !== "string") refuse("shape", "test is an event {on: 'use'|'tick'|'wake'|'say'|'enter'|'leave'|'grab'|'release'|'changed:<comp>', …}", "e.g. scripts {id: 'bell1', script: 'bell', test: {on: 'use', action: 'ring'}}");
       if (!st.entities[a.id]?.c[`script:${a.script}`]) refuse("not-found", `${a.id} has no script:${a.script}`, "scripts lists them");
       const { cause: _c, dry: _d, ...ev } = a.test;
       return { ok: true, dry: true, test: activate(w, a.id, a.script, { by: actor, ...ev, dry: true, requester: actor }) }; }
-    return { ok: true, ...scriptsOf(w, st, a.id, typeof w.sayFloor === "function" ? w.sayFloor(actor) : null) }; },
+    if (!all) refuse("rights", "what runs where is how a world was made, which takes the inspect permission", "an owner can give inspect to a role");
+    return { ok: true, ...scriptsOf(w, st, a.id, typeof w.sayFloor === "function" ? w.sayFloor(actor) : null, actor) }; },
 };
 export { SCRIPT_VERBS, activate, drainAll, drainHeld, drainScripts, heldEvent, withAuthority };

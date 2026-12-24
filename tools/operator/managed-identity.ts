@@ -6,6 +6,7 @@
 // ownIn); one with a record is two people's history, an alias merge, and is refused. Poses are not records: the
 // released identity's pose is dropped from every world. Review runs under an ordinary writer registration; apply
 // runs under the root's maintenance lease (no sequencer), re-checks everything and needs review's exact approval.
+import { WORLD_CLI_RE } from "../../shared/worldname.js";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
@@ -20,7 +21,6 @@ import { effectiveIn, isBanned } from "../../shared/protocol/authority.js";
 import { ownIn } from "./operator-bind.ts";
 
 export const MANAGED_IDENTITY_VERSION = 1;
-const NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
 const LOCAL = /^local:(\S{1,64})$/;
 
 /** A refusal with a stable code (the receipt's `code`); nothing was changed when one is thrown. */
@@ -53,11 +53,11 @@ export async function readIdentityInput(stream: ReadableStream<Uint8Array>): Pro
 const sha256 = (...parts: (Buffer | string)[]) => { const h = crypto.createHash("sha256");
   for (const p of parts) { const b = Buffer.isBuffer(p) ? p : Buffer.from(p); h.update(`${b.length}:`); h.update(b); } return h.digest("hex"); };
 const bytesOr = (file: string) => (fs.existsSync(file) ? fs.readFileSync(file) : Buffer.alloc(0));
-const worldDirsIn = (root: string) => fs.readdirSync(root).filter((n) => NAME.test(n)).sort().map((n) => path.join(root, n)).filter((d) => isWorldDir(d));
+const worldDirsIn = (root: string) => fs.readdirSync(root).filter((n) => WORLD_CLI_RE.test(n)).sort().map((n) => path.join(root, n)).filter((d) => isWorldDir(d));
 
 /** What adopting `imported` for `account` would do in `world`, or an IdentityRefusal. Read-only. */
 export function reviewManagedIdentity(root: string, world: string, input: IdentityInput) {
-  if (!NAME.test(world)) no("usage", `"${world.slice(0, 64)}" isn't a world name`);
+  if (!WORLD_CLI_RE.test(world)) no("usage", `"${world.slice(0, 64)}" isn't a world name`);
   const wd = path.join(root, world);
   if (!isWorldDir(wd)) no("not-translated", `"${world}" is not a translated world on this server`);
   const local = LOCAL.exec(input.account);

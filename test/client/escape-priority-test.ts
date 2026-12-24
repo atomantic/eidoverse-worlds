@@ -1,40 +1,13 @@
-// Escape is a chain, not a broadcast — the pad legend is taught once — and E
-// is claimed before it is used.
-//
-// The defects this exists for (PR #171 review, items 4 and 6, and the E seam):
-//
-//  4. Escape became a KEYBOARD binding for `cancel` (stand up, leave photo
-//     mode, drop pointer lock) while build.js already owned Escape as its
-//     deselect chain. The controller dispatched `cancel` BEFORE the key bus,
-//     so one press while sitting-and-building did both: it deselected AND
-//     stood you up. The editor gets first refusal now and declines the
-//     default on the press it consumes; the pad's B/○ never enters this path
-//     at all (it emits `input-action` straight out of pollInput), so
-//     cancel-while-building still works on a controller.
-//
-//  6. `input-device` fires on every SWITCH, so a mouse-for-UI, pad-for-play
-//     session re-read the same six-second banner on every swap.
-//
-//  E is shared the same way: a climb route (controller.js) claims the press on
-//  the key bus and marks it `worldHandled`; useprompt.js uses the nearest thing
-//  only for a press nobody claimed, and the pad's X / □ is the same act. One
-//  press must not climb a ladder AND ring the bell beside it.
-//
-// Real controller.js, build.js, useprompt.js and input.js on the real bus: the
-// whole point is the seam between the key handlers, and a stub of either end
-// would test the stub. Every OTHER client module they import is a no-op stub,
-// derived from their import lists so the harness follows them as they change.
+// test/client/escape-priority-test.ts — browser input lifetime, Escape/E arbitration, and limp/seat thresholds.
+//   BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 bun test/client/escape-priority-test.ts
 import { strict as assert } from 'node:assert';
 import { mock } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { until } from '../gate/wait.ts';
-// three by explicit path: test/ sits outside client/, where the install is
-// (see test/stubs/core-stub.mjs) — a bare specifier only resolves with a root copy.
 import * as THREE from '../../client/node_modules/three/build/three.module.js';
 GlobalRegistrator.register({ url: 'https://renderer.example/' });
-// base.js tees the console to POST /clientlog; there is no server here
 globalThis.fetch = (async () => new Response('')) as any;
 
 const base = `${import.meta.dir}/../../client/lib/`;
@@ -42,53 +15,91 @@ const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 100);
 const canvas = document.createElement('canvas');
 document.body.append(canvas);
-Object.defineProperty(document, 'hasFocus', { value: () => true });
+let focused = true, overlay = false, denied = false;
+Object.defineProperty(document, 'hasFocus', { value: () => focused });
+const pad = { index: 0, id: 'Xbox', connected: true, mapping: 'standard', axes: [0, 0, 0, 0],
+  buttons: Array.from({ length: 17 }, () => ({ pressed: false })) };
+Object.defineProperty(navigator, 'getGamepads', { value: () => {
+  if (denied) throw new DOMException('denied', 'SecurityError');
+  return [null, pad];
+} });
 
 const hints: string[] = [];
-const uses: string[] = [];           // what useprompt.js sent: "<id>:<action>"
-const lamp = new THREE.Group();      // a bell-ringable thing beside the player
+let ambient: string | null = null;
+const uses: string[] = [];
+const seatCalls: any[] = [];
+const lamp = new THREE.Group();
 const entities = new Map<string, any>([['lamp', lamp]]);
-const things = new Map<string, any>();   // id → bag, what useprompt reads through bags()
-let ladder = false;                  // a climb route in reach: E boards it
+const things = new Map<string, any>();
+const avatarMounts = new Map<string, any>();
+let ladder = false, seated = false, seatLeaveBy = 'any', seatMove = 'none';
+const me = {
+  root: new THREE.Object3D(), pitch: 0, vrm: { scene: { visible: true } },
+  setLimp() {}, setClip() {}, setPose() {}, clearPose() {}, ensureClip() {},
+  headWorldPosition: () => null, restBonePositions: () => new Map(),
+};
 
-// windows.js is real for escapeDismisses(): which open menus an Escape closes is the very thing under test
-const REAL = new Set(['edit/selection.js', 'base.js', 'player/input.js', 'player/controller.js', 'edit/build.js', 'ui/useprompt.js', 'ui/markup.js', 'ui/windows.js']);
+const REAL = new Set(['edit/selection.js', 'base.js', 'player/input.js', 'player/controller.js', 'player/localbody.js', 'edit/build.js', 'ui/useprompt.js', 'ui/markup.js', 'ui/windows.js', 'edit/multi-move.js', 'edit/dropdown.js']);
 const overrides: Record<string, Record<string, unknown>> = {
   'core.js': { THREE, scene, camera, canvas, renderer: null },
   'ui/ui.js': {
-    isOverlayOpen: () => false,
-    flashHint: (html: string) => { hints.push(String(html)); },
+    isOverlayOpen: () => overlay,
+    flashHint: (h: string) => { hints.push(String(h)); },
+    setAmbientHint: (h: unknown) => { ambient = h == null ? null : String(h); },
+    toast() {},
     html: (s: TemplateStringsArray, ...v: unknown[]) => String.raw({ raw: s }, ...v),
   },
   'player/climb.js': { climbing: () => false, startClimb: () => ladder, cancelClimb() {} },
   'colliders.js': { resolveColliders: (p: any) => p, lastBlockedTop: () => null, findSeat: () => null, raySegment: () => null },
-  'world.js': { entities, bags: () => things, bagOf: (id: string) => things.get(id) ?? null, comps: new Map(), entityMeta: new Map(), editHolds: new Set() },
+  'world.js': {
+    entities, avatarMounts, bags: () => things, bagOf: (id: string) => things.get(id) ?? null,
+    comps: new Map(), entityMeta: new Map(), editHolds: new Set(), objectOfId: (id: string) => id,
+    mountTransform: (_id: string, out: any) => (seated ? (out.set(0, 0.5, 0), { yaw: 0, pose: 'sit' }) : null),
+    seatSocket: () => ({ host: null, station: { action: 'sit', leaveBy: seatLeaveBy, input: { move: seatMove } } }),
+    setBodySeat: (name: string, to: any) => { seatCalls.push([name, to]); if (to) avatarMounts.set(name, to); else avatarMounts.delete(name); },
+    socketsOn: () => [], parentIdOf: () => null, socketWorldPos: () => null,
+  },
+  'avatar/occupybody.js': {
+    driveOccupied: () => ({ pos: new THREE.Vector3(), yaw: 0, clip: 'sitchair', q: new THREE.Quaternion(), sw: { socketQ: [0, 0, 0, 1] } }),
+    releaseOccupied() {},
+  },
+  'player/mybody.js': { getMe: () => me, myBodyPrefs: () => ({ scale: 1 }) },
+  'player/consent.js': { posable: () => true, pushable: () => true, bodyTable: () => ({}), onConsentChange() {}, noteHeld() {}, forget() {}, landed() {}, useWorld() {}, takeNotice: () => null },
+  'player/consentsync.js': { makeConsentSync: () => ({}) },
+  'player/bodyact.js': { bodyActAsPuppet() {}, refusedNotice() {} },
+  'player/reachnet.js': { clearMyReach() {}, clearMyReachesAt() { return false; }, noteReachRefused() {} },
+  'player/remotes.js': { serverNow: () => 0 },
+  'ragdoll/bodysim.js': { makeRagdoll: () => ({ step: () => null, dispose() {}, setPin() {}, impulse() {}, done: false }) },
+  'ragdoll/ragdoll.js': { jointPositions: () => new Map() },
+  'ragdoll/bodydrag.js': { initBodyDrag() {}, beingDragged: () => false, revokeDragged() {} },
+  'getup.js': { floorUnderLyingBody: () => 0, standingYWithoutAvatar: () => 0 },
   'edit/myview.js': { outOfMyView: () => false },
-  'edit/selectmask.js': { clickable: () => true },   // every layer pickable: the drag pin below presses on a thing
+  'edit/selectmask.js': { clickable: () => true },
   'xr/xrask.js': { xrActive: () => false },
-  'ui/plainwords.js': { nameOf: (id: string) => id, plain: (w: string) => w },
-  'net.js': { net: { myId: 'me' } },
+  'ui/plainwords.js': { nameOf: (id: string) => id, plain: (w: string) => w, called: (id: string) => id, typeable: (w: string) => w },
+  'net.js': { net: { myId: 'me' }, identities: new Map(), sendRequest: async () => ({ ok: true }), sendAnim() {} },
   'thingphysics.js': {
     requestWithBody: async (verb: string, args: any) => { if (verb === 'use') uses.push(`${args.id}:${args.action}`); return { ok: true }; },
-    physicsApi: {},
+    handsHint: () => null,
+    physicsApi: { mine: () => [] },
   },
   'ui/actions.js': { register() {} },
-  // build.js reads these through a namespace import (import * as Edits), which the import scan can't enumerate
-  'edit/writes.js': { compsOf: () => ({}), revertPose() {} },
+  'edit/writes.js': { compsOf: () => ({}), revertPose() {}, hold: () => 1, holds: () => false, putBack() {}, sendOps() {}, hasBuildRights: () => true, rightsKnown: () => true },
+  'edit/select-outline.js': { syncSelectOutline: () => new Map(), clearSelectOutline() {} },
+  'edit/inspect.js': { foldRecord: (id: string) => (entities.has(id) ? {} : null) },
 };
 const wanted = new Map<string, Set<string>>();
-// an import resolved from its importer's directory, keyed by its path under client/lib/ (shared/ and three stay real)
 const libKey = (file: string, spec: string) => { const k = path.relative(base, path.resolve(base, path.dirname(file), spec)).split(path.sep).join('/'); return k.startsWith('..') ? null : k; };
-for (const file of ['player/controller.js', 'edit/build.js', 'ui/useprompt.js', 'player/input.js']) {
+for (const file of ['player/controller.js', 'player/localbody.js', 'edit/build.js', 'edit/multi-move.js', 'ui/useprompt.js', 'player/input.js', 'edit/dropdown.js']) {
   const src = readFileSync(base + file, 'utf8');
-  for (const m of src.matchAll(/import\s+(?:([\w$]+)\s*,?\s*)?(?:\{([^}]*)\}|\*\s+as\s+([\w$]+))?\s*from\s*'(\.\.?\/[\w./]+\.js)'/g)) {
+  for (const m of src.matchAll(/import\s+(?:([\w$]+)\s*,?\s*)?(?:\{([^}]*)\}|\*\s+as\s+([\w$]+))?\s*from\s*'(\.\.?\/[\w./-]+\.js)'/g)) {
     const key = libKey(file, m[4]); if (!key) continue;
     const names = wanted.get(key) ?? new Set<string>();
     for (const part of (m[2] ?? '').split(',')) { const n = part.trim().split(/\s+as\s+/)[0]; if (n) names.add(n); }
     if (m[1]) names.add('default');
     wanted.set(key, names);
   }
-  for (const m of src.matchAll(/^import\s*'(\.\.?\/[\w./]+\.js)'/gm)) { const key = libKey(file, m[1]); if (key && !wanted.has(key)) wanted.set(key, new Set()); }
+  for (const m of src.matchAll(/^import\s*'(\.\.?\/[\w./-]+\.js)'/gm)) { const key = libKey(file, m[1]); if (key && !wanted.has(key)) wanted.set(key, new Set()); }
 }
 for (const [file, names] of wanted) {
   if (REAL.has(file)) continue;
@@ -98,17 +109,19 @@ for (const [file, names] of wanted) {
   mock.module(base + file, () => exports);
 }
 
-const { bus } = await import('../../client/lib/base.js');
-const { noteInput } = await import('../../client/lib/player/input.js');
-const { myState, setPosture, getPosture, togglePhotoMode } = await import('../../client/lib/player/controller.js');
-const photo = async () => (await import('../../client/lib/player/controller.js')).photoMode;   // a live binding, read fresh
+const { CONFIG, bus } = await import('../../client/lib/base.js');
+CONFIG.name = 'me';
+const input = await import('../../client/lib/player/input.js');
+const { myState, setPosture, getPosture, togglePhotoMode, swimHintText } = await import('../../client/lib/player/controller.js');
+const photo = async () => (await import('../../client/lib/player/controller.js')).photoMode;
+const { goLimp, isDowned, updateGetUp, updateMountedMe, dismountMe, updateSeatHint } = await import('../../client/lib/player/localbody.js');
 const { setBuildMode, isBuilding, select, hasSelection, setEscapeHook } = await import('../../client/lib/edit/build.js');
 const { initUsePrompt } = await import('../../client/lib/ui/useprompt.js');
 initUsePrompt({ myPos: () => myState.pos, camera, editing: () => isBuilding(), busy: () => false });
 
 const actions: string[] = [];
 bus.on('input-action', (a: string) => actions.push(a));
-let stands = 0;                      // localbody.js's mounted-seat dismount listens here
+let stands = 0;
 bus.on('cancel-stand', () => { stands++; });
 const escape = () => {
   const e = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, code: 'Escape', key: 'Escape' });
@@ -117,7 +130,7 @@ const escape = () => {
 };
 const sitOnABench = () => { setPosture('sit'); myState.seat = 'bench'; };
 
-// ---- item 4: one press, one action -----------------------------------------
+// ---- 1. Escape priority chain & pad bypass ---------------------------------
 
 sitOnABench();
 setBuildMode(true, { quiet: true });
@@ -131,26 +144,19 @@ assert.deepEqual(actions, [], 'deselecting must not ALSO stand you up');
 assert.equal(myState.seat, 'bench');
 assert.equal(getPosture(), 'sit');
 
-// The bottom rung of the editor's chain is still the editor's: leaving build
-// mode is one press, and not one press plus a dismount.
 e = escape();
 assert.equal(isBuilding(), false, 'the next press leaves build mode');
 assert.equal(e.defaultPrevented, true);
 assert.deepEqual(actions, []);
 assert.equal(myState.seat, 'bench', 'leaving build mode is not leaving the seat');
 
-// Nothing left to dismiss: the press falls all the way through, which is the
-// binding the PR added and it has to keep working.
 e = escape();
 assert.equal(e.defaultPrevented, false, 'an unclaimed press is not declined');
 assert.deepEqual(actions, ['cancel'], 'Escape with nothing selected still cancels');
 assert.equal(myState.seat, null);
 assert.equal(getPosture(), null);
 
-// ---- item 4: the pad is not the keyboard -----------------------------------
-// B/○ reaches `cancel` through pollInput, never through the keydown handler,
-// so the editor's first refusal must not reach it: standing up with a
-// selection live is exactly what the button is for.
+// Pad B / ○ bypasses the editor chain
 actions.length = 0;
 sitOnABench();
 setBuildMode(true, { quiet: true });
@@ -162,11 +168,7 @@ assert.equal(getPosture(), null);
 assert.equal(hasSelection(), true, 'and it leaves the editor alone');
 setBuildMode(false, { quiet: true });
 
-// ---- one press, one rung: photo mode goes before the seat --------------------
-// controller.js's cancel used to leave photo mode AND stand you up (and
-// localbody.js dismounted on the same raw cancel). Now the chain stops at the
-// first rung it takes, for the key and the pad alike.
-// the pad section left its selection live (on purpose); a key Escape would deselect it first, which is the chain working
+// Cancel chain: photo mode goes before the seat
 escape();
 assert.equal(hasSelection(), false, 'fixture: nothing selected');
 for (const press of [() => { escape(); }, () => bus.emit('input-action', 'cancel')]) {
@@ -183,35 +185,38 @@ for (const press of [() => { escape(); }, () => bus.emit('input-action', 'cancel
   assert.equal(stands, 1);
 }
 
-// ---- an Escape that closes a menu does nothing else -------------------------
-// ui.js / chat.js / dropdown.js close their own pops on a window keydown, and
-// they run before the controller without declining the default. Here a closer
-// registered FIRST stands in for them: by the time the controller hears the
-// press, the menu is already gone.
+// Escape closing a menu/overlay suppresses standing-state dismiss and cancel, but yields to live gestures. The closer's
+// contract (#481): it declines default on the press it consumes, on document, so the window's fallback sees it.
 const menu = document.createElement('div');
 menu.className = 'dd-pop';
-// (registered after the controller, so on document's capture phase to run first). A real press targets the focused
-// element and passes window → document → body, so these presses do too (escape() above fires at window alone).
-document.addEventListener('keydown', (k) => { if (k.code === 'Escape') menu.remove(); }, true);
+document.addEventListener('keydown', (k) => { if (k.code === 'Escape' && menu.isConnected) { k.preventDefault(); menu.remove(); } });
 const escapeAtBody = () => document.body.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, code: 'Escape', key: 'Escape' }));
-for (const [what, open] of [['a dropdown', () => document.body.append(menu)],
-                            ['an overlay', () => { menu.className = 'scrim open'; document.body.append(menu); }]] as const) {
+{ // an overlay (a dropdown is the real closer below)
   actions.length = 0; stands = 0; sitOnABench();
-  open();
+  menu.className = 'scrim open'; document.body.append(menu);
   escapeAtBody();
-  assert.equal(menu.isConnected, false, `fixture: the press closed ${what}`);
-  assert.deepEqual(actions, [], `closing ${what} is not also a cancel`);
-  assert.equal(myState.seat, 'bench', `closing ${what} leaves you seated`);
+  assert.equal(menu.isConnected, false, 'fixture: the press closed an overlay');
+  assert.deepEqual(actions, [], 'closing an overlay is not also a cancel');
+  assert.equal(myState.seat, 'bench', 'closing an overlay leaves you seated');
   assert.equal(stands, 0);
+}
+{ // and a real closer keeps that contract: the skinned dropdown's list
+  const { skinSelect } = await import('../../client/lib/edit/dropdown.js');
+  const sel = document.createElement('select'); sel.innerHTML = '<option>a</option><option>b</option>'; document.body.append(sel); skinSelect(sel);
+  actions.length = 0; stands = 0; sitOnABench();
+  (sel.nextElementSibling as HTMLElement).click();
+  assert.ok(document.querySelector('.dd-pop'), 'fixture: the dropdown list is open');
+  (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, code: 'Escape', key: 'Escape' }));
+  assert.equal(document.querySelector('.dd-pop'), null, 'Escape closes the dropdown list');
+  assert.deepEqual(actions, [], 'and is not also a cancel');
+  assert.equal(myState.seat, 'bench', 'so you stay seated');
+  sel.nextElementSibling?.remove(); sel.remove();
 }
 sitOnABench(); setBuildMode(true, { quiet: true }); select('lamp');
 menu.className = 'dd-pop'; document.body.append(menu);
 escapeAtBody();
 assert.equal(hasSelection(), true, 'closing a menu while building does not also deselect');
 
-// …but a gesture in flight is more transient than any menu: a drag (the gizmo's, through the escape hooks, the rung
-// build.js's own mid-drag cancel shares) still takes the press while a popover is open. client-check X1/X2 went red on
-// CI when a status chip that opened itself swallowed the drag's Esc, and the release then wrote a set.
 let gesture = true, cancelled = 0;
 setEscapeHook(() => { if (!gesture) return false; gesture = false; cancelled++; return true; });
 actions.length = 0;
@@ -223,21 +228,18 @@ assert.deepEqual(actions, [], 'and is no cancel');
 setBuildMode(false, { quiet: true });
 myState.seat = null; setPosture(null);
 
-// ---- each rung that consumes a press says so (Weft's round on 29737cb1) -----
-// build.js tells controller.js "consumed" by declining the default; a rung that took the press without declining it
-// would ALSO fire `cancel`, and stand you up. Seated and not building, so a press that fell through would cancel.
+// Each consuming rung declines default; auto-repeat does nothing
 const seatedStill = (what: string, ev: KeyboardEvent) => {
   assert.equal(ev.defaultPrevented, true, `${what} is a declined default`);
   assert.deepEqual(actions, [], `${what} is not also a cancel`);
   assert.equal(myState.seat, 'bench', `${what} leaves you seated`);
   assert.equal(stands, 0);
 };
-// a gesture the escape hooks own (the gizmo's drag), no menu open
 actions.length = 0; stands = 0; sitOnABench();
 gesture = true; cancelled = 0;
 seatedStill('cancelling a hooked gesture', escape());
 assert.equal(cancelled, 1, 'fixture: the hook took the press');
-// build.js's own armed drag: a press on a thing, then travel past DRAG_SLOP
+
 const crate = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2));
 crate.userData.entityId = 'crate'; crate.position.set(0, 0, -5); scene.add(crate); crate.updateMatrixWorld(true);
 camera.position.set(0, 0, 0); camera.lookAt(0, 0, -1); camera.updateMatrixWorld(true);
@@ -246,12 +248,12 @@ setBuildMode(true, { quiet: true });
 const cx = innerWidth / 2, cy = innerHeight / 2;
 canvas.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, clientX: cx, clientY: cy }));
 window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: cx + 20, clientY: cy }));
-assert.deepEqual((globalThis as any).__buildDrag?.(), { id: 'crate', armed: true, world: true, tool: 'move' }, 'fixture: a drag is armed');
+{ const d = (globalThis as any).__buildDrag?.(); assert.deepEqual(d && { id: d.id, armed: d.armed, tool: d.tool }, { id: 'crate', armed: true, tool: 'move' }, 'fixture: a drag is armed'); }
 actions.length = 0; stands = 0;
 seatedStill('cancelling an armed drag', escape());
 assert.equal((globalThis as any).__buildDrag?.(), null, 'the press cancelled the drag');
 assert.equal(hasSelection(), true, 'and only the drag: the selection stays');
-// a held Escape's auto-repeat dismisses nothing: one press, one state
+
 const repeat = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, code: 'Escape', key: 'Escape', repeat: true });
 window.dispatchEvent(repeat);
 assert.equal(hasSelection(), true, 'an auto-repeat does not deselect');
@@ -262,17 +264,15 @@ setBuildMode(false, { quiet: true });
 entities.delete('crate'); scene.remove(crate);
 myState.seat = null; setPosture(null);
 
-// ---- item 6: the legend is taught once -------------------------------------
+// ---- 2. Pad legend shown once & E / X arbitration --------------------------
 
 const legends = () => hints.filter(h => h.startsWith('controller —')).length;
 assert.equal(legends(), 0, 'fixture: no pad has spoken yet');
-noteInput('gamepad');
+input.noteInput('gamepad');
 assert.equal(legends(), 1, 'the first pad frame teaches the legend');
-noteInput('keyboard'); noteInput('gamepad');
-noteInput('keyboard'); noteInput('gamepad');
+input.noteInput('keyboard'); input.noteInput('gamepad');
+input.noteInput('keyboard'); input.noteInput('gamepad');
 assert.equal(legends(), 1, 'reaching for the mouse and back does not re-teach it');
-
-// ---- E: a ladder's press is not also a use ---------------------------------
 
 things.set('lamp', { reactions: { toggle: { kind: 'toggle' } } });
 myState.pos.set(0, 0, 0);
@@ -280,14 +280,10 @@ const pressE = () => {
   window.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, code: 'KeyE', key: 'e' }));
   window.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, code: 'KeyE', key: 'e' }));
 };
-// A use is async (useNearest awaits the authority), so a press that must NOT use is followed by one that must, and
-// the wait is for that one (wait.ts until, no fixed sleep): had the first used, it would have landed first.
 const used = (n: number) => until(`${n} use(s)`, () => uses.length >= n || null, { ms: 2000 });
 ladder = true; pressE();
 ladder = false; pressE(); await used(1);
 assert.deepEqual(uses, ['lamp:toggle'], 'E at a ladder climbs and does not also use; E with no ladder is the contextual use');
-
-// ---- X / □ is the same act as E --------------------------------------------
 
 uses.length = 0;
 bus.emit('input-action', 'use'); await used(1);
@@ -298,5 +294,252 @@ setBuildMode(false, { quiet: true });
 bus.emit('input-action', 'use'); await used(2);
 assert.deepEqual(uses, ['lamp:toggle', 'lamp:toggle'], 'and, like E, does nothing while building');
 
-console.log('Escape priority, E arbitration and pad-hint checks passed');
-process.exit(0);   // the DOM shim keeps timers alive
+// ---- 3. Browser input lifetime, focus suppression & fallback (from input-dom)
+
+actions.length = 0;
+input.noteInput('keyboard');
+input.pollInput(); pad.buttons[2].pressed = true;
+input.pollInput(); input.pollInput(); assert.deepEqual(actions, ['use']);
+assert.equal(input.usePrompt(), 'X / □');
+assert.equal(input.cancelPrompt(), 'B / ○');
+input.keys.add('KeyW'); input.touchState.moveX = 1;
+focused = false; window.dispatchEvent(new Event('blur')); input.pollInput();
+assert.equal(input.readActions().moveX, 0); assert.equal(input.readActions().moveZ, 0);
+focused = true; input.pollInput(); assert.equal(actions.length, 1);
+pad.buttons[2].pressed = false; input.pollInput();
+overlay = true; pad.buttons[2].pressed = true; input.pollInput();
+overlay = false; input.pollInput(); assert.equal(actions.length, 1);
+pad.buttons[2].pressed = false; input.pollInput();
+
+const editor = document.createElement('div'); editor.contentEditable = 'true'; editor.tabIndex = 0;
+document.body.append(editor); editor.focus();
+pad.axes[0] = 1; input.pollInput(); assert.equal(input.readActions().moveX, 0);
+editor.blur(); pad.axes[0] = 0; input.pollInput();
+pad.axes[0] = 1; input.pollInput(); assert.equal(input.readActions().moveX, 1);
+
+editor.setAttribute('contenteditable', '');
+let clears = 0; bus.on('input-clear', () => { clears++; });
+editor.focus();
+assert.equal(input.typing(), true, 'bare contenteditable is someone typing');
+for (let i = 0; i < 5; i++) input.pollInput();
+assert.equal(input.readActions().moveX, 0);
+assert.equal(clears, 1, 'a blocked frame clears once, not every frame');
+editor.blur(); editor.remove();
+pad.axes[0] = 0; input.pollInput(); pad.axes[0] = 1; input.pollInput();
+assert.equal(input.readActions().moveX, 1);
+
+pad.connected = false; window.dispatchEvent(new Event('gamepaddisconnected'));
+input.pollInput(); assert.equal(input.readActions().moveX, 0);
+denied = true; input.keys.add('KeyW'); input.pollInput();
+assert.equal(input.readActions().moveZ, -1, 'denied API retains keyboard');
+bus.emit('net', { joined: false }); assert.equal(input.keys.size, 0);
+input.keys.add('KeyW'); input.touchState.moveX = 1;
+document.dispatchEvent(new Event('visibilitychange'));
+assert.equal(input.keys.size, 0); assert.equal(input.touchState.moveX, 0);
+input.keys.add('Space'); window.dispatchEvent(new Event('pagehide'));
+assert.equal(input.readActions().jump, false);
+input.setInputAvailable(() => false); input.requestAction('use'); assert.equal(actions.length, 1);
+input.setInputAvailable(() => true); denied = false; pad.connected = true; pad.axes.fill(0); input.pollInput();
+
+// ---- 4. Limp get-up neutral latch, seat thresholds & device-aware hint -----
+
+const neutralPad = () => { input.keys.clear(); input.touchState.moveX = input.touchState.moveZ = 0; pad.axes.fill(0); pad.buttons.forEach(b => { b.pressed = false; }); input.pollInput(); };
+neutralPad();
+input.keys.add('KeyW');
+goLimp();
+assert.equal(isDowned(), true);
+for (let i = 0; i < 90; i++) updateGetUp();
+assert.equal(isDowned(), true, 'a key held through the shove must not stand you back up');
+neutralPad(); updateGetUp();
+assert.equal(isDowned(), true, 'the neutral frame re-arms, it does not stand you up');
+input.keys.add('KeyW'); updateGetUp();
+assert.equal(isDowned(), false, 'movement that starts after the fall does stand you up');
+
+neutralPad(); goLimp(); input.keys.add('Space');
+for (let i = 0; i < 5; i++) updateGetUp();
+assert.equal(isDowned(), true, 'a held jump at the moment of the shove is not a new press');
+neutralPad(); updateGetUp(); input.keys.add('Space'); updateGetUp();
+assert.equal(isDowned(), false);
+
+// Sub-threshold stick drift (~0.01) leaves body down and seated
+neutralPad(); goLimp(); updateGetUp();
+pad.axes[1] = -0.19; input.pollInput();
+for (let i = 0; i < 90; i++) updateGetUp();
+assert.equal(isDowned(), true, 'sub-threshold stick drift leaves a body down');
+pad.axes[1] = -0.6; input.pollInput(); updateGetUp();
+assert.equal(isDowned(), false);
+neutralPad();
+
+seated = true; seatLeaveBy = 'any'; seatCalls.length = 0;
+avatarMounts.set('me', { to: 'swing' });
+pad.axes[0] = 0.19; input.pollInput();
+updateMountedMe(0.016);
+assert.equal(seatCalls.length, 0, 'sub-threshold stick drift keeps you seated');
+pad.axes[0] = 0.6; input.pollInput();
+updateMountedMe(0.016);
+assert.deepEqual(seatCalls[0], ['me', null], 'real movement gets you off the seat');
+
+seatCalls.length = 0; neutralPad(); avatarMounts.set('me', { to: 'swing' });
+pad.buttons[0].pressed = true; input.pollInput();
+updateMountedMe(0.016);
+assert.deepEqual(seatCalls[0], ['me', null], 'jump (A / Space) gets you off the seat');
+
+seatCalls.length = 0; neutralPad(); avatarMounts.set('me', { to: 'swing' });
+bus.emit('cancel-stand');
+assert.deepEqual(seatCalls[0], ['me', null], 'cancel-stand (B / ○ / Escape) gets you off the seat');
+
+// Script-only seat refusal hint follows the active input device
+seatLeaveBy = 'script';
+hints.length = 0; avatarMounts.set('me', { to: 'throne' });
+input.noteInput('gamepad');
+assert.equal(dismountMe('menu'), false);
+assert.match(hints.at(-1) ?? '', /B \/ ○/, 'gamepad refusal hint names B / ○, not X');
+avatarMounts.delete('me');
+// wait past no repeat arming by leaving and re-mounting via a non-menu kind (keyboard path)
+input.noteInput('keyboard');
+avatarMounts.set('me', { to: 'throne' });
+hints.length = 0;
+assert.equal(dismountMe('move'), false);
+assert.match(hints.at(-1) ?? '', /<kbd>X<\/kbd> again \(or hold it\)/, 'keyboard refusal hint names X again or hold');
+
+// #481: the seat reads actions. Held leave (keyboard X, pad B / ○) gets you off a seat that holds you; a seat that steers
+// reads the per-axis stick (W+D is full throttle and full steer, as the held keys were)
+const { ESCAPE_HOLD_S } = await import('../../shared/sockbody.js');
+for (const [what, hold] of [['X', () => input.keys.add('KeyX')], ['B / ○', () => { pad.buttons[1].pressed = true; }]] as const) {
+  neutralPad(); seatCalls.length = 0; avatarMounts.set('me', { to: 'throne' });
+  hold(); input.pollInput();
+  for (let t = 0; t <= ESCAPE_HOLD_S + 0.1 && !seatCalls.length; t += 0.1) { input.pollInput(); updateMountedMe(0.1); }
+  assert.deepEqual(seatCalls.at(-1), ['me', null], `holding ${what} gets you off a seat that lets you go only when the world does`);
+}
+// #503 review: a stick or A held as the last XR session ended is not this session's first frame (the drive runs before updateXR)
+neutralPad(); seatLeaveBy = 'any'; seatCalls.length = 0; avatarMounts.set('me', { to: 'swing' });
+input.setXrSession(true); Object.assign(input.xrIntent, { fwd: 0.9, strafe: 0.5, jump: true, pitchDown: 1 }); input.setXrSession(false);
+input.setXrSession(true); updateMountedMe(0.016);
+assert.deepEqual(seatCalls, [], 'entering a headset session again keeps you seated');
+input.setXrSession(false); avatarMounts.delete('me');
+neutralPad(); seatLeaveBy = 'any'; seatMove = 'drive'; avatarMounts.set('me', { to: 'cart' });
+input.keys.add('KeyW'); input.keys.add('KeyD'); updateMountedMe(0.016);
+assert.deepEqual([avatarMounts.get('me')?.in?.throttle, avatarMounts.get('me')?.in?.steer], [1, 1], 'W+D drives a seat that steers at full throttle and full steer');
+neutralPad(); seatMove = 'none'; avatarMounts.delete('me');
+
+// #481: the seat and swim hints name the device in use, from the same tables as every other hint
+{ const seatHint = (kind: string, move: string) => { input.noteInput(kind); seatMove = move; avatarMounts.set('me', { to: 'swing' }); updateSeatHint(1); avatarMounts.delete('me'); return ambient ?? ''; };
+  seatLeaveBy = 'any';
+  assert.equal(seatHint('keyboard', 'none'), '<kbd>X</kbd> get up · <kbd>WASD</kbd> hop off', 'keyboard: the seat hint as it was');
+  assert.equal(seatHint('keyboard', 'drive'), '<kbd>X</kbd> get up · <kbd>WASD</kbd> drive');
+  assert.equal(seatHint('gamepad', 'none'), '<kbd>B / ○</kbd> get up · <kbd>left stick</kbd> hop off', 'pad: B / ○ and the left stick, not X and WASD');
+  assert.equal(seatHint('gamepad', 'drive'), '<kbd>B / ○</kbd> get up · <kbd>left stick</kbd> drive');
+  assert.match(seatHint('touch', 'drive'), /<kbd>stick<\/kbd> drive/, 'touch: the stick');
+  input.noteInput('keyboard');
+  assert.equal(swimHintText(), 'swimming — WASD where you look (look down to dive), Space rise, C / Ctrl sink, Shift faster', 'keyboard: the swim hint as it was');
+  input.noteInput('gamepad');
+  assert.equal(swimHintText(), 'swimming — left stick where you look (look down to dive), A / × rise, left stick click faster', 'pad: its own buttons, and no dive it does not have');
+  input.noteInput('touch');
+  assert.equal(swimHintText(), 'swimming — stick where you look (look down to dive), ⤒ rise, ⤓ sink', 'touch: the stick and the ⤒ ⤓ buttons');
+  input.noteInput('keyboard'); seatMove = 'none'; ambient = null;
+}
+
+// ---- F1 hide entire HUD (incl. Build mode) & bare Escape restores it on top of its other functions ----
+{
+  const Win = await import('../../client/lib/ui/windows.js');
+  const f1 = (repeat = false) => {
+    const ev = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, code: 'F1', key: 'F1', repeat });
+    window.dispatchEvent(ev);
+    return ev;
+  };
+  // Pre-entry door blocks F1; once closed, F1 works in Play and Build mode (even with an input focused)
+  const door = document.createElement('div'); door.id = 'door'; door.className = 'scrim open';
+  document.body.append(door);
+  f1();
+  assert.equal(Win.hudHidden(), false, 'F1 does not hide the HUD while the join door is open');
+  door.classList.remove('open');
+
+  setBuildMode(true, { quiet: true });
+  select('lamp');
+  const field = document.createElement('input');
+  document.body.append(field);
+  field.focus();
+  const f1Ev = f1();
+  assert.equal(f1Ev.defaultPrevented, true, 'F1 prevents browser help popup');
+  assert.equal(Win.hudHidden(), true, 'F1 hides the HUD in Build mode even while an input is focused');
+  assert.notEqual(document.activeElement, field, 'hiding the HUD blurs focused HUD controls');
+  f1(true);
+  assert.equal(Win.hudHidden(), true, 'held F1 repeat does not strobe the HUD back on');
+
+  // Bare Escape restores the hidden HUD ON TOP OF its normal Build-mode function (deselecting lamp)
+  const escBuild = escape();
+  assert.equal(Win.hudHidden(), false, 'Esc brings the hidden HUD back in Build mode');
+  assert.equal(hasSelection(), false, 'Esc still deselects on the same press');
+  assert.equal(escBuild.defaultPrevented, true, 'build mode still consumes Escape as before');
+  setBuildMode(false, { quiet: true });
+
+  // Bare Escape in Play mode restores HUD AND still runs cancel (stands up)
+  actions.length = 0; sitOnABench();
+  f1();
+  assert.equal(Win.hudHidden(), true, 'F1 hides the HUD in Play mode');
+  escape();
+  assert.equal(Win.hudHidden(), false, 'Esc brings the hidden HUD back in Play mode');
+  assert.deepEqual(actions, ['cancel'], 'Esc still fires cancel alongside restoring the HUD');
+  assert.equal(myState.seat, null, 'Esc still stands you up on the same press');
+
+  // Browser-swallowed Escape on fullscreen exit restores the HUD; F11 programmatic exit keeps it hidden
+  let fsEl: Element | null = document.documentElement;
+  Object.defineProperty(document, 'fullscreenElement', { configurable: true, get: () => fsEl });
+  document.dispatchEvent(new Event('fullscreenchange'));
+  f1();
+  assert.equal(Win.hudHidden(), true);
+  fsEl = null;
+  document.dispatchEvent(new Event('fullscreenchange'));
+  assert.equal(Win.hudHidden(), false, 'browser-swallowed Esc leaving fullscreen restores the HUD');
+  fsEl = document.documentElement;
+  document.dispatchEvent(new Event('fullscreenchange'));
+  f1();
+  Win.noteOwnFullscreenExit();
+  fsEl = null;
+  document.dispatchEvent(new Event('fullscreenchange'));
+  assert.equal(Win.hudHidden(), true, 'programmatic F11 fullscreen exit leaves HUD hidden');
+  Win.setHudHidden(false);
+
+  // Browser-swallowed Escape on pointer-lock exit restores the HUD; M programmatic exit keeps it hidden
+  let plEl: Element | null = canvas;
+  Object.defineProperty(document, 'pointerLockElement', { configurable: true, get: () => plEl });
+  document.dispatchEvent(new Event('pointerlockchange'));
+  f1();
+  assert.equal(Win.hudHidden(), true);
+  plEl = null;
+  document.dispatchEvent(new Event('pointerlockchange'));
+  assert.equal(Win.hudHidden(), false, 'browser-swallowed Esc leaving pointer lock restores the HUD');
+  plEl = canvas;
+  document.dispatchEvent(new Event('pointerlockchange'));
+  f1();
+  Win.noteOwnPointerLockExit();
+  plEl = null;
+  document.dispatchEvent(new Event('pointerlockchange'));
+  assert.equal(Win.hudHidden(), true, 'programmatic M pointer-lock exit leaves HUD hidden');
+  Win.setHudHidden(false);
+
+  // CSS class-wide hiding rule in client/index.html hides every body-mounted HUD/voice/VR/build-mode element
+  const htmlSrc = readFileSync(`${import.meta.dir}/../../client/index.html`, 'utf8');
+  const rule = htmlSrc.match(/html:not\(\.lite\)\s+body\.photo\s*>\s*([^{]+)\{\s*display:\s*none\s*!important;\s*\}/);
+  assert.ok(rule, 'client/index.html uses a class-wide body.photo > :not(...) rule instead of a fragile ID allowlist');
+  const sel = `html:not(.lite) body.photo > ${rule![1].trim()}`;
+  const mic = Object.assign(document.createElement('button'), { id: 'micbtn' });
+  const ear = Object.assign(document.createElement('button'), { id: 'earbtn' });
+  const xr = Object.assign(document.createElement('button'), { id: 'xrbtn' });
+  const top = Object.assign(document.createElement('div'), { className: 'edit-top' });
+  const vid = document.createElement('video');
+  const veil = Object.assign(document.createElement('div'), { className: 'xr-veil' });
+  document.body.append(mic, ear, xr, top, vid, veil);
+  Win.setHudHidden(true);
+  for (const [name, el] of [['#micbtn', mic], ['#earbtn', ear], ['#xrbtn', xr], ['.edit-top', top]] as const) {
+    assert.equal(el.matches(sel), true, `body.photo CSS hides ${name}`);
+  }
+  for (const [name, el] of [['canvas', canvas], ['video', vid], ['#door', door], ['.xr-veil', veil]] as const) {
+    assert.equal(el.matches(sel), false, `body.photo CSS keeps ${name}`);
+  }
+  Win.setHudHidden(false);
+  for (const el of [door, field, mic, ear, xr, top, vid, veil]) el.remove();
+}
+
+console.log('Escape priority, input lifetime, limp/seat thresholds and E arbitration checks passed');
+process.exit(0);

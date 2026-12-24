@@ -5,6 +5,7 @@ const BODY_FIRST = CONFIG.params.get('bodyfirst') !== '0';
 import { THREE, renderer, camera, scene } from './core.js';
 import { report, bus, CONFIG } from './base.js';
 import { versionReady } from './version.js';
+import { textureAnisotropy, statedAnisotropy } from './render/anisotropy.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
@@ -22,6 +23,9 @@ import { registerFoliage } from './vegetation/foliage.js';
 import { setKeeper, discardNow } from './render/discard.js';
 import { markDrawBatchSource } from './render/draw_batches.js';
 import { libRelOf, modelWord } from '../../shared/eido.js';
+import { contactsFromGltf, bodyHalfWidthFromGltf } from '../../shared/contact.js';
+import { bodyTagsFromGltf } from '../../shared/bodytags.js';
+import { rigPosesOf } from '../../shared/rigposes.js';
 
 const loads = new Map();
 const bytes = { done: 0, total: 0 };
@@ -184,7 +188,9 @@ function textureUploadBytes(t) {
 }
 async function primeTextures(obj, work) {
   let spent = 0;
+  const aniso = textureAnisotropy(renderer);
   for (const t of collectTextures(obj)) {
+    t.anisotropy = aniso;
     const est = textureUploadBytes(t);
     if (spent > 0 && spent + est > TEX_FRAME_BYTES) {
       await work.yield();
@@ -198,7 +204,8 @@ async function primeTextures(obj, work) {
 
 const texPrimeQueue = [];
 let texPrimePumping = false;
-function queueTexturePrime(tex) {
+function queueTexturePrime(tex, level) {
+  tex.anisotropy = level;
   texPrimeQueue.push(tex);
   if (texPrimePumping) return;
   texPrimePumping = true;
@@ -228,28 +235,64 @@ export async function loadVRM(libPath, { priority = 1 } = {}) {
   const work = beginWork(`vrm ${libPath.split('/').pop()}`);
   try {
     work.phase('download');
-    const url = await negotiated(libPath, libPath.split('?')[0].endsWith('.vrm'));
+    const url = await negotiated(libPath, /\.(?:vrm|glb)$/i.test(libPath.split('?')[0]));
     const buf = await fetchBytes(`/library/${url}`);
     work.phase('queued');
     return await enqueue(async () => {
       work.phase('parse');
       const gltf = await new Promise((res, rej) => makeLoader(true).parse(buf, '', res, rej));
-      const vrm = gltf.userData.vrm;
-      // every bone's rest before anything writes it (avatar.js _rawRest): the skeleton pass drops unweighted joints
+      const tagRes = bodyTagsFromGltf(gltf.parser?.json);
+      if (!tagRes.ok) {
+        if (gltf.scene) VRMUtils.deepDispose?.(gltf.scene);
+        throw new Error(`invalid body tags: ${tagRes.error}`);
+      }
+      if (tagRes.warnings.length) {
+        console.warn(`[bodytags] ${libPath.split('/').pop()}: ${tagRes.warnings.join('; ')}`);
+      }
+      const isVrm = Boolean(gltf.userData.vrm);
+      const vrm = gltf.userData.vrm ?? {
+        scene: gltf.scene,
+        animations: gltf.animations ?? [],
+        humanoid: null,
+        lookAt: null,
+        expressionManager: null,
+        springBoneManager: null,
+        meta: null,
+        update() {},
+        userData: {},
+      };
+      if (!vrm.scene) { throw new Error('body asset has no scene'); }
+      // every bone's (and tagged/named node's) rest before anything writes it (avatar.js _rawRest)
       vrm.userData ??= {};
+      vrm.userData.bodyTags = tagRes;
+      // Map glTF node index -> live Three.js Object3D so Blender-sanitized names (e.g. `Mitten.L` -> `MittenL`,
+      // spaces -> `_`, or unnamed nodes) resolve reliably by index instead of Three.js's rewritten `.name`.
+      const gltfNodes = new Map();
+      if (gltf.parser?.associations) {
+        for (const [obj, assoc] of gltf.parser.associations) {
+          if (assoc && typeof assoc.nodes === 'number' && !gltfNodes.has(assoc.nodes)) {
+            gltfNodes.set(assoc.nodes, obj);
+          }
+        }
+      }
+      vrm.userData.gltfNodes = gltfNodes;
+      vrm.userData.rawAnimations = gltf.animations ?? [];
+      vrm.userData.contactSpecs = contactsFromGltf(gltf.parser?.json);
+      vrm.userData.bodyHalfWidth = bodyHalfWidthFromGltf(gltf.parser?.json);
+      vrm.userData.rigPoses = rigPosesOf(gltf.animations);
       vrm.userData.boneRest = Object.create(null);
       vrm.scene.traverse((o) => {
-        if (o.isBone && o.name && !(o.name in vrm.userData.boneRest)) {
+        if (o.name && !(o.name in vrm.userData.boneRest)) {
           vrm.userData.boneRest[o.name] = { q: o.quaternion.toArray(), p: o.position.toArray(), s: o.scale.toArray() };
         }
       });
       vrmMeta.set(vrm, { libPath, bytes: buf.byteLength });
       await work.yield();
       work.phase('skeleton');
-      VRMUtils.combineSkeletons(vrm.scene);
-      // SkinnedMesh bounds are bind-pose: a posed multi-primitive body would lose parts to culling
-      vrm.scene.traverse((o) => { if (o.isSkinnedMesh) o.frustumCulled = false; });
-      VRMUtils.rotateVRM0(vrm);
+      let hasSkinned = false;
+      vrm.scene.traverse((o) => { if (o.isSkinnedMesh) { hasSkinned = true; o.frustumCulled = false; } });
+      if (hasSkinned) VRMUtils.combineSkeletons(vrm.scene);
+      if (isVrm) VRMUtils.rotateVRM0(vrm);
       prepareObject(vrm.scene, { kind: 'body' });
       await work.yield();
       work.phase('textures');
@@ -279,10 +322,20 @@ function resetVrmInstance(vrm) {
   if (vrm.lookAt) { vrm.lookAt.target = null; vrm.lookAt.reset(); }
   vrm.humanoid?.resetNormalizedPose();
   vrm.humanoid?.resetRawPose();
+  if (!vrm.humanoid && vrm.userData?.boneRest && vrm.scene) {
+    const table = vrm.userData.boneRest;
+    vrm.scene.traverse((o) => {
+      const r = o.name && table[o.name];
+      if (!r) return;
+      o.position.fromArray(r.p);
+      o.quaternion.fromArray(r.q);
+      o.scale.fromArray(r.s);
+    });
+  }
   vrm.expressionManager?.resetValues();
   vrm.scene.updateMatrixWorld(true);
   vrm.springBoneManager?.reset();
-  vrm.update(0);
+  vrm.update?.(0);
 }
 
 function evictOldestPooled(keep = null) {
@@ -364,9 +417,7 @@ export async function loadGLB(libPath, { tier = 'full' } = {}) {
   loadsInFlight.set(glbKey, (loadsInFlight.get(glbKey) ?? 0) + 1);
   try {
   if (!glbCache.has(glbKey)) {
-    // the tray key is the CACHE key, not the truncated label: two libs whose
-    // names collide in 28 chars — or one lib at two tiers — are distinct loads
-    // and must track separately
+    // Key the tray by cache key, not truncated label, so distinct libs or tiers track separately.
     const key = `glb:${glbKey}`;
     loadTrack(key, short);
     const p = (async () => {
@@ -606,7 +657,7 @@ export function noiseTexture(hex, scale = 0.22) {
 const denoFiles = new Map();
 const textDecoder = new TextDecoder();
 
-/** Paths are library-relative ("eidoverse/sky_system.js"); a missing file is reported, not fatal: a world degrades. */
+/** Paths are library-relative ("eidoverse/sky_system.js"); optional -extras files may be absent. */
 export async function primeFiles(paths, { concurrency = 6 } = {}) {
   const missing = [];
   const q = paths.filter((p) => !denoFiles.has(p));
@@ -661,7 +712,10 @@ const imageTexCache = new WeakMap();
 const KTX2_MAGIC = [0xab, 0x4b, 0x54, 0x58, 0x20, 0x32, 0x30, 0xbb, 0x0d, 0x0a, 0x1a, 0x0a];
 globalThis.loadImageTexture = async (bytes, opts = {}) => {
   const cacheable = typeof bytes === 'object' && bytes !== null;
-  const key = `${opts.srgb ? 's' : 'l'}:${opts.flipY !== false ? 'f' : 'n'}`;
+  // opts.anisotropy: the most this image wants, under the viewer's dial (render/anisotropy.js). Unstated is 1, as before
+  // the dial: a sprite or a sky gains nothing from it, so a caller opts in. The cache keys on the level that uploads.
+  const aniso = textureAnisotropy(renderer, statedAnisotropy(opts.anisotropy) ?? 1);
+  const key = `${opts.srgb ? 's' : 'l'}:${opts.flipY !== false ? 'f' : 'n'}:a${aniso}`;
   if (cacheable) {
     const hit = imageTexCache.get(bytes)?.get(key);
     if (hit) return hit;
@@ -679,7 +733,7 @@ globalThis.loadImageTexture = async (bytes, opts = {}) => {
         tex.userData.ewShared = true;
         tex.dispose = () => {};
       }
-      queueTexturePrime(tex);
+      queueTexturePrime(tex, aniso);
       return tex;
     }
     const bitmap = await createImageBitmap(new Blob([u8]), {
@@ -698,7 +752,7 @@ globalThis.loadImageTexture = async (bytes, opts = {}) => {
       tex.userData.ewShared = true;
       tex.dispose = () => {};
     }
-    queueTexturePrime(tex);
+    queueTexturePrime(tex, aniso);
     return tex;
   })();
   if (cacheable) {
@@ -726,13 +780,20 @@ const eidoModules = new Map();
 /** Eval-load a toolkit module by name ("terrain.js"); concurrent callers share one fetch. */
 export function loadEidoModule(name) {
   if (!eidoModules.has(name)) {
-    eidoModules.set(name, (async () => {
+    const p = (async () => {
       const r = await fetch(`/library/eidoverse/${name}`);
-      if (!r.ok) throw new Error(`module ${name}: ${r.status}`);
+      if (!r.ok) {
+        const e = new Error(`module ${name}: ${r.status}`);
+        e.status = r.status;
+        throw e;
+      }
       const src = await r.text();
       denoFiles.set(`eidoverse/${name}`, new TextEncoder().encode(src));
       (0, eval)(src);
-    })());
+    })();
+    eidoModules.set(name, p);
+    // Keep 404 cached (optional -extras absent on this server); evict transient network/5xx errors so retries can re-fetch.
+    p.catch((e) => { if (e?.status !== 404 && eidoModules.get(name) === p) eidoModules.delete(name); });
   }
   return eidoModules.get(name);
 }

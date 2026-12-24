@@ -4,12 +4,15 @@ import { dirname, resolve } from "node:path";
 import { poseChannels } from "../shared/humanoid.js";
 import { clampBodyScale } from "../shared/presencewire.js";
 import { isFiniteVec3 } from "../shared/protocol/is.js";
-import { CONTACT_POINTS, contactSeed } from "../shared/contact.js";
+import { CONTACT_POINTS, FAIL_CLOSED_BODY_BOUNDS, contactSeed, bodyProfileFromGltf, resolveContactAnchor, type BodyBounds, type ContactPoint } from "../shared/contact.js";
+import { bodyTagsFromGltf, advertisedReachNames } from "../shared/bodytags.js";
+import { solveTaggedChain } from "../shared/bodyreach.js";
 import { leafForceFor, DEFAULT_LEAF_FORCE } from "../shared/leafforce.js";
 import { bodyFrame, fromBody } from "../shared/joints.js";
 import { colliderFor } from "../shared/bodyscale.js";
 import { NAV_NUDGE, type NavProbe } from "../shared/navgrid.js";
-import { gltfFor } from "./rigbones.ts";
+import { findFreeSpot, colliderProbes } from "../shared/unstuck.js";
+import { gltfFor, ModelRefusal } from "./rigbones.ts";
 
 const HEADLESS_CORE = fileURLToPath(new URL("./headless-core.mjs", import.meta.url));
 const CLIENT_CORE = fileURLToPath(new URL("../client/lib/core.js", import.meta.url));
@@ -242,6 +245,16 @@ export function standOn(pos: { x: number; y: number; z: number }, heightAt: (x: 
   return ground;
 }
 
+/** Where shared/unstuck.js findFreeSpot puts a walking body stuck at `pos`, on the colliders the feet use (standOn's),
+ *  within one walk of `from` (where the authority has it; default `pos`).
+ *  → its answer ({x, y, z, how} or null: nothing near is free), or undefined while the collision modules load. */
+export function freeSpotFor(pos: { x: number; y: number; z: number }, heightAt: (x: number, z: number) => number, from: { x: number; y: number; z: number } | null = null):
+  { x: number; y: number; z: number; how: "on-top" | "free" | "nearby" } | null | undefined {
+  if (!simMods) { void loadSim(); return undefined; }
+  const P = colliderProbes(simMods.colliders, simMods.THREE.Vector3, heightAt, WALKING);
+  return findFreeSpot(P.probe, { x: pos.x, y: pos.y, z: pos.z }, { ...P, from });
+}
+
 /** Run `fn` with the colliders `ids` out of every query (colliders.suspendCollider: out of the grid, the entry kept) and
  *  put back after — those already out (a thing in a hand) stay as they were. The route planner's passable things: a loose
  *  thing this body would shove is walked INTO, not round (agent.ts walkNow). Synchronous, so no other query sees the gap. */
@@ -305,6 +318,10 @@ async function skeletonFor(httpBase: string, avatarPath: string): Promise<Record
   let g;
   try { g = await gltfFor(httpBase, avatarPath); }
   catch (e) {
+    if (e instanceof ModelRefusal) {
+      console.error(`[physics] ${key} can't be read for skeleton (${e.message}); falling back to slump`);
+      return null;
+    }
     console.error(`[physics] failed to read ${key} for skeleton (will retry next fall):`, (e as Error).message);
     return null;
   }
@@ -325,11 +342,7 @@ async function skeletonOf(g: any, key: string): Promise<Record<string, any> | nu
     const P: Record<string, any> = {}, restAxes: Record<string, number[]> = {};
     for (const [b, n] of Object.entries(bones)) if (g.nodes[n as number]) { P[b] = wp(n); restAxes[b] = wr(n).toArray(); }
     if (!P.hips) throw new Error("no hips bone");
-    const byName = new Map<string, number>();
-    g.nodes.forEach((n: any, i: number) => { if (n.name) byName.set(n.name, i); });
-    const parentOf = new Map<number, number>();
-    g.nodes.forEach((n: any, i: number) =>
-      (n.children ?? []).forEach((c: number) => parentOf.set(c, i)));
+    const { byName, parentOf } = m.rig.walkGltfGraph(g);
     const hairParent: Record<string, string> = {};
     for (const [name, i] of byName) {
       if (!/^Hair_\d+_\d+$/.test(name)) continue;
@@ -354,7 +367,7 @@ async function skeletonOf(g: any, key: string): Promise<Record<string, any> | nu
       Object.defineProperty(P, "__wingBones", { value: Object.keys(wingParent), enumerable: false });
     }
     // VRM 0.x bodies face -Z; the reach frame algebra needs to know (non-enumerable: not part of P's contract)
-    Object.defineProperty(P, "__vrm0", { value: !!g.extensions?.VRM, enumerable: false });
+    Object.defineProperty(P, "__vrm0", { value: m.rig.isVrm0(g), enumerable: false });
     Object.defineProperty(P, "__restAxes", { value: restAxes, enumerable: false });
     return P;
   } catch (e) {
@@ -506,13 +519,16 @@ export class HeadlessBody {
     return this._bv;
   }
 
-  private stepIn(dt: number): { pose: Record<string, number[]>; p: number[]; hipsY: number; done: boolean } | null {
+  private stepIn(dt: number): { pose: Record<string, number[]>; p: number[]; hipsY: number; done: boolean; settled: boolean; supported: boolean } | null {
     if (!this.rd) return null;
     this.rd.step(dt);
     const pose = this.rd.done ? this.rd.finalPose : this.rd.pose;
     if (!pose) return null;
     const r = this.av.root.position;
-    const out = { pose, p: [r.x, r.y, r.z], hipsY: Number(this.rd.p?.hips?.y), done: !!this.rd.done };
+    const out = {
+      pose, p: [r.x, r.y, r.z], hipsY: Number(this.rd.p?.hips?.y),
+      done: !!this.rd.done, settled: !!this.rd.settled, supported: !!this.rd.supported,
+    };
     if (this.rd.done && process.env.BODY_DEBUG) {
       let lo = Infinity, who = "";
       for (const [j, v] of Object.entries(this.rd.p ?? {})) {
@@ -536,16 +552,28 @@ export class HeadlessBody {
 export class ReachBody {
   private m: NonNullable<typeof simMods>;
   av: any;
+  readonly contactSpecs: Record<string, ContactPoint>;
+  readonly bounds: BodyBounds | null;
+  readonly bodyTags: ReturnType<typeof bodyTagsFromGltf> | null;
+  private anchorCtx: any;
   private chains = new Map<string, any>();
   private restPositions = new Map<string, any>();
   private restAxes: Record<string, number[]>;
-  private landmarks = new Map<string, { node: any; offset: any; normal: any }>();
+  private landmarks = new Map<string, { node: any; offset: any; normal: any; quality: string }>();
   private drawn = true;
 
-  private constructor(m: NonNullable<typeof simMods>, P: Record<string, any>, realParent: Record<string, string | null> | null = null) {
+  private constructor(m: NonNullable<typeof simMods>, P: Record<string, any>, realParent: Record<string, string | null> | null = null, gltf: any = null) {
     this.m = m;
     this.av = m.rig.makeAvatar(P, { vrm0: !!(P as any).__vrm0, realParent });
     this.restAxes = (P as any).__restAxes ?? {};
+    const anchorCtx = m.rig.makeContactAnchorCtx(this.av, gltf, P, { strict: true });
+    this.anchorCtx = anchorCtx;
+    this.bodyTags = gltf ? (() => { try { return bodyTagsFromGltf(gltf); } catch { return null; } })() : null;
+    let prof: { contacts: Record<string, ContactPoint>; bounds: BodyBounds | null };
+    try { prof = gltf ? bodyProfileFromGltf(gltf, anchorCtx, { strict: true }) : { contacts: CONTACT_POINTS, bounds: null }; }
+    catch { prof = { contacts: Object.create(null), bounds: FAIL_CLOSED_BODY_BOUNDS }; }
+    this.contactSpecs = prof.contacts;
+    this.bounds = prof.bounds;
     const body = this, at = new m.THREE.Vector3();
     const updateMatrix = function (this: any) {
       const raw = body.drawn ? this.userData : null;
@@ -557,29 +585,45 @@ export class ReachBody {
       this.restPositions.set(name, n.position.clone());
       n.updateMatrix = updateMatrix;
     }
-    for (const point of Object.keys(CONTACT_POINTS)) {
-      const frame = this.estimateContact(point);
-      const node = this.av.nodes[(CONTACT_POINTS as any)[point].bone];
+
+    for (const [point, spec] of Object.entries(this.contactSpecs)) {
+      if (Array.isArray(spec.offset) && spec.offset.length === 3) {
+        const node = resolveContactAnchor(spec, anchorCtx);
+        if (!node) continue;
+        const nrm = Array.isArray(spec.normal) && spec.normal.length === 3 ? spec.normal : [0, 1, 0];
+        this.landmarks.set(point, {
+          node,
+          offset: new m.THREE.Vector3(spec.offset[0], spec.offset[1], spec.offset[2]),
+          normal: new m.THREE.Vector3(nrm[0], nrm[1], nrm[2]),
+          quality: spec.how === "bounds" ? "bounds_fallback" : "declared",
+        });
+        continue;
+      }
+      const frame = this.estimateContact(point, spec);
+      const node = spec.bone ? this.av.nodes[spec.bone] : null;
       if (!frame || !node) continue;
       const inv = node.matrixWorld.clone().invert();
       this.landmarks.set(point, { node,
         offset: new m.THREE.Vector3(...frame.pos).applyMatrix4(inv),
-        normal: new m.THREE.Vector3(...frame.normal).transformDirection(inv) });
+        normal: new m.THREE.Vector3(...frame.normal).transformDirection(inv),
+        quality: "anatomical_estimate" });
     }
+    this.av.root.updateMatrixWorld(true);
   }
 
   static async create(httpBase: string, avatarPath: string): Promise<ReachBody | null> {
     const m = await loadSim();
     if (!m) return null;
+    const g = await gltfFor(httpBase, avatarPath).catch(() => null);
     const P = await skeletonFor(httpBase, avatarPath);
-    if (!P) return null;
-    return new ReachBody(m, P);
+    if (!P) return g ? new ReachBody(m, {}, null, g) : null;
+    return new ReachBody(m, P, null, g);
   }
 
-  /** Build from an already-parsed skeleton (readback passes real ancestry). Each call gets private nodes. */
-  static async fromSkeleton(P: Record<string, any>, realParent: Record<string, string | null> | null = null): Promise<ReachBody | null> {
+  /** Build from an already-parsed skeleton (readback passes real ancestry and optional glTF for body-advertised contacts). Each call gets private nodes. */
+  static async fromSkeleton(P: Record<string, any>, realParent: Record<string, string | null> | null = null, gltf: any = null): Promise<ReachBody | null> {
     const m = await loadSim();
-    return m ? new ReachBody(m, P, realParent) : null;
+    return m ? new ReachBody(m, P, realParent, gltf) : null;
   }
 
   /** Put the stand-in where the streamed presence says. `pose`: the wire's sparse bone map, or null. `scale`: the
@@ -634,10 +678,42 @@ export class ReachBody {
     return this.chains.get(limb);
   }
 
-  /** Arm span of one chain, for "get closer" advice. */
+  /** Arm span of one chain (humanoid or tagged `reach:*`), for "get closer" advice. */
   armLength(limb: string): number | null {
     const ch = this.chain(limb);
-    return ch ? ch.L1 + ch.L2 : null;
+    if (ch) return ch.L1 + ch.L2;
+    const tagChain = this.bodyTags?.ok ? this.bodyTags.chains?.[limb] : null;
+    if (!tagChain) return null;
+    if (tagChain.mode !== "aim" && tagChain.maxExtendM != null) return tagChain.maxExtendM;
+    const joints = this.taggedJoints(tagChain);
+    if (!joints || joints.length < 2) return null;
+    let total = 0;
+    for (let i = 0; i < joints.length - 1; i++) {
+      const a = joints[i]!.pos, b = joints[i + 1]!.pos;
+      total += Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+    }
+    return total;
+  }
+
+  private taggedJoints(tagChain: any): { name: string; pos: number[] }[] | null {
+    if (!tagChain || !this.anchorCtx) return null;
+    const T = this.m.THREE;
+    this.av.root.updateMatrixWorld(true);
+    const invRoot = this.av.root.matrixWorld.clone().invert();
+    const out: { name: string; pos: number[] }[] = [];
+    const nodes = tagChain.nodes ?? [];
+    const indices = tagChain.nodeIndices ?? [];
+    for (let i = 0; i < nodes.length; i++) {
+      const nm = nodes[i];
+      const idx = indices[i];
+      const node = this.anchorCtx.rawNode?.(nm, idx) ?? this.anchorCtx.boneNode?.(nm);
+      if (!node) return null;
+      const wp = this.anchorCtx.localToWorld(node, [0, 0, 0]);
+      if (!Array.isArray(wp) || wp.length !== 3) return null;
+      const lp = new T.Vector3(wp[0], wp[1], wp[2]).applyMatrix4(invRoot).toArray();
+      out.push({ name: nm, pos: lp });
+    }
+    return out;
   }
 
   /** Solve one limb toward a world target at the CURRENT pose. Returns plain
@@ -648,7 +724,51 @@ export class ReachBody {
 
   private solveNormalized(limb: string, target: number[] | { pos: number[]; normal?: number[] }, opts: { palm?: boolean; apply?: boolean; history?: any; dt?: number }) {
     const ch = this.chain(limb);
-    if (!ch) return { ok: false as const, why: `this body's rig has no measurable ${limb} chain (an upper bone, a lower bone hanging from it, and its end), so the solver can't move this limb; another limb may have one` };
+    if (!ch) {
+      // Non-humanoid / tagged `reach:<name>` chain via shared `solveTaggedChain` (Aim Chain FK or Stretchy/Floating Position IK)
+      const tagChain = this.bodyTags?.ok ? this.bodyTags.chains?.[limb] : null;
+      if (!tagChain) {
+        if (this.bodyTags?.fromVrm && ["leftHand", "rightHand", "leftFoot", "rightFoot"].includes(limb)) {
+          return {
+            ok: false as const,
+            why: `this body's rig has no measurable ${limb} chain (missing upper/lower/end bones), so the solver can't move this limb; another limb may have one`,
+          };
+        }
+        const adv = advertisedReachNames(this.bodyTags);
+        return {
+          ok: false as const,
+          why: adv.length
+            ? `this body has no "${limb}" reach chain; advertised reach tags: ${adv.join(", ")}`
+            : `this body has no reach tags`,
+        };
+      }
+      const joints = this.taggedJoints(tagChain);
+      if (!joints) return { ok: false as const, why: `tagged chain "${limb}" references nodes missing from this body` };
+      const T = this.m.THREE;
+      const tw = Array.isArray(target) ? target : target.pos;
+      const n = !Array.isArray(target) && opts.palm !== false ? target.normal : null;
+      const invRoot = this.av.root.matrixWorld.clone().invert();
+      const localTarget = new T.Vector3(tw[0], tw[1], tw[2]).applyMatrix4(invRoot).toArray();
+      const localNormal = Array.isArray(n) && n.length === 3
+        ? new T.Vector3(n[0], n[1], n[2]).transformDirection(invRoot).toArray()
+        : null;
+      const solved = solveTaggedChain(tagChain, joints, localTarget, { targetNormal: localNormal });
+      if (!solved.ok) return { ok: false as const, why: String(solved.why) };
+      const worldShoulder = this.av.root.localToWorld(new T.Vector3(...solved.shoulder)).toArray() as number[];
+      const worldTip = this.av.root.localToWorld(new T.Vector3(...solved.tip)).toArray() as number[];
+      return {
+        ok: true as const,
+        gap: Number(solved.gap ?? NaN),
+        bound: (solved.bound ?? []) as string[],
+        penetration: 0,
+        palmResidual: null,
+        shoulder: worldShoulder,
+        tip: worldTip,
+        mode: solved.mode,
+        stretched: solved.stretched,
+        history: {},
+      };
+    }
     const tw = Array.isArray(target) ? target : target.pos;
     const n = !Array.isArray(target) && opts.palm !== false ? target.normal : null;
     const palm = Array.isArray(n) && n.length === 3 ? { dir: [-n[0], -n[1], -n[2]] } : null;
@@ -689,9 +809,12 @@ export class ReachBody {
     return { pos: p.addScaledVector(n, standoff).toArray(), normal: n.toArray() };
   }
 
-  private estimateContact(point: string): { pos: number[]; normal: number[] } | null {
-    const spec = (CONTACT_POINTS as any)[point];
-    if (!spec) return null;
+  contactQuality(point: string): string {
+    return this.landmarks.get(point)?.quality ?? "unavailable";
+  }
+
+  private estimateContact(point: string, spec: ContactPoint = (CONTACT_POINTS as any)[point]): { pos: number[]; normal: number[] } | null {
+    if (!spec || !spec.bone || !spec.from) return null;
     const node = this.av.nodes[spec.bone];
     if (!node) return null;
     const P: Record<string, number[]> = {};

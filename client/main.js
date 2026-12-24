@@ -10,6 +10,8 @@ import { releaseBodyGate, armBodyGate } from './lib/render/bodygate.js';
 import { CONFIG, bus, report, tee, colorFor, emptyWorldNotice } from './lib/base.js';
 import { versionReady } from './lib/version.js';
 import { makeAvatar, makeCapsuleAvatar, ANIM_ORDER } from './lib/avatar/avatar.js';
+import { commandIs, gestureOf, keyLabel } from '../shared/input.js';
+import * as Win from './lib/ui/windows.js';
 import { contributeThumbnail } from './lib/avatar/avatar-thumbnail.js';
 import { updateSky, updateAutoSystems, skyArgs, setCloudQuality, hideSkyForWater } from './lib/sky/sky.js';
 import { entities, buildsPending, anyBuildsPending, avatarMounts, roleOf, worldHasOwner, bagOf, bags, seatSocket, socketsOn, currentTerrainArgs, terrainEditBase, noteTerrainSent, terrainPending } from './lib/world.js';
@@ -28,6 +30,7 @@ import './lib/realize/pictures.js';
 import './lib/realize/material.js';
 import { tickSounds } from './lib/realize/sounds.js';
 import { updateManagedFlies } from './lib/managed-flies.js';
+import { tickVideos } from './lib/realize/videos.js';
 import { tickMotion } from './lib/motion.js';
 import { tickLookAt } from './lib/realize/lookats.js';
 import { tickTexts } from './lib/realize/texts.js';
@@ -40,11 +43,14 @@ import { initUsePrompt } from './lib/ui/useprompt.js';
 import { setClimbObjects } from './lib/player/climb.js';
 import { initClickUse, clickUseApi } from './lib/player/clickuse.js';
 import { remotes, updateRemotes, updateGaze, serverNow } from './lib/player/remotes.js';
+import { bodyAvoidRadius } from '../shared/spawn.js';
 import { initOccupants } from './lib/player/occupants.js';
 import * as participants from './lib/player/remotes.js';
-import { capture, setSnapReadiness } from './lib/render/net_capture.js';
-import { setWaveClock } from './lib/water.js';
-import { myReachBag } from './lib/player/reachnet.js';
+import { capture, setScreenshotReadiness, setScreenshotPrepare } from './lib/render/net_capture.js';
+import { setWaveClock, surfaceHeightAt } from './lib/water.js';
+import { updateSplashes, throwWater, splashDebug } from './lib/realize/splashes.js';
+import { addRipple } from './lib/realize/ripples.js';
+import { myReachBag, myReachLimbs, myDefaultReachLimb, limbLabel, contactSpecsOf, myReachesAt, reachRefusedFor, reachToward, releaseReachAt } from './lib/player/reachnet.js';
 import {
   replica, net, connect, initIdentity, loginUrl, wireNet, sendRequest, sendPose, sendTyping,
   setPoseOverride, sendPuppet, sendAnim, builtIn, leaveWorld,
@@ -52,8 +58,8 @@ import {
 import { setDepartureHandler } from './lib/portosframe.js';
 setDepartureHandler(leaveWorld);   // fork-only: the host's portos:depart closes this world before it opens the next
 import { poseCommands } from './lib/debug/posecommands.js';
-import { updateBuild, toggleBuildMode, isBuilding, editSurface } from './lib/edit/build.js';
-const mayBuildStrict = () => (Array.isArray(net.myRights?.permissions) ? net.myRights.permissions.includes('build') : isOwner(net.myRights));
+import { updateBuild, toggleBuildMode, isBuilding, isReadOnly, isWorkspaceOpen, workspaceMode, editSurface, mayEdit, maySee, inspectThing, canInspectThing, pickVisibleAt } from './lib/edit/build.js';
+import { hasBuildRights } from './lib/edit/writes.js';
 import { initPalette } from './lib/edit/catalog.js';
 import { initConjure } from './lib/edit/generate.js';
 import { state as worldState } from './lib/state.js';
@@ -69,12 +75,11 @@ import { initInstances, tickInstances } from './lib/realize/instances-draft.js';
 import { initWorldEdge } from './lib/edge.js';
 import { initXR, updateXR, bindXRSelf, isPresenting } from './lib/xr/xr.js';
 import { initPeople, personOf, isPhone, menuAt as personMenuAt, sheetFor as personSheet, stripFor as personStrip, badgeHtml as personBadge } from './lib/ui/people.js';
-import { initRolesPanels, openModeration } from './lib/ui/rolespanels.js';
+import { initRolesPanels, openModeration, mayDebug } from './lib/ui/rolespanels.js';
 import { tickXRMirror } from './lib/xr/xrmirror.js';
 import { ensureXRBodyHook, bindXRBodySelf, xrAvatarYaw, xrLookPitch, xrWire, xrSimActive } from './lib/xr/xrbody.js';
 import { tickXRVignette } from './lib/xr/xrvignette.js';
 import { initVRPanel } from './lib/xr/vrpanel.js';
-import { trySitOn as xrTrySitOn, dismountMe as xrDismountMe } from './lib/player/localbody.js';
 import {
   toast, flashHint, buildHelp, toggleHelp,
   togglePeopleHere, panelFrame, settingsFrame, setLoadingItems,
@@ -90,7 +95,7 @@ import { dragSim, updateBodyDrag, dragState } from './lib/ragdoll/bodydrag.js';
 import { initChat, logChat, chatXRPanel, mentionPerson } from './lib/ui/chat.js';
 import { initPlates, updatePlates } from './lib/avatar/platecard.js';
 import { bodyEngine, setBodyEngine, listBodyEngines } from './lib/ragdoll/bodysim.js';
-import { initThingPhysics, physicsApi, simShown, requestWithBody as thingPhysicsRequest } from './lib/thingphysics.js';
+import { initThingPhysics, physicsApi, simShown, requestWithBody as thingPhysicsRequest, moveTracked, trackedPlace } from './lib/thingphysics.js';
 import { initMods, tickMods, modsApi } from './lib/mods.js';
 import { initBoot, markPhase, finishBoot, bootDone, setBootAssets } from './lib/boot.js';
 import { protoStats, forgetBytes, loadingItems, bootBytes } from './lib/assets.js';
@@ -102,8 +107,9 @@ import { pending, P, onIdle, laneStats as schedLaneStats } from './lib/render/sc
 import { laneStats as loadLaneStats } from './lib/render/loadwork.js';
 import { colliderCacheStats } from './lib/colliders.js';
 import { statusChip, paintHud } from './lib/ui/statuschips.js';
-import { governPerformance, governorDebug, whenCalm, applyPendingPixelRatio } from './lib/render/governor.js';
-import { registerSystem, startFrame, frameDebug } from './lib/render/frameloop.js';
+import { governPerformance, governorDebug, whenCalm, applyPendingPixelRatio, setFullDetail } from './lib/render/governor.js';
+import { registerSystem, setSystemEnabled, startFrame, frameDebug } from './lib/render/frameloop.js';
+import { prepareCapture } from './lib/render/capture.js';
 import { perf } from './lib/render/perf.js';
 import { renderWorld, drawStats, setDrawBatching } from './lib/render/render.js';
 import { updateMaterials, materialsDebug } from './lib/render/materials.js';
@@ -118,7 +124,7 @@ import {
 } from './lib/player/localbody.js';
 import { posable, pushable, setPosable, setPushable } from './lib/player/consent.js';
 import { updateVoiceMouths } from './lib/audio/voicemouths.js';
-import { initActionBar } from './lib/ui/actionbar.js';
+import { initActionBar, canPlayAnim } from './lib/ui/actionbar.js';
 import { initXRKeyboard } from './lib/xr/xrkeyboard.js';
 import { initXRAsk } from './lib/xr/xrask.js';
 import { initCommands, saveScreenshot } from './lib/ui/commands/handlers.js';
@@ -128,7 +134,6 @@ import { deriveLandmarks, debugMarkers, landmarkWorld } from './lib/avatar/landm
 import { measureChain, solveChain } from './lib/avatar/reachbone.js';
 import { canonicalPoint } from '../shared/contact.js';
 import { initReachNet, setMyReach, clearMyReach } from './lib/player/reachnet.js';
-import { isOwner } from '../shared/protocol/roles.js';
 import { DEFAULT_BODY } from '../shared/avatardefs.js';
 import { holdHeightUntilSolid } from './lib/arrivalhold.js';
 import { restoreMyBody } from './lib/player/restore.js';
@@ -140,7 +145,7 @@ if (CONFIG.params.has('mintthumbs')) {
 const isViewer = CONFIG.spectate || CONFIG.renderer;
 
 setResidencyFocus(() => myState?.pos ?? null);
-setSnapReadiness(async (follow) => {
+setScreenshotReadiness(async (follow) => {
   const r = residencyDebug(), warm = warmStats();
   const body = !!remotes.get(follow)?.avatar, builds = anyBuildsPending();
   return { ready: body && !builds && !r.loading && !r.standins, body, builds, models: r.real,
@@ -162,7 +167,22 @@ const chatApi = initChat({
   people,
   person: { menuAt: personMenuAt, sheetFor: personSheet, stripFor: personStrip, badgeHtml: personBadge, muted: (n) => personOf(n).muted, presenting: () => isPresenting() },
 });
-initPeople({ mentionPerson, presenting: () => isPresenting(), toast, openModLog: (who) => openModeration({ tab: 'log', who }) });
+initPeople({
+  mentionPerson,
+  presenting: () => isPresenting(),
+  toast,
+  openModLog: (who) => openModeration({ tab: 'log', who }),
+  reach: {
+    limbs: myReachLimbs,
+    defaultLimb: myDefaultReachLimb,
+    limbLabel,
+    specsOf: contactSpecsOf,
+    activeAt: myReachesAt,
+    refusedFor: reachRefusedFor,
+    start: (limb, who, point) => reachToward(limb, who, point, logChat),
+    release: (who) => releaseReachAt(who, logChat),
+  },
+});
 initRolesPanels();
 initLantern({ submit: chatApi.submit });
 initActionBar();
@@ -175,18 +195,16 @@ initDock([
   { id: 'chat', label: '💬' },
   { id: 'world', label: '🧱' },
   { id: 'actions', label: '👋' },
-  { id: 'debug', label: '🐞' },
   { id: 'settings', label: '⚙️', icon: 'gear-six' },
   {
     id: 'edit', label: '🔧', icon: 'wrench', last: true,
     action: toggleBuildMode,
-    active: () => isBuilding(),
-    title: (on) => (on ? 'leave builder mode (B)' : null),
-    gate: () => editSurface() && mayBuildStrict(),
-    deadWhy: () => (editSurface() ? null : ' — builder mode is for a desktop or tablet'),
+    active: () => isWorkspaceOpen(),
+    title: (on) => (on ? (isReadOnly() ? 'leave inspector (B)' : 'leave builder mode (B)') : (mayEdit() ? 'builder mode (B)' : 'inspect world (B)')),
+    gate: () => maySee(),
   },
 ]);
-setMenuSources({ buildRights: () => editSurface() && mayBuildStrict(), loginUrl: () => loginUrl() });
+setMenuSources({ buildRights: () => editSurface() && hasBuildRights(), loginUrl: () => loginUrl() });
 paintPresence(presence());
 bus.on('presence:me', paintPresence);
 initDebug({
@@ -267,7 +285,7 @@ function start() {
     .catch((e) => console.warn('[voice] own-say hook not installed:', e));
   initSceneGraph();
   const editPanels = initEditPanels();
-  bus.on('build-mode', (on) => editPanels.show(!!on));
+  bus.on('build-mode', (_on, m) => editPanels.show(m !== undefined ? m : workspaceMode()));
   initGizmo();
   initGripEdit();
   initMaterialOverrides();
@@ -288,7 +306,7 @@ function start() {
         return wear(DEFAULT_BODY).then((av) => ({ av, path: DEFAULT_BODY })).catch((e2) => { report('avatar default', e2); return capsule(); });      }))
       .then(({ av, path }) => {
         setMe(av);
-        if (!av.isCapsule) announceWorn(path.split('/').pop().replace(/\.vrm.*$/, ''), path);
+        if (!av.isCapsule) announceWorn(path.split('/').pop().replace(/\.(?:vrm|glb).*$/i, ''), path);
         bodySettled = true;
         markPhase('body', 1);
         if (!av.isCapsule) whenCalm().then(() => contributeThumbnail(getMyAvatarName(), av.vrm, CONFIG.token, { path: getMyAvatarPath() }));
@@ -323,12 +341,58 @@ setRightsHook(() => net.myRights);
 setMeHook(() => getMe());
 
 setBoundsHook(() => replica.st?.entities?.['@world']?.c?.bounds ?? null);
-setRespawnHooks({ fold: () => replica.st ?? null, send: (args) => thingPhysicsRequest('move', args) });
+const remoteScale = (r) => (r.buf?.length ? (r.buf[r.buf.length - 1]?.scale ?? 1) : (r.scale ?? r.avatar?.userScale ?? 1));
+const remoteOccupied = (r) => {
+  const p = r.buf?.[r.buf.length - 1]?.p ?? (r.buf?.length ? r.avatar?.root?.position?.toArray() : null);
+  if (!Array.isArray(p) || p.length !== 3) return null;
+  return { x: p[0], y: p[1], z: p[2], r: bodyAvoidRadius(r.avatar?.bodyHalfWidth?.(), remoteScale(r)) };
+};
+setRespawnHooks({
+  fold: () => replica.st ?? null,
+  send: (args) => thingPhysicsRequest('move', args),
+  ask: moveTracked,
+  tracked: trackedPlace,
+  occupied: () => [...remotes.values()].map(remoteOccupied).filter(Boolean),
+  liveOccupied: () => [...remotes.values()].filter((r) => !r.stalled).map(remoteOccupied).filter(Boolean),
+});
 initThingPhysics({ aim: () => clickUseApi.aimPoint(), myPos: () => myState.pos, me: () => getMe(), camera, editing: () => isBuilding(), photo: () => photoMode, seated: () => !!myState.seat || !!avatarMounts.get(CONFIG.name)?.to, myState: () => myState, flying: () => flyingNow(), capSpeed: (v, ms) => capSpeed(v, ms), mounts: () => avatarMounts });
-initUsePrompt({ myPos: () => myState.pos, camera, editing: () => isBuilding(), busy: () => photoMode || isDowned() });   // E: use what's in front of you
-setInputAvailable(() => net.joined && !CONFIG.renderer);   // input.js: no keys or pad while not in the world (or on a render-only client)
-initClickUse({ editing: () => isBuilding(), busy: () => photoMode || isDowned(), myPos: () => myState.pos });   // the mouse: left-click a thing's primary use, right-click its menu
-// reach descriptors resolve against the same bodies everyone renders
+initUsePrompt({ myPos: () => myState.pos, camera, editing: () => isBuilding(), busy: () => photoMode || isDowned() });
+setInputAvailable(() => net.joined && !CONFIG.renderer);
+const _personRay = new THREE.Raycaster(), _personNdc = new THREE.Vector2();
+const visibleUpTo = (o, stop) => {
+  for (let cur = o; cur; cur = cur.parent) {
+    if (!cur.visible) return false;
+    if (cur === stop) return true;
+  }
+  return true;
+};
+function personAt(clientX, clientY) {
+  const lock = document.pointerLockElement === canvas, r = canvas.getBoundingClientRect();
+  if (!lock && (!r.width || !r.height)) return null;
+  if (lock) _personNdc.set(0, 0);
+  else _personNdc.set(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1);
+  _personRay.setFromCamera(_personNdc, camera);
+  let best = null;
+  for (const [id, rem] of remotes) {
+    const av = rem?.avatar;
+    const target = av?.vrm?.scene;
+    if (!av || !target || av._bodyHidden || !av.root?.visible || !target.visible) continue;
+    const h = _personRay.intersectObject(target, true).find((x) => x.distance > 0.15 && visibleUpTo(x.object, av.root));
+    if (h && (!best || h.distance < best.distance)) best = { id, distance: h.distance };
+  }
+  return best;
+}
+initClickUse({
+  editing: () => isWorkspaceOpen(),
+  busy: () => photoMode || isDowned(),
+  myPos: () => myState.pos,
+  personAt,
+  openPersonMenu: (who, x, y) => personMenuAt(who, x, y),
+  canInspect: () => maySee(),
+  canInspectThing: (id) => canInspectThing(id),
+  pickInspect: (x, y) => pickVisibleAt(x, y),
+  inspect: (id) => inspectThing(id),
+});
 initReachNet({
   me: () => getMe(),
   myId: () => CONFIG.name,
@@ -339,34 +403,35 @@ initLocalBody({ logChat });
 initCommands();
 
 const MAIN_KEYS = [
-  { code: 'KeyH', key: 'H', id: 'key:help', title: 'help — keys and controls', keywords: ['?', 'keys', 'controls', 'how'], group: 'view',
+  { id: 'key:help', title: 'help — keys and controls', keywords: ['?', 'keys', 'controls', 'how'], group: 'view',
     guard: () => !isBuilding(), run: () => toggleHelp() },
-  { code: 'KeyB', key: 'B', id: 'panel:edit', run: () => toggleBuildMode() },
-  { code: 'KeyP', key: 'P', id: 'key:photo', title: 'photo mode (free camera)', keywords: ['camera', 'picture'], group: 'view', guard: () => !isBuilding(), run: () => (helmHull() && !photoMode ? flashHint('photo mode needs the controls: get up from the helm first', 4000) : togglePhotoMode()) },
-  { code: 'F1', key: 'F1', id: 'key:hidehud', title: 'hide the HUD', keywords: ['interface', 'clean', 'photo'], group: 'view', icon: 'eye-slash',
-    prevent: true, run: () => document.body.classList.toggle('photo') },
-  { code: 'F2', key: 'F2', id: 'key:screenshot', title: 'save a screenshot', keywords: ['picture', 'capture'], group: 'view', prevent: true, run: () => saveScreenshot() },
-  { code: 'F3', key: 'F3', id: 'panel:debug', prevent: true, run: () => toggleDebug() },
-  { code: 'KeyU', key: 'U', id: 'key:people', title: 'people here', keywords: ['who', 'present', 'roster', 'us'], group: 'panels', icon: 'users',
+  { id: 'panel:edit', run: () => toggleBuildMode() },
+  { id: 'world:inspect', title: 'inspect what\'s in front of you', keywords: ['inspect', 'examine', 'look', 'what is this', 'info', 'object', 'name'], group: 'view', icon: 'info',
+    when: () => maySee() && !isWorkspaceOpen(), run: () => { inspectThing(pickVisibleAt()); } },
+  { id: 'key:photo', title: 'photo mode (free camera)', keywords: ['camera', 'picture'], group: 'view', guard: () => !isWorkspaceOpen(), run: () => (helmHull() && !photoMode ? flashHint('photo mode needs the controls: get up from the helm first', 4000) : togglePhotoMode()) },
+  { id: 'key:screenshot', title: 'save a screenshot', keywords: ['picture', 'capture'], group: 'view', prevent: true, run: () => saveScreenshot() },
+  { id: 'panel:debug', title: 'debug panel', group: 'panels', icon: 'bug', detail: 'open / close the panel',
+    keywords: ['debug', 'panel'], when: () => mayDebug(), guard: () => mayDebug(), prevent: true, run: () => toggleDebug() },
+  { id: 'key:people', title: 'people here', keywords: ['who', 'present', 'roster', 'us'], group: 'panels', icon: 'users',
     plain: true, guard: () => !isBuilding(), run: () => togglePeopleHere() },   // plain: Ctrl+U is the browser's view-source
-  { code: 'KeyR', key: 'R', id: 'body:limp', title: 'go limp / get up', keywords: ['ragdoll', 'fall', 'flop'], group: 'body',
-    guard: () => !isBuilding(), run: () => (isDowned() ? getUp() : goLimp()) },
+  { id: 'body:limp', title: 'go limp / get up', keywords: ['ragdoll', 'fall', 'flop'], group: 'body',
+    guard: () => !isWorkspaceOpen(), run: () => (isDowned() ? getUp() : goLimp()) },
 ];
-for (const { code, guard, prevent, plain, ...a } of MAIN_KEYS) registerAction(a.title ? a : { id: a.id, key: a.key });
-registerAction({ id: 'panel:chat', key: 'Enter' });
+for (const { guard, prevent, plain, ...a } of MAIN_KEYS) registerAction(a.title ? { ...a, key: keyLabel(a.id) } : { id: a.id, key: keyLabel(a.id) });
+registerAction({ id: 'key:hidehud', title: 'hide the HUD', keywords: ['interface', 'clean', 'photo'], group: 'view', icon: 'eye-slash', key: keyLabel('key:hidehud'), run: () => Win.toggleHudHidden?.() });
+registerAction({ id: 'panel:chat', key: keyLabel('panel:chat') });
 
+bus.on('anim-unsupported', ({ name }) => { toast(`this body doesn't have a "${name}" animation`, 'info', 3000); });
 bus.on('key', (e) => {
-  if (e.code === 'Slash' && e.shiftKey) { toggleHelp(); return; }
-  const k = MAIN_KEYS.find((m) => m.code === e.code && (!m.plain || !(e.ctrlKey || e.altKey || e.metaKey)) && (!m.guard || m.guard()));
+  if (commandIs(e, 'key:help-anywhere')) { toggleHelp(); return; }
+  const k = MAIN_KEYS.find((m) => commandIs(e, m.id) && (!m.plain || !(e.ctrlKey || e.altKey || e.metaKey)) && (!m.guard || m.guard()));
   if (k) { if (k.prevent) e.preventDefault(); k.run(); return; }
-  // (getting up on movement lives in updateGetUp: it sees keys, stick and touch alike, and unlike an autorepeating
-  //  keydown it can require a neutral frame first: a shove must outlive the key you were holding)
-  // gestures on the number row, in the action bar's order (_actionbar.json): a ninth listed gesture gets a key for free
-  const n = /^Digit([1-9])$/.exec(e.code);
+  const n = gestureOf(e);
   const me = getMe();
   if (n && me) {
-    const name = ANIM_ORDER[Number(n[1]) - 1];
+    const name = ANIM_ORDER[n - 1];
     if (!name) return;
+    if (!canPlayAnim(me, name)) { toast(`this body doesn't have a "${name}" animation`, 'info', 3000); return; }
     me.playOnce(name);
     myState.anim = name;
     flashHint(name);
@@ -377,7 +442,7 @@ function people() {
   const list = [{ id: CONFIG.name, me: true, dist: null, presence: presence() }];
   for (const r of remotes.values()) {
     list.push({
-      id: r.id, me: false, declares: r.declares ?? null, presence: r.presence ?? 'present',
+      id: r.id, me: false, declares: r.declares ?? null, presence: r.presence ?? 'present', stalled: !!r.stalled,
       dist: r.avatar ? r.avatar.root.position.distanceTo(myState.pos) : null,
     });
   }
@@ -387,7 +452,20 @@ function people() {
 let hydrated = false, propsWait = false;
 bus.on('hydrated', () => {
   updateWater();
-  if (!restoredPosition) respawnMe(replica.st);
+  if (!restoredPosition) {
+    const snap = net.arrivalSpread ?? { byId: new Map(), arrivingSlot: 0 };
+    // Merge by participant id: keep synchronous snapshot poses for remotes still loading, and prefer live
+    // positions only once a remote has actually received a pose (avoiding pre-pushPose [0,0,0] artifacts).
+    const merged = new Map(snap.byId);
+    for (const [id, r] of remotes.entries()) {
+      const p = r.buf?.[r.buf.length - 1]?.p;
+      if (Array.isArray(p) && p.length === 3) {
+        merged.set(id, { x: p[0], y: p[1], z: p[2], r: bodyAvoidRadius(r.avatar?.bodyHalfWidth?.(), remoteScale(r)) });
+      }
+    }
+    respawnMe(replica.st, undefined, { occupied: [...merged.values()], arrivingSlot: snap.arrivingSlot });
+    net.arrivalSpread = null;
+  }
   hydrated = true; checkReady();
 });
 bus.on('world-reset', () => { restoredPosition=false;myState.q=undefined;myState.locomotion=undefined; });
@@ -421,14 +499,15 @@ registerSystem('sky', (dt, t, now) => { updateSky(now, t); applyEnvLight(); });
 registerSystem('materials', (dt, t, now) => updateMaterials(now));
 registerSystem('rig', (dt, t, now) => updateRig(now));
 registerSystem('sounds', () => tickSounds(), { every: 2 });
+registerSystem('videos', () => tickVideos(), { every: 2 });
 setWaterObjects(() => entities);
 setClimbObjects(() => entities);
 setSkyHider(hideSkyForWater);
 registerSystem('water', updateWater);
 registerSystem('me-drive', (dt) => {
   updateInput(dt);
-  updateGetUp();                            // movement stands a limp body up, once it starts fresh
-  if (CONFIG.renderer) { /* camera is driven per snap request */ }
+  updateGetUp();
+  if (CONFIG.renderer) { }
   else if (CONFIG.spectate) updateSpectator(dt, CONFIG.follow ? remotes.get(CONFIG.follow) : null);
   else if (isDowned()) { myState.q = undefined; myState.locomotion = undefined; const me = getMe(); if (me) me.locomotion = null; stepRagdoll(dt); }
   else if (avatarMounts.has(CONFIG.name) || seatLeaving()) { if (updateHelm(dt) && photoMode) togglePhotoMode(); updateMountedMe(dt); }
@@ -445,13 +524,32 @@ registerSystem('held-pose', () => {
 // XR body before me-update: humanoid bone writes must precede vrm.update or they never reach the skeleton
 registerSystem('xrbody', () => ensureXRBodyHook());
 registerSystem('me-update', (dt, t, now) => {
-  updateVoiceMouths(now);
+  updateVoiceMouths();
   getMe()?.update(dt, now);
 });
 registerSystem('bodydrag', (dt, t, now) => updateBodyDrag(dt, now));
 registerSystem('mods', (dt, t, now) => tickMods(dt, now));
 registerSystem('managed-flies', () => updateManagedFlies());
-registerSystem('remotes', (dt, t, now) => updateRemotes(dt, now));
+const _dgViewerHead = new THREE.Vector3();
+registerSystem('remotes', (dt, t, now) => {
+  const me = getMe();
+  let viewer = null;
+  if (isPresenting()) {
+    camera.getWorldPosition(_dgViewerHead);
+    viewer = { head: [_dgViewerHead.x, _dgViewerHead.y, _dgViewerHead.z] };
+  } else if (me?.root) {
+    const hv = me.headWorldPosition?.(_dgViewerHead) ?? (me.head?.getWorldPosition ? me.head.getWorldPosition(_dgViewerHead) : null);
+    const head = hv ? [hv.x, hv.y, hv.z] : null;
+    viewer = {
+      pos: [me.root.position.x, me.root.position.y, me.root.position.z],
+      q: [me.root.quaternion.x, me.root.quaternion.y, me.root.quaternion.z, me.root.quaternion.w],
+      scale: me.userScale ?? 1,
+      ...(head ? { head } : {}),
+    };
+  }
+  updateRemotes(dt, now, viewer);
+});
+registerSystem('splashes', (dt) => updateSplashes(dt));   // after every body has moved: wakes, rings, thrown water
 registerSystem('gaze', (dt, t, now) => updateGaze(myState.pos, getMe(), CONFIG.name, now));
 initPlates({ camera, canvas, scene, remotes, myPos: () => (getMe() ? myState.pos : null), presenting: () => isPresenting(),
   mentionPerson, colorFor, personMenu: (n, x, y) => (isPhone() ? personSheet(n) : personMenuAt(n, x, y)), personStrip });
@@ -466,9 +564,10 @@ registerSystem('xrvignette', (dt) => tickXRVignette(dt));
 registerSystem('pixel-ratio', () => applyPendingPixelRatio());   // a resize clears the canvas: before the draw, never after
 registerSystem('instances', () => tickInstances());
 registerSystem('render', renderWorld);
+// a session that draws on demand (?renderer, unless ?draw=always) draws only inside a capture (capture.js), at full
+// detail for this page (otherwise the governor would judge detail by an fps that no longer includes drawing)
+if (CONFIG.drawOnDemand) { setSystemEnabled('render', false); setFullDetail(true, { persist: false }); setScreenshotPrepare(prepareCapture); }
 registerSystem('xrmirror', () => tickXRMirror());
-bus.on('xr:sit', () => { if (!xrTrySitOn(null)) setPosture('sit'); });
-bus.on('xr:stand', () => xrDismountMe('menu'));
 bus.on('xr:mic', async () => { const { xrMicPress } = await import('./lib/xr/vrmic.js'); await xrMicPress(); });
 bus.on('xr:select', (id) => sceneSelect(id));
 globalThis.__waterDebug = waterDebug;
@@ -477,7 +576,7 @@ registerSystem('pulse', (dt, t, now) => {
   if (now - _pulseAt < 1000) return;
   _pulseAt = now;
   governPerformance(perf.fps);
-  paintHud(net.status);
+  paintHud(net.status, net.downSince);
 });
 
 startFrame();
@@ -623,6 +722,10 @@ const EW = globalThis.EW = {
     return next;
   },
   get terrainArgs() { return currentTerrainArgs(); },
+  // water fx, this page only: EW.splash(x, z, power 0..1) rings and throws the water there, EW.ripple(x, z, strength) rings it, EW.waterFx() counts
+  splash: (x, z, power = 0.8) => { const y = surfaceHeightAt(x, z); if (y == null) return false; addRipple(x, z, Math.max(0.5, power)); return throwWater(x, y, z, power); },
+  ripple: (x, z, strength = 0.6) => addRipple(x, z, strength),
+  waterFx: () => splashDebug(),
   sculpt: (args = {}) => sendRequest('sculpt', args),
   feature: (name, value) => (value == null ? sendRequest('delete', { id: '@world', component: `terrain-feature:${name}` }) : sendRequest('set', { id: '@world', component: `terrain-feature:${name}`, value })),
   groundAt: (x, z) => heightAt(x, z), get hasTerrain() { return hasTerrain(); },
@@ -644,7 +747,7 @@ const EW = globalThis.EW = {
     const av = who ? remotes.get(who)?.avatar : getMe();
     if (!av) return null;
     av.__marks ??= deriveLandmarks(av);
-    const e = av.__marks.get(canonicalPoint(name) ?? name);
+    const e = av.__marks.get(canonicalPoint(name, av.__marks) ?? name);
     const hit = e && landmarkWorld(e, standoff);
     return hit ? hit.pos.toArray() : null;
   },
@@ -681,7 +784,7 @@ const EW = globalThis.EW = {
     const av = who ? remotes.get(who)?.avatar : getMe();
     if (!av) return null;
     av.__marks ??= deriveLandmarks(av);
-    const e = av.__marks.get(canonicalPoint(name) ?? name);
+    const e = av.__marks.get(canonicalPoint(name, av.__marks) ?? name);
     const hit = e && landmarkWorld(e, standoff);
     return hit ? { pos: hit.pos.toArray(), normal: hit.normal.toArray() } : null;
   },

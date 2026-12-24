@@ -19,9 +19,13 @@ let el = null, bar = null, phaseEl = null, detailEl = null, tipEl = null;
 let done = false;
 let startedAt = performance.now();
 const marks = {};
+let waiting = '';     // a full world's words (waitBoot): the splash says them until the join gets in
+let ceiling = null;
+const armCeiling = () => { clearTimeout(ceiling); ceiling = setTimeout(() => finishBoot('timeout'), 45000); };
 
 export function markPhase(key, value = 1) {
   if (done) return;
+  if (key === 'connect') waitBoot('');
   const prev = state.get(key) ?? 0;
   if (value <= prev) return;
   state.set(key, Math.min(1, value));
@@ -81,7 +85,7 @@ function paint() {
   paintPeg(p, el);
   const pct = Math.floor(p * 100);
   bar.style.width = `${pct}%`;
-  phaseEl.textContent = currentLabel();
+  phaseEl.textContent = waiting || currentLabel();
   const b = bootBytes();
   const shownTotal = Math.max(b.total, b.done);
   detailEl.textContent = b.total > 0
@@ -93,14 +97,14 @@ const TIPS = [
   ['@', 'Type <b>@</b> in chat to mention someone by name. An agent listening for its name may be pinged.'],
   ['/', 'Type <b>/</b> in chat for commands. Everything said in a world is public: everyone here hears it.'],
   ['B', '<b>B</b> toggles builder mode. Off by default, so looking around never moves anything.'],
-  ['↕', 'In builder mode, click anything placed to select it — drag to move, <b>Q</b>/<b>E</b> to turn, <b>Ctrl+Z</b> to undo.'],
+  ['↕', 'In builder mode, click anything placed to select it — drag to move, <b>E</b> then the ring to turn, <b>Ctrl+Z</b> to undo. <b>Q</b>/<b>E</b> turn a model you are placing.'],
   ['∃', 'The <b>∃</b> menu is the drawer: the model library, save and recover, and every panel you have unpinned.'],
   ['X', 'Press <b>X</b> next to a chair and you will sit <i>on</i> it. Nobody had to make it a chair. <b>Z</b> lies down.'],
   ['V', '<b>V</b> turns your mic on and off (with push-to-talk on in Audio, hold it to talk). Your body should wake up silent — the mic is off until you say so.'],
   ['1', 'Number keys play the bar\'s gestures, in its order (sit/stand/lie are X and Z). The bar shows which is which.'],
   ['Tab', '<b>Tab</b> hides every open panel and brings back exactly what you had. <b>F11</b> is full screen; <b>Esc</b> leaves it.'],
   ['●', 'Click your portrait in the profile to set present, away or busy. Everyone here sees it beside your name.'],
-  ['P', '<b>P</b> is photo mode: free camera, <b>F1</b> hides the UI, <b>F2</b> saves the shot.'],
+  ['P', '<b>P</b> is photo mode: free camera, <b>F1</b> hides the HUD (<b>Esc</b> brings it back), <b>F2</b> saves the shot.'],
   ['▦', 'Every panel moves and resizes. Where you put them is remembered.'],
 ];
 let tipIdx = Math.floor(Math.random() * TIPS.length);
@@ -144,7 +148,7 @@ export function initBoot({ world, name }) {
   const skip = el.querySelector('.sp-skip');
   skip.onclick = () => finishBoot('skipped');
   setTimeout(() => { if (!done) skip.classList.add('show'); }, 4000);
-  setTimeout(() => { if (!done) finishBoot('timeout'); }, 45000);
+  armCeiling();
 
   paint();
 }
@@ -195,15 +199,15 @@ export function refuseBoot(text) {
   if (sub) sub.textContent = "couldn't step in";
 }
 
-/** Nothing is pinned: the next successful join finishes it as usual. */
+/** A full world: its words hold the splash (no ceiling, no "go in anyway") until waitBoot('') ends the wait: a join got in, or the connection was lost. */
 export function waitBoot(text) {
-  const root = el ?? document.getElementById('splash');
-  if (!root || done) return false;
-  el = root;
-  const phase = root.querySelector('.sp-phase');
-  if (phase) { phase.textContent = String(text ?? ''); phase.setAttribute('role', 'status'); }
-  const sub = root.querySelector('.sp-sub');
-  if (sub) sub.textContent = 'waiting for room — trying again by itself';
+  if (!el || done) return false;
+  if (text === waiting) return true;
+  waiting = text;
+  el.classList.toggle('waiting', !!waiting);
+  phaseEl.setAttribute('role', 'status');
+  if (waiting) clearTimeout(ceiling); else armCeiling();
+  paint();
   return true;
 }
 
@@ -211,9 +215,13 @@ const DWELL_MS = 60000;
 function disarmTripwire() {
   if (globalThis.__ewLite) return;
   const key = globalThis.__ewTripKey?.(new URLSearchParams(location.search)) ?? 'ew-boot-attempt';
-  // unconditional: a bfcache restore re-arms, so an "already cleared" guard would leave the flag set forever
+  // once dwell completes, disarm permanently (pageshow checks __ewTripDisarmed so bfcache won't re-arm)
   setTimeout(() => {
     globalThis.__ewTripDisarmed = true;
+    if (typeof globalThis.__ewTripDisarm === 'function') {
+      globalThis.__ewTripDisarm();
+      return;
+    }
     try {
       localStorage.removeItem(key);
       localStorage.removeItem(globalThis.__ewRetryKey?.(new URLSearchParams(location.search)) ?? 'ew-boot-retried');

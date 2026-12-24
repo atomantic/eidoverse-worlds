@@ -1,3 +1,4 @@
+import { bearerOf } from './caller.ts';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 
 export const MANAGED_CAPABILITY = Object.freeze({ version: 1, bodies: ['fly-v1'], controllerRaster: { width: 8, height: 4, channels: 3 }, actions: ['start', 'pause', 'rest', 'move', 'leave'], expiryEnforced: true, admissionDeadline: true });
@@ -39,8 +40,7 @@ export function createManagedVisitors({ token = '', allowedWorlds = [], exists =
     try {
       if (!enabled()) throw new Refusal('Managed visitors are not configured.', 503);
       if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(remoteAddress) || req.headers.has('origin')) throw new Refusal('Managed visitors require a server-only loopback connection.', 403);
-      const auth = req.headers.get('authorization') ?? '';
-      const supplied = Buffer.from(auth), expected = Buffer.from(`Bearer ${token}`);
+      const supplied = Buffer.from(bearerOf(req)), expected = Buffer.from(token);
       if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) throw new Refusal('Dedicated broker credential required.', 401);
       clock();
       if (path === `${prefix}/version` && req.method === 'GET') return Response.json({ capabilities: { managedVisitors: MANAGED_CAPABILITY } });

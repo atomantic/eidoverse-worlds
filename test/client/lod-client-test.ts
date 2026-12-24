@@ -38,11 +38,10 @@
 import { plugin } from 'bun';
 import { stubResolve } from '../harness/stub.ts';
 import { fileURLToPath } from 'node:url';
-import { existsSync, mkdtempSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { spawn as spawnProc, type ChildProcess } from 'node:child_process';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { scratchState } from "../harness/harness.ts";
+import { scratchState, startServer as startServerIn } from "../harness/harness.ts";
 
 const STUB = fileURLToPath(new URL('../stubs/lod-client-stub.mjs', import.meta.url));
 plugin({
@@ -52,8 +51,7 @@ plugin({
     // governor's cone (imported from render/ as ./x.js or ../x.js) — state, scheduler,
     // policy, fold and the bus stay REAL, and so do models.js and governor.js
     for (const f of ['^\\.\\./core\\.js$', '^\\.\\./assets\\.js$', '^\\.\\./colliders\\.js$', '^(\\.\\.?/)+(render/)?lightrig\\.js$', '^(\\.\\.?/)+(render/)?lightgizmo\\.js$', '^\\.\\./world\\.js$',
-      '^(\\.\\.?/)+(render/)?materials\\.js$', '^\\.\\.?/realize/emitters\\.js$', '^\\.\\.?/terrain\\.js$', '^(\\.\\.?/)+(render/)?frameloop\\.js$', '^(\\.\\.?/)+(player/)?remotes\\.js$', '^(\\.\\.?/)+(ui/)?ui\\.js$',
-      '^(\\.\\.?/)+(ui/)?statuschips\\.js$']) {
+      '^(\\.\\.?/)+(render/)?materials\\.js$', '^\\.\\.?/realize/emitters\\.js$', '^\\.\\.?/terrain\\.js$', '^(\\.\\.?/)+(render/)?frameloop\\.js$', '^(\\.\\.?/)+(player/)?remotes\\.js$']) {
       stubResolve(b, new RegExp(f), () => ({ path: STUB }));
     }
   },
@@ -76,7 +74,6 @@ const { makeModelQuality, askFor, tierOf } = await import('../../client/lib/rend
 const { keyFromVersion, lodFromVersion, negotiate, withLod } = await import('../../shared/ktx2.js');
 const { LOD_RECIPE } = await import('../../server/store-variants.ts');
 const rig: any = await import('../../tools/assets/rig-load.mjs');
-const { freePort } = await import('../harness/harness.ts');
 
 let failures = 0;
 const check = (label: string, ok: boolean, detail?: string) => {
@@ -476,6 +473,7 @@ console.log('\n  same-tier keeps — shared libs, in-flight interleavings, the p
 console.log('\n  entry points — the governor lever and the dial callback\n');
 {
   const G: any = await import('../../client/lib/render/governor.js');   // real, over the same stub cone: every lever below "lod" answers "nothing to shed"
+  const GN: any = await import('../../client/lib/ui/graphics-notice.js');
   M.modelQuality.setQuality('auto');
   spawnAt('gov', 25); await settle();                          // inside the auto edge (39m) — full
   drain();
@@ -484,18 +482,20 @@ console.log('\n  entry points — the governor lever and the dial callback\n');
   const hist = () => G.governorDebug().history as string[];
   let windows = 0;
   while (!hist().some((h) => h.startsWith('− lod')) && windows++ < 4) for (let i = 0; i < 4; i++) G.governPerformance(12);
-  check('slow seconds with nothing else to shed: the ladder reaches "lod" — the session dial sheds, and a status chip says so (no toast)',
-    M.modelQuality.shed === true && hist().some((h) => h.startsWith('− lod')) && stub.chips.has('quality-reduced')
-      && stub.chips.get('quality-reduced').level === 'attn' && stub.toasts.length === toastsBefore,
-    JSON.stringify({ shed: M.modelQuality.shed, hist: hist().slice(-3), chips: [...stub.chips.keys()], toasts: stub.toasts.slice(-1) }));
+  const cutsShed = GN.simplifiedCuts();
+  const noticeShed = GN.graphicsNotice();
+  check('slow seconds with nothing else to shed: the ladder reaches "lod" — the session dial sheds, and reports to the general simplified chip (no toast)',
+    M.modelQuality.shed === true && hist().some((h) => h.startsWith('− lod'))
+      && cutsShed.some((c: any) => c.id === 'gov:lod') && noticeShed?.label === 'shaders simplified' && stub.toasts.length === toastsBefore,
+    JSON.stringify({ shed: M.modelQuality.shed, hist: hist().slice(-3), cuts: cutsShed, toasts: stub.toasts.slice(-1) }));
   M.residencySweep(); await settle(); drain();   // drained: the governor's grace holds while a promote tail is pending
   check('…and it CROSSES into the realizer: gov (25m > the halved 19.5m edge) re-tiers to lod on the next beat',
     obj('gov')?.userData.tierAsked === 'lod' && obj('gov')?.userData.tier === 'lod', JSON.stringify(obj('gov')?.userData));
   windows = 0;
   while (M.modelQuality.shed && windows++ < 4) for (let i = 0; i < 6; i++) G.governPerformance(60);
-  check('smooth seconds: "lod" restores SILENTLY — the dial is off, no toast, and the chip goes with it',
-    !M.modelQuality.shed && hist().some((h) => h.startsWith('+ lod')) && stub.toasts.length === toastsBefore && !stub.chips.has('quality-reduced'),
-    JSON.stringify({ shed: M.modelQuality.shed, hist: hist().slice(-3), chips: [...stub.chips.keys()] }));
+  check('smooth seconds: "lod" restores SILENTLY — the dial is off, no toast, and the simplified cut clears',
+    !M.modelQuality.shed && hist().some((h) => h.startsWith('+ lod')) && stub.toasts.length === toastsBefore && !GN.simplifiedCuts().some((c: any) => c.id === 'gov:lod'),
+    JSON.stringify({ shed: M.modelQuality.shed, hist: hist().slice(-3), cuts: GN.simplifiedCuts() }));
   M.modelQuality.setQuality('full');
   drain();
   const histLen = hist().length;
@@ -523,18 +523,19 @@ const ROOT = resolve(import.meta.dir, '..', '..');
 const OPT = mkdtempSync(join(tmpdir(), 'ew-lodc-opt-'));   // the child's OPT_DIR: its boot sweep bakes here, never into the checkout
 const NOWHERE = mkdtempSync(join(tmpdir(), 'ew-lodc-nowhere-'));   // no encoder anywhere: an untextured fixture reduces without one
 const LIB = mkdtempSync(join(tmpdir(), 'ew-lodc-lib-'));
+const LOGS = mkdtempSync(join(tmpdir(), 'ew-lodc-logs-'));
+const WORLDS = mkdtempSync(join(tmpdir(), 'ew-lodc-w-'));
 mkdirSync(join(LIB, 'eidoverse', 'assets', 'models'), { recursive: true });
 const HEAVY = 'eidoverse/assets/models/lod_client_heavy.glb';        // 161² verts → reduced
 const AUTHORED = 'eidoverse/assets/models/lod_client_authored.glb';  // 81 verts, with an AUTHORED `recipe` extra equal to the running one
 const mine = [HEAVY, AUTHORED].flatMap((r) => [`${r}.lod.${LOD_RECIPE}.glb`, `${r}.lod.${LOD_RECIPE}.glb.failed`, `${r}.ktx2.glb`, `${r}.ktx2.glb.failed`]);
-let child: ChildProcess | null = null;
+let child: Bun.Subprocess | null = null;
 const cleanup = () => {
   try { child?.kill(); } catch { /* gone */ }
   for (const rel of mine) try { rmSync(join(OPT, rel), { force: true }); } catch { /* best effort */ }
-  for (const d of [LIB, NOWHERE, OPT]) try { rmSync(d, { recursive: true, force: true }); } catch { /* best effort */ }
+  for (const d of [LIB, NOWHERE, OPT, LOGS, WORLDS]) try { rmSync(d, { recursive: true, force: true }); } catch { /* best effort */ }
 };
 process.on('exit', cleanup);
-for (const sig of ['SIGINT', 'SIGTERM'] as const) process.on(sig, () => { cleanup(); process.exit(1); });
 // a run killed mid-way may have left last time's variants in OPT_DIR: a STALE
 // variant (older than the fixture written below) is exactly what the server
 // refuses to serve (#156 freshness), so clear before writing, and wait for a
@@ -565,28 +566,30 @@ async function gridGlb(tag: string, cells: number, extras: object | null): Promi
   return new NodeIO().writeBinary(doc);
 }
 
-/** Process-owned, as object-lod-test spawns it: the per-run nonce goes INTO
- *  the child and must come back on /version before anything counts as up. */
+/** Process-owned via startServer: /health echoes BENCH_NONCE and /version answers before anything counts as up. */
 async function startServer() {
-  const PORT = freePort(20000);
-  const nonce = crypto.randomUUID();
-  const env: Record<string, string | undefined> = { ...process.env, SKIP_OPT_SWEEP: undefined, ...scratchState(OPT), PORT: String(PORT), JOIN_TOKEN: 'test-door',
-    WORLD_INSTANCE_NONCE: nonce, WORLDS_DIR: mkdtempSync(join(tmpdir(), 'ew-lodc-w-')), EIDOVERSE_DIR: LIB,
-    KTX2_TOKTX: join(NOWHERE, 'no-such'), PATH: NOWHERE, HOME: NOWHERE, USERPROFILE: NOWHERE };
-  const proc = spawnProc(process.execPath, [join(ROOT, 'server', 'server.ts')], { env, stdio: ['ignore', 'pipe', 'pipe'] });
-  child = proc;
-  let log = '';
-  proc.stdout!.on('data', (d) => { log += d; });
-  proc.stderr!.on('data', (d) => { log += d; });
-  let version: any = null;
-  // an answer that isn't ours ends the wait too: refuse, never test into someone else's world
-  await tryUntil('the child answers /version', async () => proc.exitCode != null
-    || (version = await fetch(`http://127.0.0.1:${PORT}/version`).then((r) => r.json()).catch(() => null)) != null, { ms: 30_000, step: 250 });
-  const up = !!version && typeof version === 'object' && version.instance === nonce;
-  if (!up) console.log(`      child did not come up OWNED — log tail:\n      ${log.split('\n').slice(-6).join('\n      ')}`);
-  const base = `http://127.0.0.1:${PORT}`;
-  return { up, base, key: keyFromVersion(version), lod: lodFromVersion(version), log: () => log,
-    stop: async () => { try { proc.kill(); } catch { /* gone */ } child = null; await tryUntil('the child exits', () => proc.exitCode != null || proc.signalCode != null, { ms: 5000 }); } };
+  try {
+    const s = await startServerIn(
+      { ...process.env, SKIP_OPT_SWEEP: undefined, ...scratchState(OPT), JOIN_TOKEN: 'test-door',
+        WORLDS_DIR: WORLDS, EIDOVERSE_DIR: LIB,
+        KTX2_TOKTX: join(NOWHERE, 'no-such'), PATH: NOWHERE, HOME: NOWHERE, USERPROFILE: NOWHERE },
+      LOGS, { from: 20000, ms: 30_000, cwd: ROOT },
+    );
+    child = s.proc;
+    const read = (f: string) => { try { return readFileSync(f, 'utf8'); } catch { return ''; } };
+    const log = () => read(s.logPath) + read(s.errPath);
+    if (s.dead) {
+      console.log(`      child did not come up OWNED (exit ${s.proc.exitCode}):\n${log().slice(-600)}`);
+      return { up: false, base: '', key: null, lod: null, log, stop: async () => { child = null; await s.close(); } };
+    }
+    const base = `http://127.0.0.1:${s.port}`;
+    const version: any = await fetch(`${base}/version`, { signal: AbortSignal.timeout(1000) }).then((r) => r.json()).catch(() => null);
+    return { up: true, base, key: keyFromVersion(version), lod: lodFromVersion(version), log,
+      stop: async () => { child = null; await s.close(); } };
+  } catch (e) {
+    console.log(`      child did not come up OWNED: ${e instanceof Error ? e.message : String(e)}`);
+    return { up: false, base: '', key: null, lod: null, log: () => '', stop: async () => {} };
+  }
 }
 
 writeFileSync(join(LIB, HEAVY), await gridGlb('heavy', 160, null));

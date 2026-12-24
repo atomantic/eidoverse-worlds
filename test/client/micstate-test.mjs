@@ -5,28 +5,19 @@ import { fileURLToPath } from "node:url";
 import { readFileSync } from "node:fs";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { mock } from "bun:test";
-import { tryUntil } from "../gate/wait.ts";
+import { pause, tryUntil } from "../gate/wait.ts";
 import { suite } from "../gate/suite.ts";
+import { withFakeClock } from "../harness/fake-clock.ts";
+import { stubAudioContext, mkAudioTrack as mkTrack, mkAudioStream as mkStream } from "../harness/audio-mock.ts";
 GlobalRegistrator.register({ url: "http://localhost/?world=t&name=p" });
 const lib = (f) => fileURLToPath(new URL(`../../client/lib/${f}`, import.meta.url));
 
 mock.module(lib("net.js"), () => ({ sendTyping: () => {}, say: () => {}, sendRequest: async () => ({ ok: true }), net: {} }));
-const mkTrack = (label) => ({ kind: "audio", label, enabled: true, stopped: false, readyState: "live", stop() { this.stopped = true; } });
-const mkStream = (label, synthetic = false) => { const t = mkTrack(label); return { synthetic, _t: t, getTracks: () => [t], getAudioTracks: () => [t] }; };
-const node = () => ({ connect() {}, disconnect() {}, gain: { value: 0, setTargetAtTime() {} }, delayTime: { value: 0, setTargetAtTime() {} } });
-let reads = 0;   // the onset machine reads the level once per 20 ms tick: a count of its ticks
-const ticks = (n, what) => { const from = reads; return tryUntil(`${n} onset ticks run ${what}`, () => reads >= from + n); };
-// "none": no createMediaStreamDestination, so the gate graph cannot build; "full": the graph builds and each destination
-// is a DISTINCT lane stream (else the release rows are vacuous)
-let ctx = "none", analyserFails = false;
-mock.module(lib("audio/audioctx.js"), () => ({
-  audioContext: () => ({
-    currentTime: 0, sampleRate: 48000, state: "running", destination: node(),
-    createAnalyser: () => { if (analyserFails) throw new Error("no analyser"); return { fftSize: 0, getFloatTimeDomainData() { reads++; }, connect() {}, disconnect() {} }; },
-    createMediaStreamSource: () => node(),
-    ...(ctx === "full" ? { createGain: node, createDelay: node, createMediaStreamDestination: () => ({ ...node(), stream: mkStream("lane") }) } : {}),
-  }),
-}));
+// graph: false -> no createMediaStreamDestination, so the gate graph cannot build; graph: true -> the graph builds and
+// each destination is a DISTINCT lane stream (else the release rows are vacuous)
+const { state: audio, audioContext } = stubAudioContext({ graph: false });
+const ticks = (n, what) => { const from = audio.reads; return tryUntil(`${n} onset ticks run ${what}`, () => audio.reads >= from + n); };
+mock.module(lib("audio/audioctx.js"), () => ({ audioContext }));
 // ui.js takes its HUD elements at load; flashHint is wrapped so the no-relay hint can be heard
 for (const id of ["hud", "loading", "toasts", "hintbar", "door", "help", "dock", "touch"]) { const d = document.createElement("div"); d.id = id; document.body.append(d); }
 const hints = [];
@@ -176,7 +167,7 @@ check("U32 mic ON under voice activation: the consented raw lane is open again",
 mg.allowUngated(false);
 
 // ── releaseMicrophone keeps the lane (#131 review, finding 2): track identity and liveness across releases ─────────────
-ctx = "full";
+audio.graph = true;
 const raw1 = mkStream("device-1");
 const laneR = m.gateFor(raw1);
 check("R1 gate built a DISTINCT lane (stub is not degraded)", laneR !== raw1, "gateStream fell back — the rows below would be vacuous");
@@ -197,6 +188,11 @@ const synth = mkStream("synth", true);
 check("R11 synthetic source bypasses the gate (lane === source)", m.gateFor(synth) === synth);
 m.releaseMicrophone();
 check("R12 synthetic release stops the generator (it IS the device)", synth._t.stopped);
+// the synth lane's room watch (micstate.js watchSynth) stops with it: each of its 20 ms looks reads the lane's tracks
+{ let looks = 0; const get = synth.getAudioTracks; synth.getAudioTracks = () => { looks++; return get(); };
+  await pause('five turns of a running 20 ms watch', 100);
+  synth.getAudioTracks = get;
+  check("R12b …and its 20 ms room watch stops: nothing looks at the released lane for 100 ms", looks === 0, `${looks} looks`); }
 r = ran(() => { m.releaseMicrophone(); m.releaseMicrophone(); });
 check("R13 repeated synthetic release does not throw", !r, r);
 const synth2 = mkStream("synth-2", true);
@@ -214,6 +210,41 @@ check("E15 setModeratorMute(true) runs and is the mute's reason", !r && m.muteRe
 m.setModeratorMute(false);
 r = ran(() => { m.setLaneEnabled(false); });
 check("E16 setLaneEnabled(false) runs: the synth lane's track is off, and on again with (true)", !r && synth2._t.enabled === false && (m.setLaneEnabled(true), synth2._t.enabled === true), r);
+// Under a moderator's voice mute, the server drops the voice, so roomHears() is false. Captions are chat messages, and the
+// moderator's chat mute governs those, so stt.js asks with despiteModerator, which stays true.
+// The clock is held and moved by hand: no row here may depend on performance.now() advancing between two reads.
+{ let clock = 1000;
+  withFakeClock({ perf: () => clock }, () => {
+    synth2.audibleAt = () => clock + 1;   // the synth lane is sounding now (a frame newer than any boundary set now)
+  const told = [], off = bus.on("audio:room-hears", (h) => told.push(h));
+  const before = m.roomHears();
+  m.roomHeardAt(); told.length = 0;   // a read looks too: the watch has seen the lane sounding, at 1000
+  clock = 1010;
+  m.setModeratorMute(true);
+  const muted = [m.roomHears(), m.roomHearsDespiteModerator()], toldAtMute = told.slice();
+  clock = 1020;
+  const heard = [m.roomHeardAt(), m.roomHeardAt({ despiteModerator: true })];
+  m.setModeratorMute(false);
+  const toldAtUnmute = told.slice();
+  check("E16b a sounding synth lane under a moderator's voice mute: roomHears() is false, roomHearsDespiteModerator() is true",
+    before === true && muted[0] === false && muted[1] === true, JSON.stringify({ before, muted }));
+  // the one watch (micstate.js watchRoom): the change is told in the same turn, and when each answer was last true is kept
+  check("E16c the mute and its lifting are each told on 'audio:room-hears' at once, with no timer turn between",
+    JSON.stringify(toldAtMute) === "[false]" && JSON.stringify(toldAtUnmute) === "[false,true]", JSON.stringify({ toldAtMute, toldAtUnmute }));
+  check("E16d roomHeardAt(): the last look that saw the room hearing (1000), and now for despiteModerator (1020: the voice still reaches the server)",
+    heard[0] === 1000 && heard[1] === 1020, JSON.stringify(heard));
+  // your own mute on a synth lane: the unmute is told in its own turn (the tracks are back on before the watch looks)
+  told.length = 0;
+  m.toggleMute(true); clock = 1030; m.toggleMute(false);
+  check("E16e a synth lane muted and unmuted: both told at once, the unmute in its own turn", JSON.stringify(told) === "[false,true]", JSON.stringify(told));
+  // the voice stops, and the next look comes 6 s later (a stalled tab, a sleep): that look stamps nothing
+  synth2.audibleAt = () => -Infinity;
+  clock = 7030;
+  const stale = m.roomHeardAt({ despiteModerator: true });
+  check("E16f a look long after the voice stopped stamps nothing: when the room last heard you stays the last look that saw it (1030)",
+    stale === 1030, String(stale));
+    off(); delete synth2.audibleAt;
+  }); }
 // a transport whose check throws: not heard, and told to the console once (laneCarried used to swallow it, so roomHears's
 // warning never saw it)
 { const warns = [], realWarn = console.warn;
@@ -234,11 +265,11 @@ check("E19 dropDevice() runs: the device is stopped and the mic is not on", !r &
 // a level meter that cannot be built reads silence, and says so (finding 12 of #383's review): the gate stays shut on it
 { const warns = [], realWarn = console.warn;
   console.warn = (...a) => { if (/the level meter could not be built/.test(String(a[0]))) warns.push(a[1]?.message); else realWarn(...a); };
-  analyserFails = true;
+  audio.analyserFails = true;
   const meter = mg.makeLevelMeter(() => mkStream("unmeasurable"));
   let levels = [];
   r = ran(() => { levels = [meter(), meter(), meter()]; });
-  analyserFails = false; console.warn = realWarn;
+  audio.analyserFails = false; console.warn = realWarn;
   check("E21 a level meter whose analyser cannot be built: it reads 0 each time, does not throw, and the console is told once", !r && levels.length === 3 && levels.every((l) => l === 0) && warns.length === 1 && warns[0] === "no analyser", JSON.stringify({ r, levels, warns })); }
 
 done();

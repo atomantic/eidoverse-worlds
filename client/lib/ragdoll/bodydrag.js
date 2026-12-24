@@ -5,8 +5,9 @@ import { JOINTS } from './ragdoll.js';
 import { makeRagdoll } from './bodysim.js';
 import { sendBodyDrag } from '../net.js';
 import { flashHint, toast } from '../ui/ui.js';
-import { isBuilding } from '../edit/build.js';
+import { isWorkspaceOpen } from '../edit/build.js';
 import { DRAG_SILENCE_MS } from '../../../shared/protocol/physconst.js';
+import { commandIs, keyLabel } from '../../../shared/input.js';
 
 const GRAB_RANGE = 5;
 const STREAM_MS = 66;
@@ -36,10 +37,18 @@ function pickBody(ndc) {
   _ray.setFromCamera(ndc, camera);
   let best = null;
   for (const r of grabbables()) {
-    const h = r.avatar.vrm.humanoid;
-    for (const j of JOINTS) {
-      const node = h?.getNormalizedBoneNode?.(j);
-      if (!node) continue;
+    const h = r.avatar.vrm?.humanoid;
+    const candidates = [];
+    if (h) {
+      for (const j of JOINTS) {
+        const node = h.getNormalizedBoneNode?.(j);
+        if (node) candidates.push([j, node]);
+      }
+    } else {
+      const core = r.avatar.tagNode?.('root') ?? r.avatar.root;
+      if (core) candidates.push(['hips', core]);
+    }
+    for (const [j, node] of candidates) {
       node.getWorldPosition(_tmp);
       const offRay = _ray.ray.distanceToPoint(_tmp);
       if (offRay > PICK_R) continue;
@@ -106,11 +115,11 @@ function pinCurrent() {
 }
 
 addEventListener('keydown', (e) => {
-  if (e.code === 'KeyP' && drag) { e.stopImmediatePropagation(); pinCurrent(); }
+  if (commandIs(e, 'body:pin') && drag) { e.stopImmediatePropagation(); pinCurrent(); }
 }, true);
 
 function beginGrab(e) {
-  if (e.button !== 0 || isBuilding() || drag || !hooks) return;
+  if (e.button !== 0 || isWorkspaceOpen() || drag || !hooks) return;
   _ndc.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
   _ray.setFromCamera(_ndc, camera);
   const mk = pickMarker();
@@ -133,7 +142,15 @@ function beginGrab(e) {
 
   hitR.avatar.root.updateMatrixWorld(true);
   const rd = makeRagdoll(hitR.avatar, null, hitR.avatar.restBonePositions());
-  const jn = hitR.avatar.vrm.humanoid?.getNormalizedBoneNode?.(joint);
+  const jn = hitR.avatar.vrm?.humanoid?.getNormalizedBoneNode?.(joint)
+    ?? hitR.avatar.tagNode?.(joint)
+    ?? hitR.avatar._nodeByName?.(joint)
+    ?? ((joint === 'hips' || joint === 'root') ? hitR.avatar.root : null);
+  if (!jn) {
+    rd.dispose?.();
+    flashHint(`can't grab ${hitR.id}: no "${joint}" target on that body`);
+    return;
+  }
   const off = new THREE.Vector3();
   if (jn) {
     off.copy(_ray.ray.origin).addScaledVector(_ray.ray.direction, hit.along);
@@ -142,7 +159,7 @@ function beginGrab(e) {
   drag = { id: hitR.id, rd, joint, depth: hit.along, off, sentAt: 0 };
   draggedLocal.add(hitR.id);
   sendBodyDrag(hitR.id, { grab: { joint } });
-  flashHint(`dragging ${hitR.id} by the ${joint} — release to drop · P to nail it here`);
+  flashHint(`dragging ${hitR.id} by the ${joint} — release to drop · ${keyLabel('body:pin')} to nail it here`);
   e.stopImmediatePropagation();
   e.preventDefault();
 }
@@ -204,6 +221,13 @@ bus.on('bodydrag', (msg) => {
       { pushable: hooks.pushable(), downed: hooks.isDowned(), draggedBy });
     if (!hooks.isDowned()) { sendBodyDrag(by, { end: true }); return; }
     if (draggedBy && draggedBy !== by) { sendBodyDrag(by, { end: true }); return; }
+    if (msg.grab.joint && msg.grab.joint !== 'hips' && msg.grab.joint !== 'root') {
+      const av = hooks.myAvatar?.();
+      if (!av?.vrm?.humanoid || !JOINTS.includes(String(msg.grab.joint))) {
+        sendBodyDrag(by, { end: true, reason: 'unknown-target' });
+        return;
+      }
+    }
     draggedBy = by;
     lastSampleAt = performance.now();
     hooks.beginDragged(by);

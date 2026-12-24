@@ -23,6 +23,7 @@
 // @ts-nocheck
 import "../harness/fixture-ids.ts";   // fixtures seed the ids they read (R 10-17: writers never choose ids)
 import fs from "node:fs";
+import { withFakeClock } from "../harness/fake-clock.ts";
 import path from "node:path";
 import { ENGINE, scratch } from "../gate/common.ts";
 import { pause } from "../gate/wait.ts";
@@ -162,14 +163,14 @@ if (M) {
     const { openLive } = await import(ENGINE + "test/harness/labhost.ts");
     const root = scratch("mover-pace"), dir = path.join(root, "worlds", "pace"); fs.mkdirSync(dir, { recursive: true });
     const w = openLive(dir, "pace", { custodyFile: path.join(root, "custody.json"), nameOf: () => null, kindOf: () => "human", scripts: null });
-    const realNow = Date.now;
     const steps = []; let arrived = null;
-    await unpinned(async () => { try {
+    await unpinned(async () => {
       ok(request(w, "olive", "create-world", { title: "pace" }).ok, "A6 a live world");
       arrived = request(w, "ann", "move", { to: [0, 0, 0] });
-      const back = 1500; Date.now = () => realNow() - back;   // the host's clock sync steps the wall back
-      for (let i = 1; i <= 4; i++) { await pause("2 m every 0.4 s: a walk's pace", 400); const m = request(w, "ann", "move", { to: [0, 0, 2 * i] }); steps.push(m.ok ? "ok" : m.refused?.reason); }
-    } finally { Date.now = realNow; } });
+      await withFakeClock({ date: (real) => real() - 1500 }, async () => {   // the host's clock sync steps the wall back
+        for (let i = 1; i <= 4; i++) { await pause("2 m every 0.4 s: a walk's pace", 400); const m = request(w, "ann", "move", { to: [0, 0, 2 * i] }); steps.push(m.ok ? "ok" : m.refused?.reason); }
+      });
+    });
     ok(arrived?.ok && steps.length === 4 && steps.every((s) => s === "ok"), "A6 a wall clock stepped back doesn't freeze the speed track: 2 m every 0.4 s is accepted throughout", { arrived: arrived?.refused, steps });
   }
 }
@@ -455,7 +456,7 @@ if (M) {
     ok(call("hm", "olive", "set", { id: "@world", component: "physics-engine", value: { engine: "eidosim@1.0.0" } }).ok, "(GH4 setup) the world runs eidosim");
     ok(call("hm", "olive", "move", { to: [0, 0, 2] }).ok, "(GH4 setup) olive arrives");
     for (const [id, model, pos, extra] of [["hb", "ball", [0.5, 1, 2.4], {}], ["hk", "ball", [-0.5, 0.2, 2.4], {}], ["hp", "crate", [0.5, 0, 1.4], { grabbable: {} }]] as any)
-      ok(call("hm", "olive", "create", { id, model, components: { transform: { pos }, ...(model === "ball" ? { physics: { kind: "dynamic", who: "member" } } : {}), ...extra } }).ok, `(GH4 setup) ${id}`);
+      ok(call("hm", "olive", "create", { id, model, components: { transform: { pos }, ...(model === "ball" ? { physics: { kind: "dynamic", who: "basic" } } : {}), ...extra } }).ok, `(GH4 setup) ${id}`);
     const n4 = openWorld(root, "hm").entries.length;
     ok(call("hm", "olive", "grab", { id: "hb" }).ok, "(GH4 setup) olive holds a ball");
     const loading = (r) => !r.ok && r.refused?.code === "ground-loading" && /still loading/.test(r.refused.reason ?? "");
@@ -470,8 +471,8 @@ if (M) {
     ok(loading(pf) && near(openWorld(root, "hm").state().entities.hp.c.transform.pos[1], 0), "GH4 put {pos} 1.4 m up with the grid missing: refused ground-loading (no ground to judge floating on), nothing logged", { refused: pf.refused, pos: openWorld(root, "hm").state().entities.hp.c.transform.pos });
     // GH4 (review r5 F2): a grab whose occupants would fall. Picking up the crate a dynamic thing rests on (its rest attached
     // it) launches the occupant from v 0 under a carried engine: with the grid missing it would land on the noise law
-    ok(call("hm", "olive", "create", { id: "pt", model: "crate", components: { transform: { pos: [0.6, 0, 0.6] }, grabbable: { who: "member" } } }).ok, "(GH4 setup) a crate");
-    ok(call("hm", "olive", "create", { id: "pk", model: "ball", components: { transform: { pos: [0, 0.6, 0] }, parent: { to: "pt" }, physics: { kind: "dynamic", who: "member" } } }).ok, "(GH4 setup) a ball rests on it");
+    ok(call("hm", "olive", "create", { id: "pt", model: "crate", components: { transform: { pos: [0.6, 0, 0.6] }, grabbable: { who: "basic" } } }).ok, "(GH4 setup) a crate");
+    ok(call("hm", "olive", "create", { id: "pk", model: "ball", components: { transform: { pos: [0, 0.6, 0] }, parent: { to: "pt" }, physics: { kind: "dynamic", who: "basic" } } }).ok, "(GH4 setup) a ball rests on it");
     { const n5 = openWorld(root, "hm").entries.length;
       const g = call("hm", "ann", "grab", { id: "pt" });
       const sims = openWorld(root, "hm").entries.slice(n5).filter((e) => e.kind === "physics").map((e) => `${e.verb}:${e.body?.id}`);
@@ -480,7 +481,7 @@ if (M) {
     // GH5 (review r5 F6): a host's shape changes with the grid missing: its occupants are kept (no launch, nothing written for
     // them), and the note says they are left as they are on it (a scaled host carries them with it: they don't stay put)
     ok(call("hm", "olive", "create", { id: "pu", model: "crate", components: { transform: { pos: [-2, 0, -2] } } }).ok, "(GH5 setup) a crate");
-    ok(call("hm", "olive", "create", { id: "pv", model: "ball", components: { transform: { pos: [0, 0.6, 0] }, parent: { to: "pu" }, physics: { kind: "dynamic", who: "member" } } }).ok, "(GH5 setup) a ball rests on it");
+    ok(call("hm", "olive", "create", { id: "pv", model: "ball", components: { transform: { pos: [0, 0.6, 0] }, parent: { to: "pu" }, physics: { kind: "dynamic", who: "basic" } } }).ok, "(GH5 setup) a ball rests on it");
     { const n6 = openWorld(root, "hm").entries.length;
       const sc = call("hm", "olive", "set", { id: "pu", component: "transform", value: { pos: [-2, 0, -2], scale: [1.5, 1.5, 1.5] } });
       const kept = (sc.notes ?? []).find((n) => Array.isArray(n.kept));

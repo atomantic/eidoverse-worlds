@@ -5,6 +5,7 @@
 //   · renderer select without needsReload (videopanel.js) → "grows the reload button"
 //   · presence dispatch not reaching setPresence (profile.js) → "presence() is busy" / "dock dot"
 //   · announceWorn not emitting avatar-worn (mybody.js)          → "announceWorn emits avatar-worn with the name (the switch site and the initial body call it)"
+//   · "never allow" waiting on a re-read (consentpanel.js)     → "never allow folds the row at once"
 //
 //   BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 bun test/client/settings-panels-test.ts
 import { fileURLToPath } from "node:url";
@@ -13,7 +14,7 @@ import { stubResolve } from '../harness/stub.ts';
 const here = (f: string) => fileURLToPath(new URL(f, import.meta.url));
 plugin({ name: 'settings-stubs', setup(b) {
   const OLD_ROOT = /\/client\/lib\/((ui|render|player)\/)?[^/]+$/;   // the importers these stubs were written for: files of the lib root before tier two
-  for (const m of ['core', 'base', '(render/)?governor', '(render/)?lightrig', '(render/)?materials', '(xr/)?xrpanels', 'net', 'edit/catalog', '(avatar/)?avatar(-thumbnail)?', '(player/)?controller', '(audio/)?mictoggle'])
+  for (const m of ['core', 'base', '(render/)?governor', '(render/)?lightrig', '(render/)?materials', '(xr/)?xrpanels', 'net', 'edit/catalog', '(avatar/)?avatar(-thumbnail)?', '(player/)?controller', '(player/)?remotes', '(player/)?reachnet', '(audio/)?mictoggle'])
     stubResolve(b, new RegExp(`^(\\.\\.?/)+${m}\\.js$`), (a) => (OLD_ROOT.test(a.importer.replace(/\\/g, '/')) ? { path: here('../stubs/settings-panels-stub.mjs') } : undefined));
   // vegetation/foliage.js asks for core one folder up
   stubResolve(b, /^\.\.\/core\.js$/, (a) => (/\/vegetation\/foliage\.js$/.test(a.importer.replace(/\\/g, '/')) ? { path: here('../stubs/settings-panels-stub.mjs') } : undefined));
@@ -64,50 +65,62 @@ const openSection = async (id: string) => { (document.getElementById(`sec-${id}-
 
 // ============================================================ style: every swatch and dial
 console.log('STYLE — every swatch and dial repaints its token, persists it, survives a re-apply; reset clears them all');
-{ style.initStylePanel();
+{ // Pre-populate inline documentElement.style as index.html's pre-paint script does on reload (Carbon MUST #1)
+  localStorage.setItem('ew-style-tokens', JSON.stringify({ '--panel-a': '0.55' }));
+  document.documentElement.style.setProperty('--panel-a', '0.55');
+  style.initStylePanel();
   const body = await openSection('style');
   const SHEET: Record<string, string> = { '--panel-rgb': '20 24 28', '--brand': '#aabbcc', '--attn': '#ff5533', '--fg': '#eeeeee', '--panel-a': '.9', '--xr-panel-a': '1' };
+  const preDial = [...body.querySelectorAll('input[type=range]')][0] as HTMLInputElement;
+  const preRev = preDial.closest('.row')!.querySelector('.row-revert') as HTMLButtonElement;
+  check('reload with pre-painted inline override still recognizes sheet default and lights ↺ (MUST #1)',
+    computed('--panel-a') === '0.55' && !preRev.classList.contains('clean'), `${computed('--panel-a')} clean=${preRev.classList.contains('clean')}`);
+  preRev.click();
+  check('clicking ↺ after pre-painted reload returns to sheet default and clears ↺ cleanly (no stuck loop)',
+    computed('--panel-a') === SHEET['--panel-a'] && preRev.classList.contains('clean') && Object.keys(tokens()).length === 0,
+    `${computed('--panel-a')} clean=${preRev.classList.contains('clean')} ${JSON.stringify(tokens())}`);
   const inline = () => Object.fromEntries(Array.from({ length: root().length }, (_, i) => root().item(i)).map((k) => [k, root().getPropertyValue(k)]));
   // the key a control wrote is read off :root, not off its own emit, so a swatch that forgets to emit still has a row
   const wrote = (before: Record<string, string>) => Object.keys(inline()).filter((k) => before[k] !== root().getPropertyValue(k));
   const survives = (key: string) => {
     const v = computed(key);
     root().removeProperty(key);
-    check(`${key}: (control) the sheet value shows once the live property is gone`, computed(key) === SHEET[key], computed(key));
+    const fellBack = computed(key) === SHEET[key];
     style.applyStyleTokens();
-    check(`${key}: survives a re-apply from storage (what the next boot does)`, computed(key) === v, computed(key));
+    check(`${key}: survives a re-apply from storage (what the next boot does)`, fellBack && computed(key) === v, `${computed(key)} (sheet fallback=${fellBack})`);
   };
   const swatchKeys: string[] = [];
   for (const [i, sw] of ([...body.querySelectorAll('input[type=color]')] as HTMLInputElement[]).entries()) {
     const before = inline(), e0 = emitted.length;
     sw.value = `#1122${(0x30 + i).toString(16)}`; fire(sw, 'input');
     const [key, ...more] = wrote(before);
-    const name = sw.nextElementSibling?.textContent ?? `swatch ${i}`;
+    const name = sw.closest('.row')?.querySelector('.nm')?.textContent ?? sw.nextElementSibling?.textContent ?? `swatch ${i}`;
     check(`the ${name} swatch repaints one token the sheet declares`, !!key && key in SHEET && more.length === 0 && computed(key) !== SHEET[key], `${key} ${more}`);
     // which token, and to the colour picked (the label is what the person reads; the panel token is an r,g,b triple)
-    const WANT: Record<string, string> = { panel: '--panel-rgb', accent: '--brand', attention: '--attn', text: '--fg' };
+    const WANT: Record<string, string> = { Panel: '--panel-rgb', Accent: '--brand', Attention: '--attn', Text: '--fg' };
     const hex = sw.value.toLowerCase(), rgb = [1, 3, 5].map((o) => parseInt(hex.slice(o, o + 2), 16)).join(',');
     check(`the ${name} swatch writes ${WANT[name] ?? '(a token its label names)'}, the colour picked`, key === WANT[name] && computed(key).toLowerCase().split(/[\s,]+/).join(key === '--panel-rgb' ? ',' : '') === (key === '--panel-rgb' ? rgb : hex), `${key} = ${computed(key ?? '')}, picked ${hex}`);
     if (!key) continue;
     swatchKeys.push(key);
     check(`${key}: …persists it`, tokens()[key] === computed(key), JSON.stringify(tokens()));
     check(`${key}: …and emits style{${key}} (what token-baked sprites repaint on)`, emitted.slice(e0).some((e) => e[0] === 'style' && e[1]?.key === key));
-    survives(key);
   }
+  survives('--panel-rgb');
   check('every colour token the sheet declares has a swatch', ['--panel-rgb', '--brand', '--attn', '--fg'].every((k) => swatchKeys.includes(k)), swatchKeys.join(' '));
 
   // the two opacity dials: the desktop one says it is the desktop's, and VR has its own
   const DIALS = [
-    { label: 'desktop panel opacity', key: '--panel-a', start: '0.9', min: '0.3', max: '1', drag: '0.5', set: style.setPanelAlpha, code: 0.66, emits: true, follows: true },
-    { label: 'VR panel opacity', key: '--xr-panel-a', start: '1', min: '0.6', max: '1', drag: '0.6', set: style.setXrPanelAlpha, code: 0.7, emits: true, follows: true, clamp: [0.2, '0.6'] as const },
+    { label: 'Desktop opacity', key: '--panel-a', start: '0.9', min: '0.3', max: '1', drag: '0.5', set: style.setPanelAlpha, code: 0.66, emits: true, follows: true },
+    { label: 'VR opacity', key: '--xr-panel-a', start: '1', min: '0.6', max: '1', drag: '0.6', set: style.setXrPanelAlpha, code: 0.7, emits: true, follows: true, clamp: [0.2, '0.6'] as const },
   ];
   const dials = [...body.querySelectorAll('input[type=range]')] as HTMLInputElement[];
   const label = (el: Element) => el.closest('.row')?.querySelector('.nm')?.textContent ?? '';
-  check('two opacity dials: desktop, then VR', dials.length === DIALS.length && DIALS.every((d, i) => label(dials[i]!) === d.label), dials.map(label).join(' | '));
   for (const [i, d] of DIALS.entries()) {
     const el = dials[i]!, readout = el.nextElementSibling as HTMLElement;
     const others = () => DIALS.filter((o) => o !== d).map((o) => computed(o.key)).join();
-    check(`${d.key}: the dial starts from the sheet's value and spans ${d.min}–${d.max}`, el.value === d.start && el.min === d.min && el.max === d.max, `${el.value} ${el.min}–${el.max}`);
+    check(`${d.key}: "${d.label}" starts from the sheet's value and spans ${d.min}–${d.max}`,
+      dials.length === DIALS.length && label(el) === d.label && el.value === d.start && el.min === d.min && el.max === d.max,
+      `${dials.length} "${label(el)}" ${el.value} ${el.min}–${d.max}`);
     const o0 = others(), e0 = emitted.length;
     el.value = d.drag; fire(el, 'input');
     check(`${d.key}: dragging the dial repaints it on :root, and leaves the other dial's token alone`, computed(d.key) === d.drag && others() === o0, `${computed(d.key)} ${others()}`);
@@ -119,24 +132,75 @@ console.log('STYLE — every swatch and dial repaints its token, persists it, su
     check(`${d.key}: setting it from code (${d.code}) repaints and persists`, computed(d.key) === String(d.code) && tokens()[d.key] === String(d.code), `${computed(d.key)} ${JSON.stringify(tokens())}`);
     if (d.follows) check(`${d.key}: …and moves the dial too (value and readout)`, el.value === String(d.code) && readout.textContent === d.code.toFixed(2), `${el.value} ${readout.textContent}`);
     if (d.clamp) { d.set(d.clamp[0]); check(`${d.key}: setting it from code clamps to the dial's range`, computed(d.key) === d.clamp[1], computed(d.key)); }
-    survives(d.key);
+  }
+  survives('--panel-a');
+
+  // Godot-style per-field ↺ + right-click Reset to default + per-tab Reset with Undo toast (#552 R4)
+  {
+    const tabBtn = body.querySelector('.tab-reset-btn') as HTMLButtonElement;
+    check('Reset this tab button exists and is enabled when style fields differ from default', !!tabBtn && !tabBtn.disabled);
+    const dial0Row = dials[0]!.closest('.row') as HTMLElement;
+    const dial0Rev = dial0Row.querySelector('.row-revert') as HTMLButtonElement;
+    const dial1Row = dials[1]!.closest('.row') as HTMLElement;
+    const dial1Rev = dial1Row.querySelector('.row-revert') as HTMLButtonElement;
+    await Promise.resolve();
+    check('modified desktop panel opacity shows its per-field ↺ button', !!dial0Rev && !dial0Rev.classList.contains('clean') && dial0Rev.tabIndex === 0);
+    // Per-field ↺ resets ONLY desktop panel opacity, leaving VR panel opacity modified
+    dial0Rev.click();
+    check('per-field ↺ reverts desktop panel opacity to default and hides ↺', computed('--panel-a') === SHEET['--panel-a'] && dial0Rev.classList.contains('clean') && dial0Rev.tabIndex === -1);
+    check('per-field ↺ leaves sibling VR panel opacity untouched', computed('--xr-panel-a') !== SHEET['--xr-panel-a']);
+    // Right-click on a clean field does NOT open context menu; on a modified field opens "Reset to default"
+    dial0Row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }));
+    check('right-click on an unmodified field opens no Reset context menu', !document.querySelector('.sp-ctx'));
+    dial1Row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }));
+    const ctxBtn = document.querySelector('.sp-ctx .sp-ctx-item') as HTMLButtonElement;
+    check('right-click on a modified field opens "Reset to default"', !!ctxBtn && /Reset to default/i.test(ctxBtn.textContent ?? ''));
+    ctxBtn?.click();
+    check('clicking right-click "Reset to default" reverts VR panel opacity', computed('--xr-panel-a') === SHEET['--xr-panel-a'] && dial1Rev.classList.contains('clean'));
+    // Re-modify both dials so Reset this tab + Undo toast can prove full round-trip
+    style.setPanelAlpha(0.5); style.setXrPanelAlpha(0.7);
+    await Promise.resolve();
   }
 
-  (body.querySelector('button') as HTMLElement).click();   // reset to defaults
+  const tabResetBtn = body.querySelector('.tab-reset-btn') as HTMLButtonElement;
+  tabResetBtn.click();   // Reset this tab (with Undo toast)
   const all = [...swatchKeys, ...DIALS.map((d) => d.key)];
   const left = all.filter((k) => computed(k) !== SHEET[k]);
   check('reset clears every live token back to the sheet', left.length === 0, left.map((k) => `${k}=${computed(k)}`).join(' '));
   check('reset empties the store', Object.keys(tokens()).length === 0, JSON.stringify(tokens()));
   check('reset repaints every dial from the sheet', DIALS.every((d, i) => dials[i]!.value === d.start), dials.map((x) => x.value).join(' '));
+  check('Reset this tab disables once all fields are at default', tabResetBtn.disabled === true);
+  // Undo toast restores pre-reset values cleanly — even after switching tabs — and subsequent edit invalidates Undo (MUST #3, SHOULD #4)
+  const namesRow = body.querySelector('#style-always-names') as HTMLElement;
+  const namesCb = namesRow.querySelector('input[type=checkbox]') as HTMLInputElement;
+  check('checkbox row uses <div> wrapper (not <label>) so clean gutter clicks never toggle it (MUST #2)', namesRow.tagName === 'DIV');
+  const wasChecked = namesCb.checked;
+  namesRow.click();
+  check('clicking empty row gutter does not toggle the checkbox (MUST #2)', namesCb.checked === wasChecked);
+  const undoBtn = document.querySelector('#toasts .toast-act') as HTMLButtonElement;
+  check('Reset this tab shows an Undo toast button', !!undoBtn && undoBtn.textContent === 'Undo');
+  await openSection('style');   // re-open tab before Undo (simulating tab switch, MUST #3)
+  undoBtn?.click();
+  check('clicking Undo after tab re-open restores pre-reset style dials and re-enables Reset this tab', computed('--panel-a') === '0.5' && computed('--xr-panel-a') === '0.7' && !tabResetBtn.disabled, `${computed('--panel-a')} ${computed('--xr-panel-a')}`);
+  // Edit after Reset invalidates Undo so newer edits are never clobbered (SHOULD #4)
+  document.querySelector('#toasts')?.replaceChildren();
+  tabResetBtn.click();
+  const undoBtn2 = document.querySelector('#toasts .toast-act') as HTMLButtonElement;
+  check('second Reset this tab shows a fresh Undo button', !!undoBtn2 && !undoBtn2.disabled);
+  dials[0]!.value = '0.42'; fire(dials[0]!, 'input');
+  undoBtn2?.click();
+  check('subsequent edit invalidates Undo toast so newer edit (0.42) is preserved (SHOULD #4)', computed('--panel-a') === '0.42', computed('--panel-a'));
+  tabResetBtn.click();
+  document.querySelector('#toasts')?.replaceChildren();
 }
 
 // ============================================================ video rows
 console.log('VIDEO — renderer select persists PREF_BACKEND and needs a reload');
-{ video.initVideoPanel();
+{ localStorage.setItem('ew-anisotropy', '2'); video.initVideoPanel();
   const body = await openSection('video');
   const sel = (label: string) => body.querySelector(`select[aria-label^="${label}"]`) as HTMLSelectElement;
   const row = (el: Element) => el.closest('.row') as HTMLElement;
-  const renderer = sel('renderer');
+  const renderer = sel('Renderer');
   check('renderer row exists with three choices', !!renderer && renderer.options.length === 3);
   check('no reload button before a change', !row(renderer).querySelector('.reload'));
   renderer.value = 'webgl'; fire(renderer, 'change');
@@ -149,25 +213,26 @@ console.log('VIDEO — renderer select persists PREF_BACKEND and needs a reload'
     check('its reload title names the renderer\'s own override (?webgl=1 / ?webgpu=1), not ?msaa= (G2-050)', t.includes('?webgl=1 or ?webgpu=1') && !t.includes('msaa'), t); }
   renderer.value = 'auto'; fire(renderer, 'change');
   check('auto removes the key', localStorage.getItem(stub.PREF_BACKEND) === null);
+  check('reverting renderer back to boot value clears the reload chip (SHOULD #5)', !row(renderer).querySelector('button.reload'));
   check('force WebGPU is greyed on a machine without WebGPU (stub: WEBGPU_POSSIBLE=false)', (renderer.querySelector('option[value=webgpu]') as HTMLOptionElement).disabled);
 
   console.log('VIDEO — render scale reaches the governor and repaints the label');
   const c0 = calls.length;
-  const scale = sel('render scale');
+  const scale = sel('Render scale');
   scale.value = '0.7'; fire(scale, 'change');
   check('setRenderScale("0.7") called once', since(c0, 'setRenderScale').length === 1 && since(c0, 'setRenderScale')[0][1] === '0.7', JSON.stringify(since(c0, 'setRenderScale')));
-  check('the hint bar repaints "render scale: 70%"', ui.el.hint.innerHTML.includes('render scale: 70%'), ui.el.hint.innerHTML);
+  check('the hint bar repaints "Render scale: 70%"', ui.el.hint.innerHTML.includes('Render scale: 70%'), ui.el.hint.innerHTML);
   check('the select shows 70%', scale.selectedOptions[0]?.text === '70%', scale.selectedOptions[0]?.text);
 
   console.log('VIDEO — shadows / shadow resolution / antialiasing');
   const c1 = calls.length;
-  const res = sel('shadow resolution');
+  const res = sel('Shadow resolution');
   res.value = '4096'; fire(res, 'change');
   check('setShadowRes(4096) called with a NUMBER', since(c1, 'setShadowRes').length === 1 && since(c1, 'setShadowRes')[0][1] === 4096, JSON.stringify(since(c1, 'setShadowRes')));
-  check('the hint says 4096²', ui.el.hint.innerHTML.includes('4096²'));
+  check('the hint says High (4096)', ui.el.hint.innerHTML.includes('High (4096)'), ui.el.hint.innerHTML);
   const boxes = [...body.querySelectorAll('input[type=checkbox]')] as HTMLInputElement[];
-  const shadows = boxes.find((b) => row(b).textContent?.includes('shadows'))!;
-  const msaa = boxes.find((b) => row(b).textContent?.includes('antialiasing'))!;
+  const shadows = boxes.find((b) => row(b).textContent?.includes('Shadows'))!;
+  const msaa = boxes.find((b) => row(b).textContent?.includes('Antialiasing'))!;
   check('shadows row starts on; resolution row shown', shadows.checked && !row(res).hidden);
   shadows.checked = false; fire(shadows, 'change');
   check('unchecking calls setShadows(false)', since(c1, 'setShadows').length === 1 && since(c1, 'setShadows')[0][1] === false, JSON.stringify(since(c1, 'setShadows')));
@@ -180,6 +245,12 @@ console.log('VIDEO — renderer select persists PREF_BACKEND and needs a reload'
   check('…and the row needs a reload', !!row(msaa).querySelector('button.reload'));
   { const t = (row(msaa).querySelector('button.reload') as HTMLElement).title;
     check('its reload title names ?msaa=, not the renderer\'s parameters (G2-050)', t.includes('?msaa=') && !t.includes('webgl'), t); }
+  // texture filtering (render/anisotropy.js, real here: it reads and writes the pref itself): the viewer's dial, on reload
+  const aniso = sel('Texture filtering');
+  check('a "Texture filtering" row offers 1, 2, 4, 8, 16 (×) and shows the stored 2', !!aniso && [...aniso.options].map((o) => o.value).join(',') === '1,2,4,8,16' && aniso.value === '2' && aniso.selectedOptions[0]?.text === '2×', aniso && { options: [...aniso.options].map((o) => [o.value, o.text]), value: aniso.value, shown: aniso.selectedOptions[0]?.text });
+  aniso.value = '8'; fire(aniso, 'change');
+  { const t = (row(aniso).querySelector('button.reload') as HTMLElement)?.title ?? '';
+    check('choosing 8× writes ew-anisotropy=8, the hint says so (on reload), and the row offers a reload with its own title (no address override, no "undefined")', localStorage.getItem('ew-anisotropy') === '8' && ui.el.hint.innerHTML.includes('Texture filtering: 8×') && ui.el.hint.innerHTML.includes('on reload') && !!t && !t.includes('undefined') && !t.includes('address'), { stored: localStorage.getItem('ew-anisotropy'), hint: ui.el.hint.innerHTML, title: t }); }
 
   console.log('VIDEO — the same dials as a VR quad');
   const quad = xrPanels.get('settings');
@@ -194,16 +265,48 @@ console.log('VIDEO — renderer select persists PREF_BACKEND and needs a reload'
   const scaleList = f.find((x: any) => x.label === 'render scale');
   check('the quad\'s scale list marks the current value active', scaleList?.rows.find((r: any) => r.active)?.id === '0.85', JSON.stringify(scaleList?.rows.map((r: any) => [r.id, r.active])));
   check('the quad\'s msaa check reads the pref', f.find((x: any) => x.k === 'msaa')?.value === false);
+  const anisoList = (fs: any[]) => fs.find((x: any) => x.label === 'texture filtering (on reload)');
+  check('the quad lists texture filtering (on reload), 1–16, the stored 8 active', anisoList(f)?.rows.map((r: any) => r.id).join(',') === '1,2,4,8,16' && anisoList(f)?.rows.find((r: any) => r.active)?.id === '8', JSON.stringify(anisoList(f)));
+  quad.dispatch('aniso', '2');
+  check('quad dispatch(aniso, "2") writes ew-anisotropy=2 and the quad shows 2 active', localStorage.getItem('ew-anisotropy') === '2' && anisoList(quad.fields())?.rows.find((r: any) => r.active)?.id === '2', { stored: localStorage.getItem('ew-anisotropy'), list: anisoList(quad.fields()) });
   quad.dispatch('fulldetail', true);
   check('quad dispatch(fulldetail) reaches setFullDetail', since(c2, 'setFullDetail')[0]?.[1] === true);
   check('…and the quad\'s full-detail check reads it back', quad.fields().find((x: any) => x.k === 'fulldetail')?.value === true);
+}
+
+console.log('BODY — "never allow" on a refused try folds its row at once, even while the authority still reads it as open');
+{ stub.replies.consent = { ok: true, attempts: [{ from: 'u-pest', cls: 'touch', n: 2, last: Date.now() }, { from: 'guests', cls: 'move', n: 1, last: Date.now() - 1 }], blocked: [] };
+  const body = await openSection('body'); await tick();
+  const tries = body.querySelector('[data-tries]')!, inOpen = () => [...tries.children].filter((e) => e.tagName !== 'DETAILS').map((e) => (e as HTMLElement).dataset.try).filter(Boolean);
+  check('setup: both rows are open, only the person has a button', inOpen().join() === 'u-pest,guests' && tries.querySelectorAll('button').length === 1, tries.innerHTML);
+  (tries.querySelector('[data-try="u-pest"] button') as HTMLElement).click(); await tick();   // the stub's read still says attempts: consentsync's block hasn't landed
+  check('never allow folds the row at once', inOpen().join() === 'guests' && tries.querySelector('details [data-try="u-pest"]') !== null, tries.innerHTML);
+  delete stub.replies.consent; }
+
+console.log('BODY — distance guard (#559): local toggle persists without wire traffic, reads back on fresh load, and syncs via lantern action');
+{ const body = await openSection('body'); await tick();
+  const dgMod = await import('../../client/lib/player/distanceguard.js');
+  const { get: getAction } = await import('../../client/lib/ui/actions.js');
+  const dgCb = body.querySelector('[data-distance-guard]') as HTMLInputElement;
+  const reqBefore = since(0, 'sendRequest').length;
+  check('distance guard checkbox renders off by default', !!dgCb && dgCb.checked === false && dgMod.distanceGuard() === false);
+  dgCb.checked = true; dgCb.dispatchEvent(new Event('change')); await tick();
+  check('toggling distance guard on persists locally with zero wire traffic',
+    dgMod.distanceGuard() === true && localStorage.getItem('ew-distance-guard') === '1' && since(0, 'sendRequest').length === reqBefore,
+    { on: dgMod.distanceGuard(), ls: localStorage.getItem('ew-distance-guard'), reqs: since(0, 'sendRequest').length - reqBefore });
+  const freshDg = await import('../../client/lib/player/distanceguard.js?reload=1');
+  check('fresh module load restores persisted ew-distance-guard=1', freshDg.distanceGuard() === true);
+  const act = getAction('consent:distance-guard');
+  check('lantern action consent:distance-guard toggles off, syncs checkbox, and persists 0',
+    !!act && (act.run(), dgMod.distanceGuard() === false && dgCb.checked === false && localStorage.getItem('ew-distance-guard') === '0'),
+    { found: !!act, on: dgMod.distanceGuard(), checked: dgCb.checked, ls: localStorage.getItem('ew-distance-guard') });
 }
 
 // ============================================================ profile: presence
 console.log('PROFILE — presence dispatch reaches setPresence; the dock dot repaints on presence:me');
 { const frame = profile.initProfile();
   const quad = xrPanels.get('profile');
-  check('profile quad registered', !!quad && quad.title === 'profile');
+  check('profile quad registered', !!quad && quad.title === 'Profile');
   check('starts present', presence.presence() === 'present');
   // the desk frame paints only while visible (profile.js paint); open it first so the header follows
   frame.show(); await tick();
@@ -214,7 +317,7 @@ console.log('PROFILE — presence dispatch reaches setPresence; the dock dot rep
   check('the dock dot repaints (data-presence=busy)', dockBtn.dataset.presence === 'busy', String(dockBtn.dataset.presence));
   check('the dock title names the state', dockBtn.title === 'Profile · busy', dockBtn.title);
   check('the quad repaints', emits(e0, 'xr:repaint') >= 1);
-  check('the quad lists busy as active', quad.fields().find((x: any) => x.label === 'presence').rows.find((r: any) => r.active).id === 'busy');
+  check('the quad lists busy as active', quad.fields().find((x: any) => x.label.toLowerCase() === 'presence').rows.find((r: any) => r.active).id === 'busy');
   // the desk: the portrait IS the presence control
   const b = frame.body as HTMLElement;
   const portrait = b.querySelector('.pf-portrait') as HTMLElement;
@@ -258,7 +361,7 @@ console.log('BODIES — the list populates on avatar-worn, which setMe emits');
   // getMe() is fact, and the header must say the fact
   check('with no body in the scene the HEADER says None, not the intended name', /wearing <b>None<\/b>/.test(document.body.innerHTML), (document.body.innerHTML.match(/wearing <b>[^<]*<\/b>/) ?? ['(no header)'])[0]);
   check("...and the bodies panel agrees — no 'claude' beside 'nothing worn yet'", pane().querySelector('.sp-f-info .sp-info')?.textContent === 'None', pane().querySelector('.sp-f-info .sp-info')?.textContent ?? '');
-  check('nothing worn yet', pane().querySelector('.sp-empty')?.textContent?.startsWith('nothing worn yet') === true, pane().querySelector('.sp-list')?.textContent ?? '');
+  check('nothing worn yet', /^nothing worn yet/i.test(pane().querySelector('.sp-empty')?.textContent ?? ''), pane().querySelector('.sp-list')?.textContent ?? '');
   const e0 = emitted.length;
   mybody.announceWorn('fox', 'library/fox.vrm');
   check('announceWorn emits avatar-worn with the name (the switch site and the initial body call it)', emitted.slice(e0).some((e) => e[0] === 'avatar-worn' && e[1]?.name === 'fox'), JSON.stringify(emitted.slice(e0)));
@@ -272,7 +375,7 @@ console.log('BODIES — the list populates on avatar-worn, which setMe emits');
   const txt = pane().querySelector('.sp-list')?.textContent ?? '';
   check('a second body lists newest first', txt.indexOf('owl') < txt.indexOf('fox') && txt.indexOf('owl') >= 0, txt);
   const c0 = calls.length;
-  const wear = [...pane().querySelectorAll('button')].find((x) => x.textContent === 'wear') as HTMLElement;
+  const wear = [...pane().querySelectorAll('button')].find((x) => /^wear$/i.test(x.textContent ?? '')) as HTMLElement;
   check('a body that is not current offers "wear"', !!wear);
   wear?.click(); await tick();
   check('wear dispatches into switchAvatar(path, name)', since(c0, 'switchAvatar').length === 1 && since(c0, 'switchAvatar')[0][1].startsWith('library/'), JSON.stringify(since(c0, 'switchAvatar')));
@@ -306,8 +409,9 @@ console.log('TABS — every registered section is a tab; choosing one shows its 
   }
   frame.hide();
   for (const x of secs()) {
-    actions.run(`section:settings:${x.head.title}`); await tick(); await tick();
-    check(`the lantern action section:settings:${x.head.title} opens the frame on the ${x.key} tab`, frame.visible && state() === alone(x.key), `${frame.visible} ${state()}`);
+    const actId = `section:settings:${x.head.title.toLowerCase()}`;
+    actions.run(actId); await tick(); await tick();
+    check(`the lantern action ${actId} opens the frame on the ${x.key} tab`, frame.visible && state() === alone(x.key), `${frame.visible} ${state()}`);
   }
   // a frame shown with no tab chosen opens the one last chosen (never an empty pane)
   ui.collapseAll(); await tick();

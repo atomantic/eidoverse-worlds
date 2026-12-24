@@ -1,17 +1,19 @@
-import { WORLDS_DIR, JOIN_TOKEN } from "./config.ts";
+import { WORLDS_DIR } from "./config.ts";
 import { serverBans, findBan, doorLocked, LOCKED_WHY } from "./moderation.ts";
 import { isOperator } from "./operators.ts";
-import { sessionOfRequest, accountOf } from "./auth.ts";
+import { worldCaller } from "./auth.ts";
+import { bearerOf } from "./caller.ts";
+export { bearerOf };
 import { directoryFor } from "./directory.ts";
 import { accountAgeRefusal } from "./accountage.ts";
-import { effectiveOf, isOwner, MOD_POWERS } from "../shared/protocol/roles.js";
+import { effectiveOf, isOwner, MOD_POWERS, roleLabel } from "../shared/protocol/roles.js";
 import { isBanned } from "../shared/protocol/authority.js";
 import { addressOf } from "./peer.ts";
 import { entryOf, doorOf as doorOfWc, listedIn, timedGrants, leftWords, ACCESS_WARN_MS } from "../shared/protocol/access.js";
 import { type World, type Client } from "./world.ts";
 import { WORLD_NAME_RE } from "./limits.ts";
 import { type OldWorld } from "./oldworlds.ts";
-import { lookup, ownerIn, type IndexEntry } from "./worldindex.ts";
+import { lookup, ownerIn, type IndexEntry, type DoorRead } from "./worldindex.ts";
 import { sha256 } from "../shared/protocol/hash.js";
 
 /** Close code for "this world is not open to you": refused at the door, or removed because access ended or changed.
@@ -44,13 +46,15 @@ export function doorOf(w: World): string { return doorOfWc(wcOfWorld(w)); }
 
 let loadedWorlds: () => Map<string, World> = () => new Map();
 export function setLoadedWorlds(fn: () => Map<string, World>) { loadedWorlds = fn; }
-const doorOfEntry = (name: string, e: IndexEntry): Door | null => (e.kind === "saved" && e.door ? { name, wc: e.door.wc, label: doorOfWc(e.door.wc), mod: e.door.mod } : null);
+const doorOfRead = (name: string, r: DoorRead): Door => ({ name, wc: r.wc, label: doorOfWc(r.wc), mod: r.mod });
+const doorOfEntry = (name: string, e: IndexEntry): Door | null => (e.kind === "saved" && e.door ? doorOfRead(name, e.door) : null);
 
 /** A world's door by name: the loaded world's, else the index's; null when there is no such saved world (missing, mid-swap,
  *  an old format, or a moderator log that can't be read). Every name makes the same index lookup. */
 export function doorFor(name: string): Door | null {
   if (!WORLD_NAME_RE.test(name)) return null;
   const live = loadedWorlds().get(name), e = lookup(name, { loaded: !!live });
+  if (e.kind === "case-collided") return null;
   return live ? doorOfWorld(live) : doorOfEntry(name, e);
 }
 
@@ -97,16 +101,19 @@ export function discoverable(door: Door | null, who: Who | null, now = Date.now(
  *  (worldindex.ts lookup: the same calls for every name, no world opened); the two diagnoses go only to the operator and,
  *  for an old world, its recognised owner (worldindex.ts ownerIn). `proven`: the account a credential proved, never a typed
  *  name. A Promise only while an old world's owners are still being read. */
-export type Told = { kind: "door"; door: Door } | { kind: "unavailable" } | { kind: "interrupted" }
+export type Told = { kind: "door"; door: Door } | { kind: "unavailable" } | { kind: "interrupted" } | { kind: "collided"; ids: string[] }
+  | { kind: "case-collided"; siblings: string[] }
   | { kind: "old"; old: OldWorld; operator: boolean; owner: "bound" | "name" | null; ownerName?: string };
 export function toldOf(name: string, who: Who | null, proven: { account: string; name: string } | null = null): Told | Promise<Told> {
   const no: Told = { kind: "unavailable" };
   if (!WORLD_NAME_RE.test(name)) return no;
   const live = loadedWorlds().get(name), e = lookup(name, { loaded: !!live });
   const operator = isOperator(proven?.account ?? null);
+  if (e.kind === "case-collided") return operator ? { kind: "case-collided", siblings: e.siblings } : no;   // operator-only so a hidden sibling's name never leaks to strangers
   const door = live ? doorOfWorld(live) : doorOfEntry(name, e);
   if (door) return discoverable(door, who) ? { kind: "door", door } : no;
   if (e.kind === "interrupted") return operator ? { kind: "interrupted" } : no;
+  if (e.kind === "collided") return operator || (e.door && discoverable(doorOfRead(name, e.door), who)) ? { kind: "collided", ids: e.ids } : no;   // §7: told to whoever its door would show it to
   if (e.kind !== "old") return no;
   if (operator) return { kind: "old", old: e.old, operator, owner: null };
   const old = e.old;
@@ -125,32 +132,37 @@ export function youAt(door: Door, who: Who | null): { you: "enter" | "watch" | "
   return { you: watch ? "none" : "watch", why: embody.why };
 }
 
-/** Who is asking, over HTTP: the session cookie the join takes (auth.ts sessionOfRequest), or an `Authorization: Bearer`
+const HTTP_CALLER_POLICY = {
+  allowSession: true,
+  sessionScopes: ["worlds:join", "worlds:spectate"],
+  allowAgentToken: true,
+  allowAid1: true,
+  aid1Kind: "agent" as const,
+};
+
+/** Who is asking, over HTTP: the session cookie the join takes (auth.ts worldCaller), or an `Authorization: Bearer`
  *  credential the join door takes. Null = anonymous (a JOIN_TOKEN bearer proves the door key, not who). Never the URL:
  *  credentials in query strings end up in logs. The cookie wins here; the join and setup take an explicit credential over it. */
 export function httpCaller(req: Request): Who | null {
-  const s = sessionOfRequest(req);
-  if (s && (s.scopes.includes("worlds:join") || s.scopes.includes("worlds:spectate"))) return whoAccount(s.sub);
-  return bearerCaller(req) ?? null;
+  const r = worldCaller({ req }, HTTP_CALLER_POLICY);
+  if (r.kind === "person" && r.account) return whoAccount(r.account);
+  if (r.kind === "agent" && r.account && !r.isJoinToken) return whoAccount(r.account);
+  return null;
 }
 /** The account and credential name an HTTP caller proves (httpCaller's, with the name an old world's owner check reads). */
 export function httpProven(req: Request): { account: string; name: string } | null {
-  const s = sessionOfRequest(req);
-  if (s && (s.scopes.includes("worlds:join") || s.scopes.includes("worlds:spectate"))) return { account: s.sub, name: s.name ?? "" };
-  if (!/^Bearer\b/i.test(req.headers.get("authorization") ?? "")) return null;
-  const tok = bearerOf(req); if (!tok || (JOIN_TOKEN && tok === JOIN_TOKEN)) return null;
-  const a = accountOf(tok); return a && "account" in a ? { account: a.account, name: a.name } : null;
+  const r = worldCaller({ req }, HTTP_CALLER_POLICY);
+  if (r.kind === "person" && r.account) return { account: r.account, name: r.name ?? "" };
+  if (r.kind === "agent" && r.account && !r.isJoinToken) return { account: r.account, name: r.name ?? "" };
+  return null;
 }
 /** Who an `Authorization: Bearer` proves, ignoring any cookie: undefined when none is sent, null when it proves nobody. */
 export function bearerCaller(req: Request): Who | null | undefined {
-  if (!/^Bearer\b/i.test(req.headers.get("authorization") ?? "")) return undefined;
-  const tok = bearerOf(req);
-  if (!tok || (JOIN_TOKEN && tok === JOIN_TOKEN)) return null;
-  const a = accountOf(tok);
-  return a && "account" in a ? whoAccount(a.account) : null;
+  const r = worldCaller({ req }, { allowAgentToken: true, allowAid1: true, aid1Kind: "agent" });
+  if (!r.hasBearer) return undefined;
+  if (r.kind === "agent" && r.account && !r.isJoinToken) return whoAccount(r.account);
+  return null;
 }
-/** The token an `Authorization: Bearer <token>` header carries (RFC 6750; the scheme in any case), else "". */
-export const bearerOf = (req: Request): string => /^Bearer\s+(\S+)$/i.exec(req.headers.get("authorization") ?? "")?.[1] ?? "";
 /** A request's hashed address (never kept raw), as a guest's ban names it: the upgrade and the HTTP reads hash alike. */
 export const hashedAddress = (req: Request, srv?: Parameters<typeof addressOf>[1]) =>
   sha256(`eidoverse-addr:${addressOf(req, srv)}`).slice(0, 24);
@@ -194,7 +206,7 @@ export function sweepAccess(worlds: Iterable<World>, expel: Expel, now = Date.no
       if (warned.has(k)) continue;
       const closes = listedIn(wc, g.actor) && wc.access?.join === "listed";
       for (const c of w.clients) if (c.actorId === g.actor && (c.surface ?? "world") === "world")
-        try { c.ws.send(JSON.stringify({ type: "notice", text: `your ${g.role} grant in "${w.name}" ends in ${leftWords(g.until, now).replace(" left", "")}${closes ? ` — this world admits only people listed, so you'll have to leave then` : ""}` })); warned.add(k); } catch { }
+        try { c.ws.send(JSON.stringify({ type: "notice", text: `your ${roleLabel(wc, g.role)} grant in "${w.name}" ends in ${leftWords(g.until, now).replace(" left", "")}${closes ? ` — this world admits only people listed, so you'll have to leave then` : ""}` })); warned.add(k); } catch { }
     }
     const ended = w.log.expireRoles();
     if (ended.length) console.log(`[world:${w.name}] timed grant(s) ended: ${ended.join(", ")}`);

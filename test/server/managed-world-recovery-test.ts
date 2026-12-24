@@ -4,8 +4,7 @@ import { createHash, createPublicKey, generateKeyPairSync, sign } from "node:cry
 import path from "node:path";
 import { ENGINE, scratch } from "../gate/common.ts";
 import { WORLD_ROOT_LEASE } from "../../server/world-root-lease.ts";
-import { tryUntil } from "../gate/wait.ts";
-import { freePort, scratchState } from "../harness/harness.ts";
+import { startServer, scratchState } from "../harness/harness.ts";
 
 const temp = scratch("managed-world-recovery");
 const worlds = path.join(temp, "worlds"), sessions = path.join(temp, "sessions.json");
@@ -45,16 +44,12 @@ expectStatus(run(["describe"]), "available", 0);
 const bound = seed("bound");
 // Exercise the live authentication route and the independently started CLI
 // against the same deployment session store. No cookie is passed in argv.
-const port = freePort(18800), origin = `http://127.0.0.1:${port}`;
 const key = generateKeyPairSync("ed25519"), pub = createPublicKey(key.privateKey).export({ format: "der", type: "spki" }) as Buffer;
 const iss = "managed-recovery.test", audience = "eidoverse";
-const server = Bun.spawn([process.execPath, "server/server.ts"], { cwd: ENGINE, stdout: "ignore", stderr: "inherit",
-  env: { ...env, HOST: "127.0.0.1", PORT: String(port), HN_ISSUER_KEY: `ed25519:${pub.subarray(-32).toString("base64url")}`,
-    HN_ISS: iss, HN_AUD: audience, HN_NATIVE_ORIGIN: origin, SKIP_OPT_SWEEP: "1" } });
+let origin = "";
+const server = await startServer((port) => ({ ...env, HOST: "127.0.0.1", HN_ISSUER_KEY: `ed25519:${pub.subarray(-32).toString("base64url")}`,
+  HN_ISS: iss, HN_AUD: audience, HN_NATIVE_ORIGIN: (origin = `http://127.0.0.1:${port}`), SKIP_OPT_SWEEP: "1" }), temp, { cwd: ENGINE, from: 18800 });
 try {
-  await tryUntil("the scratch managed Worlds sequencer boots", async () => {
-    try { return (await fetch(origin + "/authcfg")).ok; } catch { return false; }
-  }, { ms: 8000, step: 100 });
   const now = Math.floor(Date.now() / 1000);
   const claims = Buffer.from(JSON.stringify({ v: 1, iss, aud: audience, sub: owner.sub, name: owner.name, kind: "human",
     scopes: owner.scopes, iat: now, exp: now + 300, jti: "managed-recovery-login" })).toString("base64url");
@@ -70,8 +65,7 @@ try {
   const wrongStore = path.join(temp, "different-sessions.json");
   assert.match(expectStatus(run(["review", "bound"], { session: authenticated }, { SESSIONS_PATH: wrongStore }), "refused", 1).reason, /No current Worlds credential/);
 } finally {
-  server.kill();
-  await server.exited;
+  await server.close();
 }
 const unbound = seed("unbound", false);
 const ownerless = seed("ownerless", null);

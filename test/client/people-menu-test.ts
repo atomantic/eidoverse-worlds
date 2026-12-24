@@ -1,0 +1,86 @@
+// people-menu-test — the desktop person menu (people.js menuAt), painted under happy-dom with net and chat mocked.
+//   BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 bun test/client/people-menu-test.ts
+// Mutation (must go red): in client/lib/ui/people.js menuAt, dim the button whose text starts "they're" (the old wording).
+import { GlobalRegistrator } from "@happy-dom/global-registrator";
+import { suite } from "../gate/suite.ts";
+GlobalRegistrator.register({ width: 1000, height: 700 });
+import { mock } from "bun:test";
+const S = suite("people-menu");
+const L = "../../client/lib/";
+const replica: any = { st: { entities: { "@world": { c: { "roles:u-oooooooooooooooooooo": { role: "owner" }, "roles:u-mmmmmmmmmmmmmmmmmmmm": { role: "moderator" } } } } } };
+const net: any = { you: "u-nnnnnnnnnnnnnnnnnnnn", myRights: { role: "moderator", rank: 200, permissions: ["warn", "mute", "kick", "ban"] } };
+mock.module(L + "net.js", () => ({ net, replica, identities: new Map([["Mo2", "u-mmmmmmmmmmmmmmmmmmmm"]]), guests: new Set(), sendRequest: async () => ({ ok: true }), personName: (id: string) => id, requestHistory() {} }));
+mock.module(L + "base.js", () => ({ bus: { on() {}, emit() {} }, report() {}, CONFIG: { name: "Mo1", world: "t", params: new URLSearchParams("world=t") } }));
+mock.module(L + "ui/chat.js", () => ({ moderatorHeader: (w: string) => w }));
+const { menuAt, initPeople } = await import(L + "ui/people.js");
+
+// bot 3 (#448 df26e33): a moderator's menu for an equal rank shows the rank line dimmed and disabled, whatever its wording
+{
+  const m = menuAt("Mo2", 10, 10); const bs = [...(m?.querySelectorAll(".sp-ctx-item") ?? [])] as any[];
+  const line = bs.find((b) => /you can't act on equal or higher ranks/.test(b.textContent));
+  S.check("PM1 the rank line for an equal-ranked moderator is dimmed and disabled, matched by its id, not its words (the consent rows' heading is the only other disabled row)",
+    !!line && line.disabled === true && line.classList.contains("dim") && bs.filter((b) => b.disabled && b !== line).map((b) => b.textContent).join() === "Let Mo2 touch and move you:", JSON.stringify(bs.map((b) => [b.textContent, b.disabled])));
+}
+
+// Item 7 (#555): right-click Reach & Touch menu reads body tags for both reacher limbs and target points
+{
+  let limbs = ["antenna", "mitten_l", "mitten_r"];
+  let defLimb: string | null = "mitten_r";
+  let active: { limb: string; point: string | null }[] = [];
+  let refused: { cls: string } | null = null;
+  const started: [string, string, string][] = [];
+  const released: string[] = [];
+  const cloudSpecs: Record<string, any> = {
+    cloud_top: { tier: "social" },
+    core: { tier: "intimate" },
+  };
+  initPeople({
+    reach: {
+      limbs: () => limbs,
+      defaultLimb: () => defLimb,
+      limbLabel: (l: string) => l.replace(/_/g, " "),
+      specsOf: (who: string) => (who === "Cloudy" ? cloudSpecs : null),
+      activeAt: () => active,
+      refusedFor: () => refused,
+      start: (l: string, w: string, pt: string) => started.push([l, w, pt]),
+      release: (w: string) => released.push(w),
+    },
+  });
+
+  const m0 = menuAt("Cloudy", 25, 35);
+  const rows0 = [...(m0?.querySelectorAll(".sp-ctx-item") ?? [])] as any[];
+  const touchBtn = rows0.find((b) => b.textContent === "Touch / Reach ▸");
+  touchBtn?.click();
+  const limbBtns = [...(document.querySelector(".sp-ctx")?.querySelectorAll(".sp-ctx-item") ?? [])] as any[];
+  const limbLabels = limbBtns.map((b) => b.textContent);
+  limbBtns[0]?.click();
+  const ptBtns = [...(document.querySelector(".sp-ctx")?.querySelectorAll(".sp-ctx-item") ?? [])] as any[];
+  const ptLabels = ptBtns.map((b) => b.textContent);
+  ptBtns[0]?.click();
+  S.check("PM2 cloud Reach/Touch menu lists tag limbs (mittens, no hardcoded right hand) and target contact points, then starts reach",
+    !!touchBtn
+    && JSON.stringify(limbLabels) === JSON.stringify(["mitten r ▸", "antenna ▸", "mitten l ▸"])
+    && JSON.stringify(ptLabels) === JSON.stringify(["cloud top", "core (intimate)"])
+    && JSON.stringify(started) === JSON.stringify([["mitten_r", "Cloudy", "cloud_top"]]),
+    JSON.stringify({ limbLabels, ptLabels, started }));
+
+  active = [{ limb: "mitten_r", point: "cloud_top" }];
+  refused = { cls: "touch" };
+  const mRef = menuAt("Cloudy", 25, 35);
+  const refBtns = [...(mRef?.querySelectorAll(".sp-ctx-item") ?? [])] as any[];
+  const relBtn = refBtns.find((b) => b.textContent === "Let go (mitten r from cloud top)");
+  const refLine = refBtns.find((b) => b.textContent === "Cloudy isn't taking touch right now");
+  const retryBtn = refBtns.find((b) => b.textContent === "Try reaching again ▸");
+  relBtn?.click();
+
+  active = []; refused = null; limbs = []; defLimb = null;
+  const mEmpty = menuAt("Cloudy", 25, 35);
+  const emptyBtns = [...(mEmpty?.querySelectorAll(".sp-ctx-item") ?? [])] as any[];
+  const noneLine = emptyBtns.find((b) => b.textContent === "This body has nothing to reach with");
+  S.check("PM3 active reach offers release, observed refusal shows dimmed status + retry, and empty chains show dimmed notice",
+    !!relBtn && JSON.stringify(released) === JSON.stringify(["Cloudy"])
+    && !!refLine && refLine.disabled === true && !!retryBtn
+    && !!noneLine && noneLine.disabled === true,
+    JSON.stringify({ released, refDisabled: refLine?.disabled, retry: !!retryBtn, noneDisabled: noneLine?.disabled }));
+}
+S.done();

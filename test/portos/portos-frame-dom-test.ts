@@ -29,7 +29,7 @@ const uses: string[] = [];
 const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 100);
 camera.position.set(0, 1.6, 2); camera.lookAt(0, 1, 0); camera.updateMatrixWorld();
 mock.module(`${base}core.js`, () => ({ THREE, camera }));
-mock.module(`${base}world.js`, () => ({ bags: () => bags, bagOf: (id: string) => bags.get(id) ?? null, entities }));
+mock.module(`${base}world.js`, () => ({ bags: () => bags, bagOf: (id: string) => bags.get(id) ?? null, entities, objectOfId: (id: string) => id }));
 mock.module(`${base}edit/myview.js`, () => ({ outOfMyView: () => false }));
 mock.module(`${base}base.js`, () => ({ bus: { on() {}, emit() {} } }));
 mock.module(`${base}ui/actions.js`, () => ({ register() {} }));

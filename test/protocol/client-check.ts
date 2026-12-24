@@ -1,3 +1,4 @@
+// gate: lane=browser
 // test/protocol/client-check.ts — the editor's log-folding client in a real browser: build mode in a world sends requests, folds the log and
 // waits for the authority. One headless Chromium against a scratch sequencer (test/harness/harness.ts scratchBench: scratch port,
 // scratch WORLDS_DIR, its own profile; never 8968/8970). test:protocol's `client` suite runs it under a host's flock + perf
@@ -18,7 +19,7 @@
 //   D   duplicate (Alt+D) is create {from: <thing>}: one act
 //   M   deleting two selected things is ONE batch act
 //   S   Save as blueprint is the authority's publish; its tile places a copy (create {from: <hash>})
-//   …and the later sections (H lock icons, K my own lock, V visitor, F mesh drag, I Inspector … CP chat parity, CW World
+//   …and the later sections (H lock icons, K my own lock, V basic, F mesh drag, I Inspector … CP chat parity, CW World
 //   Settings, EK Esc/Tab/F11), each headed where it starts
 // The writes go through the real edit code (build.js, gizmo.js, inspect.js, edit/panels.js); a few gestures are driven
 // at their seams (TransformControls' own events, the panel's buttons, synthetic keydowns).
@@ -41,7 +42,7 @@ import { helloOf } from '../../shared/protocol/hello.js';
 // helper (pageIds); every expression sent to the page reads the quoted names as ids (inPage)
 const IDS = idAliases();
 const NAMES = ["cup", "tbl", "plinth", "pebble", "pv", "pt", "ststool", "ststool-seat", "bell", "msa", "msb", "msc", "msd", "mse", "hphull", "hphull-helm", "clrung"];
-const { cdp, evalJson: evalRaw, cleanup, die, BASE, SCRATCH } = await scratchBench("client", {
+const { cdp, evalJson: evalRaw, boot, pageErrors, cleanup, die, BASE, SCRATCH } = await scratchBench("client", {
   prepare: (scratch) => {
     worldsDir = path.join(scratch, "worlds"); fs.mkdirSync(worldsDir, { recursive: true });
     const r = Bun.spawnSync(["bun", "tools/world.ts", "found", WORLD, "--owner", ME, "--title", "client check"], { cwd: ENGINE, env: { ...process.env, WORLDS_DIR: worldsDir, BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" } });
@@ -55,8 +56,8 @@ const LOG = () => path.join(worldsDir, WORLD, "world.jsonl");
 const entries = () => readLog(fs.readFileSync(LOG()));
 // my identity is the founder's opaque id (round-2 R1): the actor of the world's founding act
 const MY = () => entries().find((e: any) => e?.kind === "request" && e.verb === "create-world")?.actor;
-// my acts that CHANGED something: a refused request is recorded too (an act carrying {refused}, round-2 R7), and is
-// counted apart (myRefused), so "nothing was written" below means no change, with the attempt on the record
+// my acts that CHANGED something: a refused request is never appended; myRefused counts the legacy shape, so
+// "nothing was written" below means no change and no entry
 const myActs = () => entries().map((e, seq) => ({ e, seq })).filter(({ e }) => e?.kind === "request" && e.actor === MY() && !e.body?.refused);
 const myRefused = () => entries().filter((e) => e?.kind === "request" && e.actor === MY() && e.body?.refused).length;
 const disk = () => fold(entries());
@@ -89,6 +90,7 @@ const hier = `document.querySelector('[data-frame="hierarchy"]')`;
 const lockBtn = (id: string) => `[...${hier}.querySelectorAll('.sp-tree-row')].find((r) => r.dataset.id === ${JSON.stringify(id)})?.querySelector('.sp-lock')`;
 const posX = (id: string) => `import('/lib/world.js').then((m) => m.entities.get('${id}')?.position.x)`;
 
+let gpuNote = "";
 try {
   // ---- a second builder over a plain socket (an agent's view: it still reads the projection) ----
   const bob = new WebSocket(BASE.replace("http", "ws") + "/ws"); const replies = new Map(); let rn = 0;
@@ -97,20 +99,18 @@ try {
   await new Promise((r, j) => { bob.onopen = r; bob.onerror = j; });
   const bobReq = (verb: string, args: any) => new Promise<any>((res) => { const id = `b${++rn}`; replies.set(id, (r: any) => res(IDS.back(r))); bob.send(JSON.stringify({ type: "request", id, verb, args: IDS.out(verb, args) })); setTimeout(() => res({ ok: false, refused: { code: "timeout" } }), 6000); });
 
-  await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: `window.__errs = []; addEventListener('error', (e) => __errs.push('error: ' + e.message));
-    window.__gaps = []; { const w = console.warn.bind(console); console.warn = (...a) => { if (/\\[replica\\] can't continue this client's cut \\(gap /.test(String(a[0]))) __gaps.push(String(a[0])); return w(...a); }; }
+  const booted = await boot(`${BASE}/?name=${ME}&world=${WORLD}`, {
+    init: `window.__gaps = []; { const w = console.warn.bind(console); console.warn = (...a) => { if (/\\[replica\\] can't continue this client's cut \\(gap /.test(String(a[0]))) __gaps.push(String(a[0])); return w(...a); }; }
     // every reader runs under a catch-all that lands in console.error (state.js subscribers, the realizer's report()), so a
     // frozen-write throw (C7a: the fold's records are frozen on a dev host) never reaches the window's error event: catch it here.
     // three.js's WebGPU destroyAttribute TypeError on sky dispose is not a reader's and is filtered by its message.
     window.__cerr = []; { const e = console.error.bind(console); console.error = (...a) => { const t = a.map((x) => (x && x.stack) ? String(x.stack) : String(x)).join(' '); if (/read only|not extensible|Cannot (add|delete|assign|define)|TypeError/.test(t) && !/destroyAttribute/.test(t)) __cerr.push(t.slice(0, 300)); return e(...a); }; }
     window.__refused = []; window.__asked = [];
     window.__v1sent = []; { const send = WebSocket.prototype.send; WebSocket.prototype.send = function (d) { try { const m = JSON.parse(d); if (m && m.type === 'verb') __v1sent.push(m.verb); } catch {} return send.call(this, d); }; }
-    import('/lib/base.js').then((m) => { m.bus.on('edit-refused', (e) => __refused.push(e)); m.bus.on('edit-lock-asked', (e) => __asked.push(e)); });` });
-  await cdp.send("Page.navigate", { url: `${BASE}/?name=${ME}&world=${WORLD}` });
-  let secs = 0; for (let i = 0; i < 160 && secs < 4; i++) { secs = (await evalJson(`document.querySelectorAll('.sec').length`).catch(() => 0)) ?? 0; if (secs < 4) await sleep(500); }
-  check("boot: the client comes up", secs >= 4, `${secs} sections`);
-  if (secs < 4) await die(1, "the page never booted");
-  await evalJson(`(() => { const s = document.querySelector('#splash'); if (s) s.style.pointerEvents = 'none'; return true; })()`);
+    import('/lib/base.js').then((m) => { m.bus.on('edit-refused', (e) => __refused.push(e)); m.bus.on('edit-lock-asked', (e) => __asked.push(e)); });`,
+  });
+  check("boot: the client comes up", booted);
+  if (!booted) await die(1, "the page never booted");
   check("B1 the page knows it's in a world (it adopted the cut)", await waitFor(`import('/lib/net.js').then((m) => m.replicaActive())`));
   // ---- KU: U opens People Here; Ctrl+U is the browser's (view-source), never this (review r3 F9) ----
   {
@@ -156,7 +156,7 @@ try {
   check("G (setup) the page has the crate where the record does before the drag", settled, { pageX: await pageX(), recordX: start.pos[0] });
   n0 = myActs().length;
   const drag = (dx: number, end = true) => evalJson(`(() => { const c = globalThis.__gizmo().controls; c.dispatchEvent({ type: 'dragging-changed', value: true });
-    return import('/lib/world.js').then((m) => { const o = m.entities.get('${crate}'); o.position.x += ${dx}; c.dispatchEvent({ type: 'objectChange' }); ${end ? "c.dispatchEvent({ type: 'dragging-changed', value: false });" : ""} return true; }); })()`);
+    return import('/lib/world.js').then((m) => { c.object.position.x += ${dx}; c.dispatchEvent({ type: 'objectChange' }); ${end ? "c.dispatchEvent({ type: 'dragging-changed', value: false });" : ""} return true; }); })()`);
   await drag(1);
   check("G1 release = ONE act", await waitDisk(() => myActs().length === n0 + 1), myActs().slice(n0).map((a) => a.e.verb));
   const g = myActs().at(-1);
@@ -201,7 +201,7 @@ try {
   // ---- Q: a Ctrl+Z pressed in the same tick as the release undoes THAT release (it waits for the authority's reply) ----
   { n0 = myActs().length; const before = JSON.stringify(disk().entities[crate].c.transform);
     await evalJson(`(() => { const c = globalThis.__gizmo().controls; c.dispatchEvent({ type: 'dragging-changed', value: true });
-      return import('/lib/world.js').then((m) => { m.entities.get('${crate}').position.z += 1; c.dispatchEvent({ type: 'objectChange' }); c.dispatchEvent({ type: 'dragging-changed', value: false });
+      return import('/lib/world.js').then((m) => { c.object.position.z += 1; c.dispatchEvent({ type: 'objectChange' }); c.dispatchEvent({ type: 'dragging-changed', value: false });
         dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyZ', key: 'KeyZ', ctrlKey: true, bubbles: true })); return true; }); })()`);
     const ok2 = await waitDisk(() => myActs().length === n0 + 2);
     const [rel, und] = myActs().slice(n0);
@@ -243,7 +243,7 @@ try {
   check("L1 moving the cup on bob's locked table asks first: 'This is locked. Move anyway?'", await waitFor(`${dlgTitle} === 'This is locked. Move anyway?'`), await evalJson(dlgTitle));
   const body = await evalJson(`document.querySelector('#confirm-center #cc-body')?.textContent ?? ''`);
   check("L2 …saying in one line which thing is locked and by whom, no agent teaching (R, 10-04)", body === "It rides “tbl”, which is locked by bob."   /* the table by its label, never its id (R 10-17) */, body);
-  check("L3 …and the refused try changed nothing; the attempt itself is on the record (round-2 R7)", myActs().length === n0 && myRefused() === rf0 + 1, { refused: myRefused(), before: rf0 });
+  check("L3 …and the refused try changed nothing, and nothing is on the record (a refusal appends nothing)", myActs().length === n0 && myRefused() === rf0, { refused: myRefused(), before: rf0 });
   await dlgClick("Move anyway");
   check("L4 Move anyway: ONE act, the same request with throughLock: true", await waitDisk(() => myActs().length === n0 + 1 && myActs().at(-1).e.body.args.throughLock === true && myActs().at(-1).e.body.args.id === IDS.of("cup")), myActs().slice(n0).map((a) => a.e.body.args));
   check("L5 …the cup moved, and the table is still locked", await waitDisk(() => Math.abs(disk().entities[IDS.of("cup")].c.transform.pos[0] - 0.4) < 1e-9 && disk().entities[IDS.of("tbl")].c.lock === true), [disk().entities[IDS.of("cup")].c.transform, disk().entities[IDS.of("tbl")].c.lock]);
@@ -381,19 +381,64 @@ try {
   await key("KeyZ", { ctrlKey: true });
   check("K12 Ctrl+Z brings it back, still locked", await waitDisk(() => !!disk().entities[crate] && disk().entities[crate].c.lock === true) && await waitFor(`import('/lib/world.js').then((m) => m.entities.has('${crate}'))`, 12000));
 
-  // ---- V: a visitor (who can't lift locks) gets the refusal, no buttons ----
+  // ---- V: a basic-role participant (who can't lift locks) gets the refusal, no buttons ----
   { const r0 = await evalJson(`__refused.length`);
-    await evalJson(`(async () => { const n = await import('/lib/net.js'); globalThis.__wasRights = n.net.myRights; n.net.myRights = { ...n.net.myRights, role: 'member', rank: 0, permissions: [] };
+    await evalJson(`(async () => { const n = await import('/lib/net.js'); globalThis.__wasRights = n.net.myRights; n.net.myRights = { ...n.net.myRights, role: 'basic', rank: 0, permissions: [] };
       const t = (await import('/lib/edit/writes.js')).compsOf('${crate}').transform;
       globalThis.__vis = (await import('/lib/edit/writes.js')).send({ verb: 'set', args: { id: '${crate}', component: 'transform', value: { ...t, pos: [t.pos[0] + 2, t.pos[1], t.pos[2]] } } }, { what: 'move ${crate}' });
       return true; })()`);
     const refusedV = await waitFor(`__refused.length > ${r0} && __refused.at(-1).refused.code === 'locked'`);
     const dialogV = await evalJson(`!!document.querySelector('#confirm-center')`);
-    check("V1 a visitor's move of a locked thing: the refusal, in a person's words (the agents' beside them), and no dialog", refusedV && !dialogV && /^Couldn't move/.test(await evalJson(`__refused.at(-1).text`)) && (await evalJson(`__refused.at(-1).agentText`))?.startsWith(`move ${crate} refused by the authority (locked)`), { dialogV, last: await evalJson(`__refused.at(-1)`) });
+    check("V1 a basic-role participant's move of a locked thing: the refusal, in a person's words (the agents' beside them), and no dialog", refusedV && !dialogV && /^Couldn't move/.test(await evalJson(`__refused.at(-1).text`)) && (await evalJson(`__refused.at(-1).agentText`))?.startsWith(`move ${crate} refused by the authority (locked)`), { dialogV, last: await evalJson(`__refused.at(-1)`) });
     if (dialogV) await dlgClick("Cancel");
-    await page(`const n = await import('/lib/net.js'); n.net.myRights = { ...globalThis.__wasRights, role: 'member', rank: 0, permissions: [] }; (await import('/lib/base.js')).bus.emit('your-rights', n.net.myRights); return true;`);
-    check("V2 …and its Hierarchy lock icons can't be clicked", await waitFor(`${lockBtn(crate)}?.disabled === true`), await evalJson(`${lockBtn(crate)}?.outerHTML ?? null`));
-    await page(`const n = await import('/lib/net.js'); n.net.myRights = globalThis.__wasRights; (await import('/lib/base.js')).bus.emit('your-rights', n.net.myRights); return true;`);
+    await page(`const n = await import('/lib/net.js'); n.net.myRights = { ...globalThis.__wasRights, role: 'basic', rank: 0, permissions: [] }; (await import('/lib/base.js')).bus.emit('your-rights', n.net.myRights); return true;`);
+    check("V2 …demotion closes builder mode and leaves no clickable Hierarchy lock icon", await waitFor(`import('/lib/edit/build.js').then((b) => !b.isBuilding() && (!(${lockBtn(crate)}) || (${lockBtn(crate)}).disabled === true))`), await evalJson(`import('/lib/edit/build.js').then((b) => ({ building: b.isBuilding(), lock: ${lockBtn(crate)}?.outerHTML ?? null }))`));
+    await page(`(await import('/lib/edit/build.js')).toggleBuildMode(); return true;`);
+    const v2b = await evalJson(`(() => {
+      const painted = (el) => !!el && getComputedStyle(el).display !== 'none' && el.getBoundingClientRect().width > 0;
+      const createMenu = document.querySelector('.edit-menus [data-menu="create"]');
+      const undoBtn = [...document.querySelectorAll('.edit-top .edit-btn')].find((b) => /undo/.test(b.textContent ?? ''));
+      return {
+        tools: [...document.querySelectorAll('.edit-tools .edit-tool')].filter(painted).map((b) => b.dataset.tool),
+        undoPainted: painted(undoBtn),
+        createExists: !!createMenu,
+        createPainted: painted(createMenu),
+        vbarHidden: !!document.querySelector('.edit-viewbar')?.hidden,
+        viewHidden: !!document.querySelector('.edit-viewbtns')?.hidden,
+      };
+    })()`);
+    check("V2b read-only inspector mode (no build permission) hides Create, Undo, transform tools, and viewport chrome (painted), keeping Select (#562)",
+      v2b.tools.length === 1 && v2b.tools[0] === 'select' && v2b.undoPainted === false && v2b.createExists === true && v2b.createPainted === false && v2b.vbarHidden === true && v2b.viewHidden === true, v2b);
+    await page(`(await import('/lib/edit/build.js')).setReadOnlyMode(false, { quiet: true }); return true;`);
+    // V2c (#562 phone inspector): at 390×844, leave isn't covered by #lantern-pill, and opening Chat via ••• → Chat
+    // shows a floating chat box on screen with height > 0 on both Objects and Details tabs.
+    await cdp.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+    await waitFor(`innerWidth === 390 && innerHeight === 844`);
+    await page(`(await import('/lib/edit/build.js')).toggleBuildMode(); return true;`);
+    await waitFor(`!document.querySelector('.edit-ro-tabs')?.hidden`);
+    const v2c = await page(`const W = await import('/lib/ui/windows.js');
+      const leave = document.querySelector('.edit-ro-leave');
+      const lr = leave?.getBoundingClientRect();
+      const hit = lr ? document.elementFromPoint(lr.left + lr.width / 2, lr.top + lr.height / 2) : null;
+      const pill = document.getElementById('lantern-pill')?.getBoundingClientRect();
+      document.querySelector('#dock .dock-more')?.click();
+      document.querySelector('#dock button[data-toggles="chat"]')?.click();
+      const box = () => { const c = W.getFrame('chat'); const r = c?.el.getBoundingClientRect();
+        return { vis: !!c?.visible, docked: !!c?.docked, x: r ? Math.round(r.left) : -1, y: r ? Math.round(r.top) : -1, w: r ? Math.round(r.width) : 0, h: r ? Math.round(r.height) : 0 }; };
+      const onObj = box();
+      document.querySelector('.edit-ro-tab[data-ro-tab="inspector"]')?.click();
+      const onDet = box();
+      return { leaveOk: !!leave && (hit === leave || leave.contains(hit)), hitId: hit?.id || hit?.className || null,
+        lr: lr && [Math.round(lr.left), Math.round(lr.top), Math.round(lr.width), Math.round(lr.height)],
+        pill: pill && [Math.round(pill.left), Math.round(pill.top), Math.round(pill.width), Math.round(pill.height)],
+        onObj, onDet };`);
+    const onScreen = (b: any) => b?.vis === true && b?.docked === false && b.w > 40 && b.h > 40 && b.x >= 0 && b.y >= 0 && b.x + b.w <= 390 && b.y + b.h <= 844;
+    check("V2c phone inspector (390×844): leave isn't covered by lantern-pill, and ••• → Chat opens on screen with height > 0 on Objects & Details (#562)",
+      v2c?.leaveOk === true && onScreen(v2c?.onObj) && onScreen(v2c?.onDet), v2c);
+    await page(`(await import('/lib/edit/build.js')).setReadOnlyMode(false, { quiet: true }); return true;`);
+    await cdp.send("Emulation.clearDeviceMetricsOverride", {});
+    await waitFor(`innerWidth >= 1000`);
+    await page(`const n = await import('/lib/net.js'); n.net.myRights = globalThis.__wasRights; (await import('/lib/base.js')).bus.emit('your-rights', n.net.myRights); (await import('/lib/edit/build.js')).setBuildMode(true); return true;`);
     check("V3 an owner's are clickable again", await waitFor(`${lockBtn(crate)}?.disabled === false`)); }
 
   // ---- F: the mesh drag of a mounted child moves it in the world's frame (the old frame bug) ----
@@ -581,7 +626,7 @@ try {
   check("(setup) a crate 'pv' with its pivot 1 m along its own x", (await bobReq("create", { id: "pv", model: CRATE, components: { transform: { pos: [10, 0, 10], q: [0, 0, 0, 1], scale: [1, 1, 1] }, pivot: { pos: [1, 0, 0] } } })).ok);
   await waitFor(`import('/lib/world.js').then((m) => !!m.entities.get('pv') && !!m.bagOf('pv')?.pivot)`, 12000);
   await page(`(await import('/lib/scenegraph.js')).sceneSelect('pv'); (await import('/lib/edit/build.js')).setTool('rotate'); return true;`);
-  check("PV1 the rotate handles sit at the pivot (11, 0, 10), not the origin", await waitFor(`(() => { const g = __gizmo(); return g.attached === 'pv' && g.viaProxy && Math.abs(g.proxyPos[0] - 11) < 1e-6 && Math.abs(g.proxyPos[2] - 10) < 1e-6; })()`), await evalJson(`__gizmo().proxyPos`));
+  check("PV1 the rotate handles sit at the pivot (11, 0, 10), not the origin", await waitFor(`(() => { const g = __gizmo(); return g.attached === 'pv' && Math.abs(g.proxyPos[0] - 11) < 1e-6 && Math.abs(g.proxyPos[2] - 10) < 1e-6; })()`), await evalJson(`__gizmo().proxyPos`));
   const nPv = myActs().length;
   await evalJson(`(() => { const c = __gizmo().controls; c.dispatchEvent({ type: 'dragging-changed', value: true });
     c.object.quaternion.setFromAxisAngle({ x: 0, y: 1, z: 0, isVector3: true, clone() { return this; } }, Math.PI / 2); c.object.updateMatrixWorld(true);
@@ -599,7 +644,7 @@ try {
   await page(`(await import('/lib/scenegraph.js')).sceneSelect('pt'); (await import('/lib/edit/build.js')).setTool('select'); return true;`);
   await key("KeyP"); await sleep(400);
   check("PT0 in build mode P is the pivot tool's alone: photo mode stays off (main's P has a guard there, as H and R do)", (await evalJson(`import('/lib/player/controller.js').then((c) => c.photoMode)`)) === false);
-  check("PT1 P arms the pivot tool: the handles sit at its origin (no pivot yet)", await waitFor(`import('/lib/edit/build.js').then((B) => { const g = __gizmo(); return B.getTool() === 'pivot' && g.attached === 'pt' && g.viaProxy && Math.abs(g.proxyPos[0] - 14) < 1e-6 && Math.abs(g.proxyPos[2] - 10) < 1e-6; })`), await evalJson(`({ g: __gizmo().proxyPos, a: __gizmo().attached })`));
+  check("PT1 P arms the pivot tool: the handles sit at its origin (no pivot yet)", await waitFor(`import('/lib/edit/build.js').then((B) => { const g = __gizmo(); return B.getTool() === 'pivot' && g.attached === 'pt' && Math.abs(g.proxyPos[0] - 14) < 1e-6 && Math.abs(g.proxyPos[2] - 10) < 1e-6; })`), await evalJson(`({ g: __gizmo().proxyPos, a: __gizmo().attached })`));
   const ptBefore = JSON.stringify(disk().entities[IDS.of("pt")].c.transform);
   const nPt = myActs().length;
   const centre = await page(`const W = await import('/lib/world.js'); const M = await import('/lib/realize/models.js'); const S = await import('/lib/state.js');
@@ -607,8 +652,13 @@ try {
     const o = W.entities.get('pt'); o.updateWorldMatrix(true, false); const c = __gizmo().controls; c.dispatchEvent({ type: 'dragging-changed', value: true });
     c.object.position.set(mid[0] + 0.05, mid[1] + 0.03, mid[2]).applyMatrix4(o.matrixWorld); c.object.updateMatrixWorld(true);
     c.dispatchEvent({ type: 'objectChange' }); c.dispatchEvent({ type: 'dragging-changed', value: false }); return JSON.stringify(mid.map((v) => Math.round(v * 1e4) / 1e4));`);
-  check("PT2 releasing near the middle snaps the pivot to the model's centre: ONE pivot write", await waitDisk(() => myActs().length === nPt + 1 && JSON.stringify(disk().entities[IDS.of("pt")]?.c.pivot?.pos) === centre), { centre, pivot: disk().entities[IDS.of("pt")]?.c.pivot, acts: myActs().slice(nPt).map((a) => a.e.body?.args) });
-  check("PT3 …and the crate itself did not move", JSON.stringify(disk().entities[IDS.of("pt")].c.transform) === ptBefore, [ptBefore, disk().entities[IDS.of("pt")].c.transform]);
+  // since the object root (shared/protocol/objects.js originPlan): the P tool moves the crate's origin; its model becomes a part
+  const ptNow = () => disk().entities[IDS.of("pt")]?.c, ptBody = () => Object.entries(disk().entities).find(([, e]: any) => e.c.parent?.to === IDS.of("pt") && e.c["object-root"] === undefined) as any;
+  const wantAt = JSON.parse(ptBefore).pos.map((v: number, i: number) => Math.round((v + JSON.parse(centre)[i]) * 1e4) / 1e4);
+  check("PT2 releasing near the middle snaps the origin to the model's centre (to the millimetre the log keeps): ONE act, the model now a part", await waitDisk(() => myActs().length === nPt + 1 && ptNow()?.transform?.pos.every((v: number, i: number) => Math.abs(v - wantAt[i]) < 0.0006) && !ptNow()?.model && !!ptBody()?.[1].c.model),
+    { centre, wantAt, t: ptNow()?.transform, body: ptBody()?.[1].c, acts: myActs().slice(nPt).map((a) => a.e.body?.args) });
+  const drawnAt = () => { const b = ptBody()?.[1].c.transform.pos, o = ptNow()?.transform.pos; return b && o ? o.map((v: number, i: number) => Math.round((v + b[i]) * 1e4) / 1e4) : null; };
+  check("PT3 …and the crate itself did not move: its model stands where it stood", JSON.stringify(drawnAt()) === JSON.stringify(JSON.parse(ptBefore).pos.map((v: number) => Math.round(v * 1e4) / 1e4)), [ptBefore, drawnAt()]);
   await page(`(await import('/lib/edit/build.js')).setTool('select'); return true;`);
 
   // ---- MS: the multi-selection Inspector and the Hierarchy's Ctrl / Shift clicks (R, gym 10-17 20:39-20:44) ----
@@ -774,7 +824,7 @@ try {
   const me0 = await evalJson(`import('/lib/player/controller.js').then((m) => [m.myState.pos.x, m.myState.pos.y, m.myState.pos.z])`);
   await evalJson(`(dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyD', key: 'd', ctrlKey: true, bubbles: true, cancelable: true })), true)`);
   await sleep(400);
-  const heldD = await evalJson(`import('/lib/player/controller.js').then((m) => m.keys.has('KeyD'))`);   // the walk reads this set
+  const heldD = await evalJson(`import('/lib/player/input.js').then((m) => m.keys.has('KeyD'))`);   // the walk reads this set
   await evalJson(`(dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyD', key: 'd', ctrlKey: true, bubbles: true })), true)`);
   check("CD1 Ctrl+D = create {from: pt}: ONE act", await waitDisk(() => myActs().length === nD + 1 && myActs().at(-1).e.body.args.from === IDS.of("pt")), myActs().slice(nD).map((a) => a.e.body?.args));
   const me1 = await evalJson(`import('/lib/player/controller.js').then((m) => [m.myState.pos.x, m.myState.pos.y, m.myState.pos.z])`);
@@ -790,7 +840,7 @@ try {
   await page(`(await import('/lib/scenegraph.js')).sceneSelect('pt'); return true;`);
   const provOK = await waitFor(`(() => { const g = [...document.querySelectorAll('[data-frame="inspector"] .sp-group')].find((b) => /Transform/.test(b.textContent)); const row = g?.closest('[title]'); return !!row && /(set by|as made by) .+ · (just now|\\d+ min ago)/.test(row.title); })()`, 6000);
   check("PR1 the Transform card's tooltip says who last set it, and when", provOK, await evalJson(`[...document.querySelectorAll('[data-frame="inspector"] .sp-group')].find((b) => /Transform/.test(b.textContent))?.closest('[title]')?.title`));
-  check("PR2 the cards end in one 'last change' line (the doorway to History)", await waitFor(`[...document.querySelectorAll('[data-frame="inspector"] .sp-row, [data-frame="inspector"] [class*="sp-f"]')].some((r) => /last change/.test(r.textContent) && /(just now|min ago)/.test(r.textContent))`, 4000), await evalJson(`[...document.querySelectorAll('[data-frame="inspector"] *')].map((r) => r.textContent).find((t) => /last change/.test(t))`));
+  check("PR2 the cards end in one 'last change' line (the doorway to History)", await waitFor(`[...document.querySelectorAll('[data-frame="inspector"] .sp-row, [data-frame="inspector"] [class*="sp-f"]')].some((r) => /last change/i.test(r.textContent) && /(just now|min ago)/.test(r.textContent))`, 4000), await evalJson(`[...document.querySelectorAll('[data-frame="inspector"] *')].map((r) => r.textContent).find((t) => /last change/i.test(t))`));
 
   // drivers are ordinary cards; a driven field's ~ leads to its driver (R 10-04: follow Blender/Unity/Godot/Roblox/Resonite)
   const mset = await page(`const r = await (await import('/lib/net.js')).sendRequest('set', { id: 'pt', component: 'motion', value: { type: 'pendulum', axis: [0, 0, 1], amp: 0.1, period: 3 } }); return JSON.stringify(r?.ok);`);
@@ -856,36 +906,48 @@ try {
       await evalJson(`(document.querySelector('[data-frame="history"]')?.textContent ?? '').slice(0, 200)`));
   } catch (e) { check("HT7 (setup)", false, String((e as Error)?.message ?? e)); }
   // HT8: a re-read still queued for the thing you just left must not take the panel from the one you selected (it took a
-  // newer generation, and both replies were dropped as stale: "reading the log…" until the next change). The page holds
-  // back stone A's history reads (1.5 s × the wait scale) and B's longer (3 s ×), so A's re-read (A changed while its read
-  // was out) would run after B's read went out and before B's answer came back; B's history must still arrive.
-  const holdA = Math.round(1500 * WAIT_SCALE), holdB = Math.round(3000 * WAIT_SCALE);   // in-page holds stretch with the waits
+  // newer generation, and both replies were dropped as stale: "reading the log…" until the next change). Instead of racing
+  // wall-clock timers against CDP/WS round trips (which flaked on macOS under 484 ms frame gaps), hold A's first read and
+  // B's read behind explicit release gates: select A, mutate A while A's first read is held (queueing A's re-read), select
+  // B, release A's first read and wait for its reply (so A's queued re-read drains while B's read is still in flight), then
+  // release B's read. B's history must arrive and A's stale re-read must never send.
   try { const mk = async (label: string, at: number[]) => { const made: any = await page(`return (await import('/lib/net.js')).sendRequest('create', { components: { transform: { pos: ${JSON.stringify(at)} }, label: ${JSON.stringify(label)} } });`);
       const id = made?.refs?.[0]?.id; if (!id) throw new Error(`HT8 setup: ${label} wasn't created: ${JSON.stringify(made)}`);
       await waitFor(`import('/lib/world.js').then((m) => m.entities.has(${JSON.stringify(id)}))`); return id; };
     const a = await mk("ht8 a", [4, 0, 4]), b = await mk("ht8 b", [5, 0, 5]);
-    await page(`const n = await import('/lib/net.js'); const ws = n.net.ws, send = ws.send.bind(ws); window.__ht8 = 0;
-      ws.send = (d) => { const m = JSON.parse(d); if (m.type === 'request' && m.verb === 'history' && (m.args?.id === ${JSON.stringify(a)} || m.args?.id === ${JSON.stringify(b)})) { const isA = m.args.id === ${JSON.stringify(a)};
-          if (isA) window.__ht8++; setTimeout(() => send(d), isA ? ${holdA} : ${holdB}); return; }
+    await page(`const n = await import('/lib/net.js'); const ws = n.net.ws, send = ws.send.bind(ws);
+      window.__ht8 = 0; window.__ht8B = 0; window.__ht8AReply = false; window.__ht8T0 = 0;
+      const held = { a: [], b: [] }; let firstAId = null;
+      const onMsg = (ev) => { try { const m = JSON.parse(ev.data); if (m.type === 'reply' && firstAId && m.id === firstAId) queueMicrotask(() => queueMicrotask(() => queueMicrotask(() => { window.__ht8AReply = true; }))); } catch {} };
+      ws.addEventListener('message', onMsg);
+      window.__ht8Cleanup = () => { ws.removeEventListener('message', onMsg); delete ws.send; };
+      window.__ht8Release = (k) => { const list = held[k].splice(0); for (const d of list) send(d); return list.length; };
+      ws.send = (d) => { const m = JSON.parse(d); if (m.type === 'request' && m.verb === 'history' && (m.args?.id === ${JSON.stringify(a)} || m.args?.id === ${JSON.stringify(b)})) {
+          if (m.args.id === ${JSON.stringify(a)}) { window.__ht8++; if (window.__ht8 === 1) { firstAId = m.id; window.__ht8T0 = performance.now(); held.a.push(d); return; } }
+          else { window.__ht8B++; if (window.__ht8B === 1) { held.b.push(d); return; } }
+        }
         return send(d); }; return true;`);
     await page(`(await import('/lib/scenegraph.js')).sceneSelect(${JSON.stringify(a)}); return true;`);
     if (!(await waitFor(`window.__ht8 >= 1`, 3000))) throw new Error("HT8 setup: A's history was never read");
-    // A changes while its read is held: its re-read queues behind the one in flight; then B is selected
+    // A changes while its first read is held: its re-read queues behind the one in flight; then B is selected
     const setA: any = await page(`return (await import('/lib/net.js')).sendRequest('set', { id: ${JSON.stringify(a)}, component: 'label', value: 'ht8 a2' });`);
     if (!setA?.ok) throw new Error(`HT8 setup: A's change was refused: ${JSON.stringify(setA)}`);   // no change, no queued re-read: the test would prove nothing
-    // the panel repainted with A's new name: historyFields saw the new key and queued A's re-read (A's first read is still out)
-    if (!(await waitFor(`/history of\\s*ht8 a2/.test(document.querySelector('[data-frame="history"]')?.textContent ?? '')`, Math.round(1200 * WAIT_SCALE)))) throw new Error("HT8 setup: the panel never showed A's change");
+    // the panel repainted with A's new name: historyFields saw the new key and queued A's re-read (A's first read is still held)
+    if (!(await waitFor(`/history of\\s*ht8 a2/.test(document.querySelector('[data-frame="history"]')?.textContent ?? '')`, Math.round(3000 * WAIT_SCALE)))) throw new Error("HT8 setup: the panel never showed A's change");
     await page(`(await import('/lib/scenegraph.js')).sceneSelect(${JSON.stringify(b)}); return true;`);
-    // the order the test needs: B selected while A's re-read is still queued (only A's first read has gone out). If the host
-    // was too slow and A's re-read already went, this run proves nothing either way: say so, don't pass.
+    if (!(await waitFor(`window.__ht8B >= 1`, 3000))) throw new Error("HT8 setup: B's history was never read");
     const atSelect = await evalJson(`window.__ht8`);
     if (atSelect !== 1) throw new Error(`HT8 setup: A's re-read went out before B was selected (A reads at select: ${atSelect})`);
+    // release A's first read while B's read is still held; wait for A's reply AND latestRead(250)'s gap so A's queued re-read drains first
+    await page(`return window.__ht8Release('a');`);
+    if (!(await waitFor(`window.__ht8AReply === true && performance.now() - window.__ht8T0 >= 350`, 4000))) throw new Error("HT8 setup: A's held read never replied");
+    await page(`return window.__ht8Release('b');`);
     const got = await waitFor(`/history of\\s*ht8 b/.test(document.querySelector('[data-frame="history"]')?.textContent ?? '') && /created/.test(document.querySelector('[data-frame="history"]')?.textContent ?? '')`, Math.round(6000 * WAIT_SCALE));
     const after = await evalJson(`window.__ht8`);   // with the fix the queued re-read never sends (1); without it, it does (2)
     check("HT8 a re-read still queued for the thing you left doesn't take the panel (the selected thing's history arrives, A's stale re-read never sends)", got && after === 1,
       await evalJson(`({ heldReadsOfA: window.__ht8, text: (document.querySelector('[data-frame="history"]')?.textContent ?? '').slice(0, 200) })`));
   } catch (e) { check("HT8 (setup)", false, String((e as Error)?.message ?? e)); }
-  await page(`const n = await import('/lib/net.js'); delete n.net.ws.send; return true;`).catch(() => null);
+  await page(`window.__ht8Cleanup?.(); return true;`).catch(() => null);
   await page(`(await import('/lib/scenegraph.js')).sceneSelect(null); return true;`).catch(() => null);
   await evalJson(`(document.querySelector('.edit-rtabs .edit-tab[data-tab="inspector"]').click(), true)`);
 
@@ -895,14 +957,14 @@ try {
     const gpanel = `const d = document.createElement('div'); document.body.appendChild(d); (await import('/lib/edit/groundpanel.js')).paintGround(d); window.__gp = d;
       window.__gbtn = (re) => [...window.__gp.querySelectorAll('button, .sp-btn')].find((b) => re.test(b.textContent)); return true;`;
     await page(gpanel);
-    check("GR0 (setup) the ground panel paints, with its palette (async: wait for the button)", await waitFor(`!!window.__gbtn?.(/reshuffle/)`), await evalJson(`window.__gp?.textContent?.slice(0, 200)`));
+    check("GR0 (setup) the ground panel paints, with its palette (async: wait for the button)", await waitFor(`!!window.__gbtn?.(/reshuffle/i)`), await evalJson(`window.__gp?.textContent?.slice(0, 200)`));
     const t0 = JSON.stringify(st4().entities["@world"]?.c?.terrain ?? null); let n0 = myActs().length;
-    await evalJson(`(window.__gbtn(/reshuffle/).click(), true)`);
+    await evalJson(`(window.__gbtn(/reshuffle/i).click(), true)`);
     check("GR1 reshuffle is ONE act, set @world terrain, and the ground changed", await waitDisk(() => myActs().length === n0 + 1 && myActs().at(-1).e.verb === "set" && JSON.stringify(st4().entities["@world"]?.c?.terrain ?? null) !== t0),
       { acts: myActs().slice(n0).map((a) => a.e.verb), refused: await evalJson(`__refused.map((r) => r.text)`), toasts: await evalJson(`[...document.querySelectorAll('.toast')].map((t) => t.textContent.slice(0, 160))`) });
-    n0 = myActs().length; await evalJson(`(window.__gbtn(/grow/).click(), true)`);
+    n0 = myActs().length; await evalJson(`(window.__gbtn(/grow/i).click(), true)`);
     check("GR2 grow plants grass: set @world grass", await waitDisk(() => myActs().length === n0 + 1 && !!st4().entities["@world"]?.c?.grass), { acts: myActs().slice(n0).map((a) => a.e.verb), refused: await evalJson(`__refused.map((r) => r.text)`) });
-    n0 = myActs().length; await evalJson(`(window.__gbtn(/^mow$/).click(), true)`);
+    n0 = myActs().length; await evalJson(`(window.__gbtn(/^mow$/i).click(), true)`);
     check("GR3 mow clears it: one act, and @world has no grass", await waitDisk(() => myActs().length === n0 + 1 && !st4().entities["@world"]?.c?.grass), { acts: myActs().slice(n0).map((a) => a.e.verb), refused: await evalJson(`__refused.map((r) => r.text)`) });
     // GR4: the tint row writes what the Build tab's recipe writes: the first layer recoloured, its repeat and
     // every later layer kept (it replaced them with one layer at repeat 16)
@@ -911,7 +973,7 @@ try {
     check("GR4 (setup) a two-layer terrain is set, and the page has it", await waitDisk(() => st4().entities["@world"]?.c?.terrain?.layers?.length === 2)
       && await waitFor(`import('/lib/world.js').then((w) => w.terrainEditBase()?.layers?.length === 2)`, 4000), set2);
     n0 = myActs().length;
-    await evalJson(`(() => { const sel = [...window.__gp.querySelectorAll('.row')].find((r) => r.querySelector('.nm')?.textContent === 'tint')?.querySelector('select'); sel.value = [...sel.options].map((o) => o.value).find((v) => v !== sel.value); sel.onchange(); return true; })()`);
+    await evalJson(`(() => { const sel = [...window.__gp.querySelectorAll('.row')].find((r) => (r.querySelector('.nm')?.textContent ?? '').toLowerCase() === 'tint')?.querySelector('select'); sel.value = [...sel.options].map((o) => o.value).find((v) => v !== sel.value); sel.onchange(); return true; })()`);
     const layersAfter = () => st4().entities["@world"]?.c?.terrain?.layers ?? [];
     check("GR4 the tint row recolours the first layer and keeps its repeat and the second layer (the Build tab's recipe)", await waitDisk(() => myActs().length === n0 + 1 && layersAfter()[0]?.color !== two[0].color) && layersAfter().length === 2 && layersAfter()[0].repeat === 4 && JSON.stringify(layersAfter()[1]) === JSON.stringify(two[1]),
       { layers: layersAfter(), acts: myActs().slice(n0).map((a) => a.e.verb) });
@@ -1001,10 +1063,10 @@ try {
       const listed = await evalJson(`import('/lib/ui/commands/registry.js').then((m) => m.COMMANDS.filter((c) => c.listed !== false).map((c) => c.name + ' ' + c.help).join('\\n'))`);
       check("CP11 the command bar lists /boom (R 10-28: force restored); +gen/+fly are per-person can.generate/.fly (handlers.js /grant)", /^boom /m.test(listed) && /\+gen/.test(listed), listed); }
     // CP9 /grant * builder keeps the world's guest opt-in (a whole-value set wiped it)
-    { await page(`const m = await import('/lib/net.js'); return (await m.sendRequest('set', { id: '@world', component: 'default-role', value: { role: 'member', guests: 'member' } })).ok;`);   // R 10-21: a new world starts at builder, so /grant * builder must change something
+    { await page(`const m = await import('/lib/net.js'); return (await m.sendRequest('set', { id: '@world', component: 'default-role', value: { role: 'basic', guests: 'basic' } })).ok;`);   // R 10-21: a new world starts at builder, so /grant * builder must change something
       await sleep(1200);   // CP7's flood is the say budget; this is an act
       await type("/grant * builder");
-      check("CP9 /grant * builder sets the default role and keeps guests: 'member'", await waitDisk(() => { const d = disk().entities["@world"]?.c["default-role"]; return d?.role === "builder" && d?.guests === "member" && myActs().at(-1)?.e.body?.args?.merge === true; }), disk().entities["@world"]?.c["default-role"]); }
+      check("CP9 /grant * builder sets the default role and keeps guests: 'basic'", await waitDisk(() => { const d = disk().entities["@world"]?.c["default-role"]; return d?.role === "builder" && d?.guests === "basic" && myActs().at(-1)?.e.body?.args?.merge === true; }), disk().entities["@world"]?.c["default-role"]); }
     // CA1 World Settings › Access: the account-age field writes access.minAccountDays, and emptying it removes the key (R 10-07)
     { await page(`const m = await import('/lib/ui/rolespanels.js'); const b = document.createElement('div'); b.id = '__acc'; document.body.append(b); m._test.paintAccess(b); return true;`);
       const field = `document.querySelector('#__acc [data-k=minAccountDays]')`;
@@ -1055,15 +1117,15 @@ try {
       const paint = () => page(`const m = await import('/lib/ui/rolespanels.js'); document.getElementById('__w')?.remove(); const b = document.createElement('div'); b.id = '__w'; document.body.append(b); m._test.paintWorld(b); return true;`);
       // the world has written no capacity: what the panel shows is this server's defaults (schema's, asked once)
       const fresh = !disk().entities["@world"]?.c.capacity;
-      // CW1 a visitor sees no dials; the owner sees them with the world's values
-      await page(`const n = await import('/lib/net.js'); globalThis.__wasRights = n.net.myRights; n.net.myRights = { ...n.net.myRights, role: 'member', permissions: [] }; return true;`);
+      // CW1 a basic-role participant sees no dials; the owner sees them with the world's values
+      await page(`const n = await import('/lib/net.js'); globalThis.__wasRights = n.net.myRights; n.net.myRights = { ...n.net.myRights, role: 'basic', permissions: [] }; return true;`);
       await paint(); await waitFor(`${W}?.textContent.includes('Entities in this world 10,000')`, 4000);
       const vis = await evalJson(`({ inputs: ${W}.querySelectorAll('input').length, ro: !!${W}.querySelector('.rp-ro'), entities: ${W}.textContent.includes('Entities in this world 10,000'), guests: ${W}.textContent.includes("Guests' entities, together 500"), avatar: ${W}.textContent.includes('Largest avatar (entities) 2,000') })`);
       await page(`const n = await import('/lib/net.js'); n.net.myRights = globalThis.__wasRights; return true;`);
       const n0 = myActs().length, r0 = myRefused();
       await paint(); await sleep(1500); await waitFor(`${W}.querySelector('[data-cap=entities]')?.max === '50000'`, 4000);
       const own = await evalJson(`(() => { const t = ${W}.querySelector('[data-cap=entities]'); const a = ${W}.querySelector('[data-cap=avatar]'); const sk = ${W}.querySelector('[data-cap=shaderKB]'); return { keys: [...${W}.querySelectorAll('input[data-cap]')].map((x) => x.dataset.cap), inputs: ${W}.querySelectorAll('input[data-cap]').length, min: t?.min, max: t?.max, value: t?.value, placeholder: t?.placeholder, avatar: a && { min: a.min, max: a.max, value: a.value, placeholder: a.placeholder }, shaderKB: sk && { min: sk.min, max: sk.max }, phys: ${W}.querySelector('[data-phys]')?.checked, tc: !!${W}.querySelector('[data-tc]') }; })()`);
-      check("CW1 World › a visitor sees the numbers (this server's defaults, guests' and avatar's too) and no dials; the owner sees four capacity fields (entities, guestEntities, avatar, shaderKB) with the registry's floor and this server's ceiling (avatar 1–5000; shaderKB has none)", fresh && vis.inputs === 0 && vis.ro && vis.entities && vis.guests && vis.avatar && own.inputs === 4 && JSON.stringify(own.keys) === '["entities","guestEntities","avatar","shaderKB"]' && own.min === "1" && own.max === "50000" && own.avatar?.min === "1" && own.avatar?.max === "5000" && own.shaderKB?.min === "1" && own.shaderKB?.max === "" && own.phys === false && own.tc === false, { fresh, vis, own });
+      check("CW1 World › a basic-role participant sees the numbers (this server's defaults, guests' and avatar's too) and no dials; the owner sees four capacity fields (entities, guestEntities, avatar, shaderKB) with the registry's floor and this server's ceiling (avatar 1–5000; shaderKB has none)", fresh && vis.inputs === 0 && vis.ro && vis.entities && vis.guests && vis.avatar && own.inputs === 4 && JSON.stringify(own.keys) === '["entities","guestEntities","avatar","shaderKB"]' && own.min === "1" && own.max === "50000" && own.avatar?.min === "1" && own.avatar?.max === "5000" && own.shaderKB?.min === "1" && own.shaderKB?.max === "" && own.phys === false && own.tc === false, { fresh, vis, own });
       // CW2 FRESH OPEN WRITES NOTHING: the defaults are shown grey (placeholders), never written
       check("CW2 World › opening it as owner on a world with no capacity sends no set (schema is a read), and shows this server's defaults (10000, avatar 2000) as placeholders", myActs().length === n0 && myRefused() === r0 && own.value === "" && own.placeholder === "10000" && own.avatar?.value === "" && own.avatar?.placeholder === "2000" && !disk().entities["@world"]?.c.capacity, { acts: myActs().slice(n0).map((a) => a.e.body?.args?.component), own, cap: disk().entities["@world"]?.c.capacity ?? null });
       // CW3 an in-range edit: ONE set, component capacity, merge, ONLY the field that changed (a policy number's absence is the server's default)
@@ -1109,8 +1171,8 @@ try {
       await waitDisk(() => disk().entities["@world"]?.c[`roles:${BOB}`]?.can?.pauseScripts === true);
       await page(`const m = await import('/lib/ui/rolespanels.js'); document.getElementById('__rk')?.remove(); const b = document.createElement('div'); b.id = '__rk'; document.body.append(b); m._test.paintRoles(b); return true;`);
       await sleep(800);
-      const picked = await evalJson(`(() => { const s = [...document.querySelectorAll('#__rk select.rp-change')].find((x) => x.dataset.who === '${BOB}'); if (!s) return 'no-select'; s.value = 'member'; s.onchange(); return true; })()`);
-      const moved = await waitDisk(() => disk().entities["@world"]?.c[`roles:${BOB}`]?.role === "member");
+      const picked = await evalJson(`(() => { const s = [...document.querySelectorAll('#__rk select.rp-change')].find((x) => x.dataset.who === '${BOB}'); if (!s) return 'no-select'; s.value = 'basic'; s.onchange(); return true; })()`);
+      const moved = await waitDisk(() => disk().entities["@world"]?.c[`roles:${BOB}`]?.role === "basic");
       const after = disk().entities["@world"]?.c[`roles:${BOB}`];
       check("RK1 Roles › picking a role from the panel keeps the person's `can` exceptions (merge when the entry exists)", grant && picked === true && moved && after?.can?.pauseScripts === true, { picked, after });
       await page(`const m = await import('/lib/net.js'); return (await m.sendRequest('set', { id: '@world', component: 'roles:${BOB}', value: { role: 'builder' } })).ok;`);   // restore for the rows below
@@ -1164,10 +1226,10 @@ try {
       check("CP10 a say after removal answers at once, in words, and isn't queued", rej && r?.ok === false && await lineLike(`/“after removal” wasn't sent: not connected/`, 2000) && !(await lines() as string[]).some((l) => /queued “after removal”/.test(l)), { rej, status: await evalJson(`import('/lib/net.js').then((m) => m.net.status)`), r, last: (await lines() as string[]).slice(-2) }); } }
   console.log("  (toasts on screen at the end: " + JSON.stringify(await evalJson(`[...document.querySelectorAll('.toast')].map((t) => t.textContent.slice(0, 120))`)) + ")");
   check("N1 …nor by the end: no seq-gap resync over the whole run", await evalJson(`__gaps.length === 0`), await evalJson(`__gaps.slice(0, 4)`));
-  check("errors: no page error", await evalJson(`__errs.length === 0`), await evalJson(`__errs`));
+  gpuNote = await pageErrors(check, "errors: no page error");
   check("errors: no reader threw into a frozen record (console.error carries what the catch-alls swallow)", await evalJson(`__cerr.length === 0`), await evalJson(`__cerr.slice(0, 3)`));
   bob.close();
 } catch (e) { check("the run threw", false, String(e?.stack ?? e)); }
-console.log(`[client-check] ${tally.passed} passed, ${tally.failed} failed${tally.note()}`);
+console.log(`[client-check] ${tally.passed} passed, ${tally.failed} failed${tally.note()}${gpuNote}`);
 await cleanup(tally.failed ? 1 : 0);
 process.exit(tally.failed ? 1 : 0);

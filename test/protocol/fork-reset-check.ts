@@ -31,7 +31,7 @@ const tool = (args) => { const r = Bun.spawnSync(["bun", "tools/world.ts", ...ar
 async function start(extra = {}) {
   const s = await startServer(env(extra), root, { from: 9410, probe: "/worlds" });
   if (!s.dead) return s;
-  throw new Error("server didn't start: " + (fs.existsSync(s.log + ".err") ? fs.readFileSync(s.log + ".err", "utf8").slice(-600) : ""));
+  throw new Error("server didn't start: " + (fs.existsSync(s.errPath) ? fs.readFileSync(s.errPath, "utf8").slice(-600) : ""));
 }
 async function sock(port) {
   const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`); const msgs = []; let n = 0; const waiters = new Map();
@@ -58,7 +58,7 @@ const bobId = jb.snapshot?.actor;
 // a world worth copying: a parent with a locked child, a light, sockets, @world settings and roles, and a chat line
 for (const r of [
   await ann.req("set", { id: "@world", component: `roles:${bobId}`, value: { role: "builder" } }),
-  await ann.req("set", { id: "@world", component: "default-role", value: { role: "member" } }),
+  await ann.req("set", { id: "@world", component: "default-role", value: { role: "basic" } }),
   await ann.req("create", { id: "table1", model: MODEL, components: { transform: { pos: [1, 0, 1], q: [0, 0, 0, 1], scale: [1, 1, 1] } } }),
   await ann.req("create", { id: "lamp1", components: { label: "lamp1", parent: { to: "table1" }, transform: { pos: [0, 0.75, 0], q: [0, 0, 0, 1], scale: [1, 1, 1] }, light: { kind: "spot", angle: 0.5, intensity: 12 } } }),
   await ann.req("set", { id: "lamp1", component: "lock", value: true }),
@@ -83,7 +83,14 @@ const readSrc = () => fold(logOf("src"));
   ok(r?.type === "error" && /needs its owner/.test(r.error) && !fs.existsSync(path.join(W, "copy")), "FK1 a builder can't copy the world (owner-only), and nothing is written", r); }
 { const r = await ann.raw({ type: "world-fork", to: "bad name!" }, "world-forked"); ok(r?.type === "error" && /bad world name/.test(r.error), "FK2 a bad name is refused", r);
   const r2 = await ann.raw({ type: "world-fork", to: "taken" }, "world-forked"); ok(r2?.type === "error" && /isn't available/.test(r2.error), "FK2 a taken name is refused", r2);
-  const r3 = await ann.raw({ type: "world-fork", to: "src" }, "world-forked"); ok(r3?.type === "error", "FK2 a world can't be copied onto itself", r3); }
+  const r3 = await ann.raw({ type: "world-fork", to: "src" }, "world-forked"); ok(r3?.type === "error", "FK2 a world can't be copied onto itself", r3);
+  const rUp = await ann.raw({ type: "world-fork", to: "CopyUp" }, "world-forked");
+  const rLead = await ann.raw({ type: "world-fork", to: "-copy" }, "world-forked");
+  const rUnder = await ann.raw({ type: "world-fork", to: "_new" }, "world-forked");
+  fs.mkdirSync(path.join(W, "CaseHost"), { recursive: true });
+  const rCase = await ann.raw({ type: "world-fork", to: "casehost" }, "world-forked");
+  ok(rUp?.type === "error" && /bad world name/.test(rUp.error) && rLead?.type === "error" && /bad world name/.test(rLead.error) && rUnder?.type === "error" && /bad world name/.test(rUnder.error) && rCase?.type === "error" && /isn't available/.test(rCase.error),
+    "FK2 fork refuses uppercase, leading '-'/'_', and case-only collisions on every OS (CaseHost/ blocks casehost)", { rUp, rLead, rUnder, rCase }); }
 const before = fs.readdirSync(W).filter((d) => d.startsWith("."));
 const fk = await ann.raw({ type: "world-fork", to: "copy" }, "world-forked", 8000);
 ok(fk?.type === "world-forked" && fk.to === "copy", "FK3 the owner copies it", fk);
@@ -94,7 +101,7 @@ ok(fk?.type === "world-forked" && fk.to === "copy", "FK3 the owner copies it", f
   const a = thingsOf(src), b = thingsOf(cp);
   ok(JSON.stringify(Object.keys(a).sort()) === JSON.stringify(Object.keys(b).sort()) && ["table1", "lamp1", "chair1", "chair1-seat"].map((n) => IDS.of(n)).every((id) => a[id] !== undefined && canon(a[id]) === canon(b[id])),
     "FK5 every thing is copied (the same ids), and these component for component: the parent, the locked child, the spot light, the chair's socket child", [Object.keys(b)]);
-  ok(b["@world"][`roles:${bobId}`]?.role === "builder" && b["@world"]["default-role"]?.role === "member", "FK5 roles and the default role travel", b["@world"]);
+  ok(b["@world"][`roles:${bobId}`]?.role === "builder" && b["@world"]["default-role"]?.role === "basic", "FK5 roles and the default role travel", b["@world"]);
   ok(Number.isFinite(b["@world"].sky?.ts) && canon(a["@world"].sky) === canon(b["@world"].sky), "FK5b a sky an act stamped travels as it stands, its stamped ts with it", [a["@world"].sky, b["@world"].sky]);
   ok(a["@world"].about?.text === "a world worth copying" && canon(a["@world"].about) === canon(b["@world"].about), "FK5c the world's about travels as it stands, its blurb with it", [a["@world"].about, b["@world"].about]);
   ok(!logOf("copy").some((e) => e.kind === "say"), "FK6 chat does not travel (the source's log stays the record)");
@@ -120,7 +127,7 @@ const oldId = (await import("../../shared/protocol/fold.js")).fold(logOf("src"))
 ok((await ann.req("set", { id: "@world", component: `roles:${bobId}`, value: { role: "owner" } })).ok, "(RS setup) Bob becomes a second owner");
 { const watcher = await sock(S.port); const jw = await watcher.join("src", "Cat");
   const r0 = await watcher.raw({ type: "world-reset", name: "src" }, "world-reset");
-  ok(r0?.type === "error" && /needs its owner/.test(r0.error) && !fs.readdirSync(path.join(W, "src")).some((d) => d.startsWith("reset-")), "RS0 a visitor can't reset the world, and nothing moves", r0);
+  ok(r0?.type === "error" && /needs its owner/.test(r0.error) && !fs.readdirSync(path.join(W, "src")).some((d) => d.startsWith("reset-")), "RS0 a basic-role participant can't reset the world, and nothing moves", r0);
   const r1 = await ann.raw({ type: "world-reset", name: "wrong" }, "world-reset"); ok(r1?.type === "error" && /confirmation mismatch/.test(r1.error), "RS1 the reset must name the world", r1);
   const k = watcher.msgs.length;
   const r = await ann.raw({ type: "world-reset", name: "src" }, "world-reset", 8000);
@@ -151,6 +158,10 @@ ok((await ann.req("set", { id: "@world", component: `roles:${bobId}`, value: { r
 // ---- FD ----
 { const r0 = await bob.raw({ type: "world-found", name: "src" }, "world-founded"); ok(r0?.type === "error" && r0.error === '"src" isn\'t available — pick another name', "FD1 an existing world's name is refused (and the world is untouched)", r0);
   const r1 = await bob.raw({ type: "world-found", name: "No Good!" }, "world-founded"); ok(r1?.type === "error" && /can't be a world's name/.test(r1.error), "FD1 a bad name is refused", r1);
+  const rUp = await bob.raw({ type: "world-found", name: "UpperWorld" }, "world-founded");
+  const rCase = await bob.raw({ type: "world-found", name: "casehost" }, "world-founded");
+  ok(rUp?.type === "error" && /can't be a world's name/.test(rUp.error) && !fs.existsSync(path.join(W, "upperworld")) && rCase?.type === "error" && rCase.error === '"casehost" isn\'t available — pick another name',
+    "FD1 world-found refuses uppercase (never silently lowercasing) and refuses case-only collisions on Linux (CaseHost/ blocks casehost)", { rUp, rCase });
   const r = await bob.raw({ type: "world-found", name: "bobs-place", title: "Bob's place" }, "world-founded", 8000);
   ok(r?.type === "world-founded" && r.name === "bobs-place" && fs.existsSync(path.join(W, "bobs-place", "world.jsonl")), "FD2 a signed-in person founds a world", r);
   const f = founding("bobs-place");

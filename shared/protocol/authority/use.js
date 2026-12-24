@@ -4,11 +4,13 @@ import { grabOf } from "../../grab.js";
 import { REDACTED } from "../fold.js";
 import { COMPONENTS, PENDULUM, unitTransform } from "../componentspec.js";
 import { r3 } from "../round.js";
-import { UP } from "./ctx.js";
-import { Refusal, refuse, said } from "./refuse.js";
+import { CTX, UP } from "./ctx.js";
+import { Refusal, cantRun, idSaid, refuse, said, unseen } from "./refuse.js";
 import { delOp, isE, lockedC, setOp } from "./storage.js";
-import { aabb, ancestors, qrot, worldT } from "./math.js";
+import { ancestors, qrot, worldT } from "./math.js";
+import { partsIn, objectAabb, objectGeom, seenAround } from "./spatial.js";
 import { implicitOpens, isSocketC, socketsOf, toggleOf } from "./sockets.js";
+import { objectIn } from "../objects.js";
 import { admits } from "./rights.js";
 import { whoWords } from "../roles.js";
 const ABSENT_MAX_AMP = 1.1;
@@ -16,6 +18,7 @@ const actOf = (...a) => UP.actOf(...a);
 const activate = (...a) => UP.activate(...a);
 const commit = (...a) => UP.commit(...a);
 const guess = (...a) => UP.guess(...a);
+const guessThing = (...a) => UP.guessThing(...a);
 const homeScale = (...a) => UP.homeScale(...a);
 const lastTouch = (...a) => UP.lastTouch(...a);
 const offRefuse = (...a) => UP.offRefuse(...a);
@@ -26,10 +29,20 @@ const setOccupant = (...a) => UP.setOccupant(...a);
 const occupantOn = (...a) => UP.occupantOn(...a);
 const vec3s = (...a) => UP.vec3s(...a);
 
+// an object with parts whose origin is at or above the top of their box hangs from its origin (objects.js originPlan)
+const hungAtOrigin = (st, id) => { if (!partsIn(st, id).length) return false; const g = objectGeom(st, id); return !!g && g.box[1][1] <= 1e-3; };
 function pivotOf(st, id) {
   const pv = st.entities[id]?.c.pivot?.pos; if (Array.isArray(pv) && pv.length === 3) return pv.slice();
-  const t = worldT(st, id); const p = st.entities[id]?.c.parent?.to; const pb = p && aabb(st, p);
+  if (hungAtOrigin(st, id)) return [0, 0, 0];
+  const t = worldT(st, id); const p = st.entities[id]?.c.parent?.to; const pb = p && objectAabb(st, p);
   return pb && pb.max[1] > t.pos[1] ? [0, r3((pb.max[1] - t.pos[1]) / t.scale[1]), 0] : null;
+}
+/** Where a swing's weight hangs, in its own frame before scale: its origin, or for an object with parts the middle of the
+ *  underside of their box (where its origin stood before it moved to the hinge), so the rope is as long either way. */
+function bobOf(st, id) {
+  if (!partsIn(st, id).length) return [0, 0, 0];
+  const g = objectGeom(st, id); if (!g) return [0, 0, 0]; const [lo, hi] = g.box;
+  return [(lo[0] + hi[0]) / 2, lo[1], (lo[2] + hi[2]) / 2];
 }
 function reactionCap(ctx, id, comp, action) {
   const implicit = !ctx.st.entities[id]?.c.reactions?.[action] && action === "open" && implicitOpens(ctx.st.entities[id]);
@@ -38,33 +51,42 @@ function reactionCap(ctx, id, comp, action) {
   ctx.actExtra = { capability: { reaction: action, author: lt.actor, grantedAt: lt.seq } };
   ctx.cap = { kind: "reaction", ids: [id], comps: [comp], author: lt.actor, action };
 }
+/** The actions this asker is told a thing offers: all of them to a reader who inspects; else those in the thing as they
+ *  perceive it (spatial.js seenAround: a hint: false handler isn't there). Asked only when no action is named, or
+ *  to word a refusal: naming an action the thing has needs no list. */
+const toldOf = (ctx, id, offers) => (CTX.seen ? actionsOf(seenAround(ctx.st, [id]), id).filter((x) => offers.includes(x)) : offers);
 function buildUse(ctx, a) {
-  const e = ctx.st.entities[a.id]; if (!e) refuse("not-found", `no '${a.id}'`, "", { didYouMean: guess(a.id, Object.keys(ctx.st.entities)) });
+  // a thing a reader without inspect can't perceive was refused at the dispatch, just like one that isn't there
+  const e = ctx.st.entities[a.id]; if (!e) refuse("not-found", `no '${a.id}'`, "", { didYouMean: guessThing(a.id, ctx.st) });
   offRefuse(ctx.st, a.id, "used");
-  const offers = actionsOf(ctx.st, a.id);
-  if (a.action != null ? !offers.includes(a.action) : !offers.length) {
+  // to a reader without inspect, a secret action (hint: false) they may not use is one the thing doesn't have: its name
+  // answers as any other name it doesn't offer
+  const barred = (x) => { const h = handlerOf(e, x); return !!CTX.seen && h?.hint === false && !!h.who && !admits(ctx.st, ctx.asker ?? ctx.actor, h.who); };
+  const offers = actionsOf(ctx.st, a.id).filter((x) => !barred(x)); let t = null; const told = () => (t ??= toldOf(ctx, a.id, offers));
+  if (a.action != null ? !offers.includes(a.action) : !told().length) {
     const old = Object.entries(ctx.st.entities["@world"]?.c ?? {}).find(([k, b]) => k.startsWith("imported-behavior:") && b?.attach === a.id);
     if (old) { const name = old[0].slice("imported-behavior:".length);
       refuse("no-runtime", `${a.id}${a.action != null ? `'s '${a.action}'` : ""} was handled by main's behaviour '${name}', carried by translation; the authority doesn't run it`, `re-install it as script:${name} and give ${a.id} a reaction that runs it`); }
   }
-  if (a.action == null && !offers.length) refuse("no-action", `${a.id} has nothing to use: it offers no actions`, "inspect shows what a thing offers; a builder gives it reactions, or a seat (a socket child carrying a station)");
-  const mine = a.action == null ? offersFor(ctx.st, a.id, ctx.actor).canDo : offers;
+  // without an action, only what you're told it offers: a secret action (hint: false) runs only when it is named
+  if (a.action == null && !told().length) refuse("no-action", `${a.id} has nothing to use: it offers no actions`, "look shows what a thing offers; a builder gives it reactions, or a seat (a socket child carrying a station)");
+  const mine = a.action == null ? offersFor(ctx.st, a.id, ctx.actor).canDo.filter((x) => told().includes(x)) : offers;
   if (a.action == null && mine.length > 1) refuse("no-action", `${a.id} offers ${mine.length} things to do: say which`, `it offers: ${mine.join(", ")} (use {id: '${a.id}', action: '${mine[0]}'})`, { offers: mine });
-  const action = a.action ?? mine[0] ?? offers[0];
+  const action = a.action ?? mine[0] ?? told()[0];
   ctx.action = action;
-  if (!offers.includes(action)) refuse("no-action", `${a.id} doesn't '${action}'`, `it offers: ${offers.join(", ") || "nothing"}`, { didYouMean: guess(action, offers) });
+  if (!offers.includes(action)) refuse("no-action", `${a.id} doesn't '${action}'`, `it offers: ${told().join(", ") || "nothing"}`, { didYouMean: guess(action, told()) });
   const socks = bodySockets(ctx.st, a.id).filter((x) => x.body.action === action);
   if (socks.length && !e.c.reactions?.[action]) {
     const may = (x) => !x.body.who || admits(ctx.st, ctx.asker ?? ctx.actor, x.body.who);
     const socket = a.args?.socket;
     if (socket != null) { const named = socks.find((x) => x.slot === socket);
       if (!named) refuse("no-action", `${a.id} has no '${action}' socket called '${socket}'`, `its ${action} sockets: ${socks.map((x) => x.slot).join(", ")}`, { didYouMean: guess(String(socket), socks.map((x) => x.slot)) });
-      if (!may(named)) refuse("rights", `only a ${named.body.who} may ${action} ${a.id} (${socket})`, "ask someone who can"); }
+      if (!may(named)) refuse("rights", `only ${whoWords(named.body.who)} may ${action} ${a.id} (${socket})`, "ask someone who can"); }
     const ok = socks.filter(may);
-    if (!ok.length) refuse("rights", `only a ${socks[0].body.who} may ${action} ${a.id}`, "ask someone who can");
+    if (!ok.length) refuse("rights", `only ${whoWords(socks[0].body.who)} may ${action} ${a.id}`, "ask someone who can");
     const taken = (x) => (ctx.w ? occupantOn(ctx.w, ctx.st, x.id, ctx.actor) : null);
     const pick = socket != null ? ok.find((x) => x.slot === socket) : ok.find((x) => !taken(x)) ?? ok[0];
-    { const t = taken(pick); if (t) refuse("occupied", `${t.who ? said(t.who) : t.thing} ${t.who ? "sits" : "is"} in ${pick.host}'s ${pick.slot}${socket == null && ok.length > 1 ? `, and its other ${action} sockets are taken too` : ""}`, "one body per socket: wait till it's free, or pick another (args: {socket})", t.who ? { by: t.who } : { thing: t.thing }); }
+    { const t = taken(pick); if (t) refuse("occupied", `${t.who ? said(t.who) : idSaid(t.thing)} ${t.who ? "sits" : "is"} in ${pick.host}'s ${pick.slot}${socket == null && ok.length > 1 ? `, and its other ${action} sockets are taken too` : ""}`, "one body per socket: wait till it's free, or pick another (args: {socket})", t.who ? { by: t.who } : { thing: t.thing }); }
     let near = false;
     if (ctx.w) { const me = ctx.w.presence.bodies?.[ctx.actor], cur = occupantOf(ctx.w, ctx.st, ctx.actor);
       const from = cur && ctx.st.entities[cur.to] ? worldT(ctx.st, cur.to).pos : Array.isArray(me?.at) ? me.at : null;
@@ -92,8 +114,11 @@ function buildUse(ctx, a) {
         setOp(t, "transform", unitTransform({ pos: home.pos.slice(), q: (home.q ?? [0, 0, 0, 1]).slice(), scale: homeScale(ctx.st, t, home) })));
       sent.push(t); ctx.refs.add(t); }
     ctx.cap = { ...ctx.cap, ids: [a.id, ...sent], comps: ["transform", "parent"] };
-    if (skipped.length) ctx.notes.push(...skipped.map((x) => ({ ...x, reset: "skipped" })));
-    if (!ops.length) { const list = skipped.map((x) => `${x.id} (${x.why})`).join(", ");
+    // why a target was skipped (no home, locked, its home parent gone) is how the world is made: a reader without
+    // inspect is told what moved, or the one line
+    if (skipped.length && !CTX.seen) ctx.notes.push(...skipped.map((x) => ({ ...x, reset: "skipped" })));
+    if (!ops.length && CTX.seen) cantRun(a.id, action);
+    if (!ops.length) { const list = skipped.map((x) => `${idSaid(x.id)} (${x.why})`).join(", ");
       if (!skipped.length && !atHome) refuse("nothing-to-reset", `${a.id}'s '${action}' names no targets, so there is nothing to send home`, "someone who may edit it can give it targets (set its reactions); pressing again won't change that");
       if (!skipped.length) refuse("nothing-to-reset", `everything is already home (${atHome === 1 ? "its 1 target" : `all ${atHome} targets`})`, "there is nothing to send home: pressing again won't change that until one of them is moved");
       refuse("nothing-to-reset", `nothing was reset: skipped ${list}${atHome ? `; the rest ${atHome === 1 ? "is" : "are"} already home` : ""}`, "each skip says why; press again once that has changed"); }
@@ -110,8 +135,8 @@ function buildUse(ctx, a) {
     const now = ctx.w.now(), w0 = (2 * Math.PI) / (mo.period ?? 3.5), damp = mo.damp ?? 0;
     const t = mo.t0 != null ? Math.max(0, (now - mo.t0) / 1000) : 0;
     const a0 = (mo.amp ?? 0) * Math.exp(-damp * t), ph = w0 * t + (mo.phase ?? 0);
-    const pv = pivotOf(ctx.st, a.id), sc = worldT(ctx.st, a.id).scale;
-    const L = Math.max(0.2, Math.hypot(pv[0] * sc[0], pv[1] * sc[1], pv[2] * sc[2]));
+    const pv = pivotOf(ctx.st, a.id), sc = worldT(ctx.st, a.id).scale, bob = bobOf(ctx.st, a.id);
+    const L = Math.max(0.2, Math.hypot(...[0, 1, 2].map((i) => (pv[i] - bob[i]) * sc[i])));
     const dw = a.args?.impulse == null && typeof h.angular === "number" ? h.angular : along / L;
     const th = a0 * Math.cos(ph), vel = -a0 * w0 * Math.sin(ph) + dw;
     const amp = Math.min(mo.maxAmp ?? ABSENT_MAX_AMP, Math.hypot(th, vel / w0)), phase = Math.atan2(-(vel / w0), th);
@@ -138,14 +163,15 @@ function buildUse(ctx, a) {
 const objOf = (v) => (v && typeof v === "object" && !Array.isArray(v) && v !== REDACTED ? v : {});
 const barredBy = (e, h) => !!h?.unless && objOf(e.c[toggleOf(h).comp])[h.unless] === true;
 const bodySockets = (st, id) => { const e = st.entities[id]; const host = isSocketC(e?.c) ? e.c.parent?.to : id;
-  return socketsOf(st, host).filter((x) => host === id || x.id === id).map((x) => ({ ...x, slot: x.name, body: bodyOf(x.station) })).filter((x) => x.body); };
+  return socketsOf(st, host).filter((x) => (host === id || x.id === id) && !unseen(x.id)).map((x) => ({ ...x, slot: x.name, body: bodyOf(x.station) })).filter((x) => x.body); };
 const IMPLICIT_OPEN = Object.freeze({ kind: "toggle", component: "openable", field: "open", unless: "locked" });
 function unlockFix(e, id) {
   const q = (x) => JSON.stringify(String(x));
   const unlocks = (h) => (h?.kind === "toggle" && toggleOf(h).comp === "openable" && toggleOf(h).field === "locked" && !barredBy(e, h))
     || (h?.kind === "set" && h.component === "openable" && (h.field === "locked" ? h.value !== true
       : h.field === undefined && !!h.value && typeof h.value === "object" && !Array.isArray(h.value) && h.value.locked !== true));
-  const keys = Object.entries(e.c.reactions ?? {}).filter(([, h]) => unlocks(h)), setsOpen = keys.some(([, h]) => h.kind === "set" && h.field === undefined);
+  // a hint: false key, to a reader without inspect, is a key the door doesn't have (perceive.js reactionsSeen)
+  const keys = Object.entries(e.c.reactions ?? {}).filter(([, h]) => unlocks(h) && !(CTX.seen && h.hint === false)), setsOpen = keys.some(([, h]) => h.kind === "set" && h.field === undefined);
   const may = (h) => { const w = h.who ? whoWords(h.who) : "anyone"; return w === "anyone" ? "" : ` (only ${w} may)`; };
   const first = keys.length ? keys.map(([k, h]) => `use {id: ${q(id)}, action: ${q(k)}} unlocks it${may(h)}`).join("; or ")
     : `someone who may edit it can unlock it: set {id: ${q(id)}, component: "openable", value: {locked: false}, merge: true}`;
@@ -162,7 +188,7 @@ function offersFor(st, id, actor) {
     const socks = h ? [] : bodySockets(st, id).filter((x) => x.body.action === act);
     const may = (who) => !who || admits(st, actor, who);
     const who = h ? h.who : socks.length && !socks.some((x) => may(x.body.who)) ? socks[0].body.who : undefined;
-    if (who && !may(who)) notForYou.push({ action: act, why: `needs ${who}` });
+    if (who && !may(who)) notForYou.push({ action: act, why: `only ${whoWords(who)}` });
     else if (h?.kind === "toggle" && barredBy(e, h)) notForYou.push({ action: act, why: `it is ${h.unless}` });
     else can.push(act); }
   return { canDo: can, ...(notForYou.length ? { notForYou } : {}) };
@@ -216,9 +242,21 @@ function worldHears(w, id, action, by, act, args, held, ran) {
     out.push(activate(w, "@world", name, { on: "use", id, action, ...(args !== undefined ? { args } : {}), ...(held ?? {}), by, seq: act, cause: act })); }
   return out;
 }
-function scriptUse(w, sid, sponsor, cause, u) {
+/** What a script's world.use of `id` reaches in `st`: a part's use goes to its object, as a person's does (authority.js
+ *  UP_TO_OBJECT). */
+const useReach = (st, id) => (typeof id === "string" && st.entities[id] ? objectIn(st, id) : id);
+/** Why a script's scope refuses its use `u` in `st`, or null: scope names what the use reaches, read where it acts. The
+ *  one rule, asked before anything is written (scriptrun, on the state the act's own ops leave) and again as each use
+ *  runs (scriptUse, after earlier uses in the same activation have acted) (scripts-check W1q, W1r). */
+function useScopeWhy(cap, st, u) {
+  const to = useReach(st, u.id); if (cap.ids.includes(to)) return null;
+  return `${cap.key} on ${cap.id} may use only ${cap.ids.join(", ") || "nothing"}, not ${to}${to !== u.id ? ` (${u.id} is a part of it)` : ""}`;
+}
+function scriptUse(w, sid, sponsor, cause, u, cap) {
+  const scope = useScopeWhy(cap, w.state(), u); u = { ...u, id: useReach(w.state(), u.id) };
   const actor = `script:${sid}`, req = { id: u.id, action: u.action, ...(u.args !== undefined ? { args: u.args } : {}) }, out = { id: u.id, action: u.action };
   try {
+    if (scope) refuse("scope", scope, "a script's scope.ids names each object its world.use reaches");
     const probe = buildUse({ st: w.state(), actor, asker: sponsor, w, notes: [], refs: new Set() }, req);
     if (probe.presence) refuse("no-action", `a script can't take a seat: ${u.id}'s '${u.action}' seats a body`, "a seat is a person's presence");
     if (probe.script) { const key = `script:${probe.script}`; const v = w.state().entities[u.id].c[key];
@@ -231,4 +269,4 @@ function scriptUse(w, sid, sponsor, cause, u) {
     worldHears(w, u.id, action, actor, r.act, u.args, null, null); return { ...out, status: "ran", act: r.act };
   } catch (e) { if (!(e instanceof Refusal)) throw e; return { ...out, status: "refused", code: e.code, why: e.reason }; }
 }
-export { USE_VERBS, actionsOf, offersFor, pivotOf, reactionCap, scriptUse, toggleOf };
+export { USE_VERBS, actionsOf, offersFor, pivotOf, reactionCap, scriptUse, toggleOf, useScopeWhy };

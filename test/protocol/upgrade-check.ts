@@ -1,3 +1,4 @@
+// gate: timeout=350
 // test/protocol/upgrade-check.ts — opening an old-format world: the verified backup, the structured refusal, the operator's upgrade.
 // Design: docs/operator/TRANSLATING-OLD-WORLDS.md ("Upgrading from the browser", "Backups").
 //   UB1  an in-place `translate` first copies the whole old world dir to BACKUPS_DIR/<world>-<UTC stamp>/ with SHA256SUMS, every hash verified; the output names it
@@ -10,7 +11,7 @@
 //   US14 …and the browser's world-upgrade request is refused in those words (the reason the splash shows; no browser is opened)
 //   UB9  a translation that fails after its backup (an injected swap failure) names the kept backup, still verified (review L5)
 //   US1  an old-format world's join is refused (close 4005 kept) with refused {code: "old-format", doc, upgrade: "operator-or-owner", operator, may} to an operator's
-//        session; a visitor and a guest get a missing world's world-unavailable (F23, Mica 11-05: only the operator and its owner are told)
+//        session; a signed-in account and a guest get a missing world's world-unavailable (F23, Mica 11-05: only the operator and its owner are told)
 //   US2  world-upgrade-review / world-upgrade from someone who is neither an operator nor its owner: refused as for no world (world-unavailable), nothing written
 //   US3  world-upgrade-review → the dry-run report and its hash (the CLI's), nothing written
 //   US4  world-upgrade with a stale hash is refused (both hashes, and the browser's remedy: review again), nothing written
@@ -23,7 +24,7 @@
 //   US10 its owner bound by main's records (the grant's sub) may upgrade it: the join says may, owner "bound"; the review and upgrade run, the log says how; they join as owner
 //   US11 an owner main recorded no account for may upgrade it by name (owner "name", provisional), said in the replies and the log; the report's claim binds that owner to them, and they join as owner
 //   US12 a signed-in account of another name may not: the join and the review say world-unavailable, nothing written
-//   US13 a malformed world-upgrade (approved not 64 hex) spends no rate slot; a visitor asking about no such world is told world-unavailable (review L3; F23)
+//   US13 a malformed world-upgrade (approved not 64 hex) spends no rate slot; a signed-in account asking about no such world is told world-unavailable (review L3; F23)
 //   US15 a non-owner's requests are rate-limited before the owner check runs (review full-260 L2)
 //   UD   the doc's "Upgrading a main-era server" (R 10-27), run as written: /whoami names your account; after an upgrade the
 //        operator's whois, then operator-repair set/delete, give the world to the right account (nobody is locked out)
@@ -38,7 +39,7 @@ import { isWorldDir } from "../../server/livehost.ts";
 import { backupWorld } from "../../server/backups.ts";
 import { bootNotice } from "../../server/oldworlds.ts";
 import { helloOf } from "../../shared/protocol/hello.js";
-import { scratchState } from "../harness/harness.ts";
+import { scratchState, startServer } from "../harness/harness.ts";
 
 const root = scratch("upgrade");
 let pass = 0, fail = 0;
@@ -131,8 +132,6 @@ function linkedWorld(name: string) { const real = oldWorld(name); const to = pat
   ok(r.code !== 0 && !/report-hash/.test(r.out) && d.code === 0 && /report-hash/.test(d.out), "UB8 after `--` nothing is a flag: `-- --dry-run` is a (refused) name, not a dry run; `-- porch3` is the world", { r: r.out.slice(-200), d: d.code }); }
 
 // ================= US: the join refusal and the operator's upgrade, on a real server =================
-async function freePort(from: number) { for (let p = from; p < from + 200; p++) { if (p === 8968 || p === 8970) continue;
-  const free = await new Promise((res) => { try { const s = Bun.listen({ hostname: "0.0.0.0", port: p, socket: { data() {} } }); s.stop(true); res(true); } catch { res(false); } }); if (free) return p; } throw new Error("no free port"); }
 const OP = "a".repeat(64), VIS = "b".repeat(64), OP2 = "c".repeat(64), OP3 = "d".repeat(64), ANN = "e".repeat(64), BO = "f".repeat(64), OP4 = "9".repeat(64), NOB = "8".repeat(64);
 const sf = path.join(root, "sessions.json");
 const AGTOK = path.join(root, "tokens.json"); fs.writeFileSync(AGTOK, JSON.stringify({ "tok-ag": { id: "Ag" } }));   // US7's agent, an operator
@@ -144,12 +143,11 @@ fs.writeFileSync(sf, JSON.stringify({ [OP]: { sub: "human:test:op", name: "Opal"
   [BO]: { sub: "human:test:bo", name: "Robert", scopes: ["worlds:join"], exp: Date.now() + 3600_000 },
   [OP4]: { sub: "human:test:op4", name: "Oren", scopes: ["worlds:join"], exp: Date.now() + 3600_000 },
   [NOB]: { sub: "human:test:nob", name: "Nobody", scopes: ["worlds:join"], exp: Date.now() + 3600_000 } }), { mode: 0o600 });
-const port = await freePort(9440); const slog = path.join(root, "server.log");
-const proc = Bun.spawn(["bun", "server/server.ts"], { cwd: ENGINE, env: { ...process.env, PORT: String(port), WORLDS_DIR: W, ...scratchState(OPT), BACKUPS_DIR: "", SKIP_OPT_SWEEP: "1", TRUST_NAMES: "1",
-  BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0", JOIN_TOKEN: "", SERVER_OPERATORS: "human:test:op,human:test:op2,human:test:op3,human:test:op4,agent:token:ag", SESSIONS_PATH: sf, AGENT_TOKENS_PATH: AGTOK, EIDO_FLIGHT_REHEARSAL: "" }, stdout: Bun.file(slog), stderr: Bun.file(slog + ".err") });
-process.on("exit", () => { try { proc.kill(); } catch {} });
-if (!(await tryUntil("the server answers /worlds", async () => (await fetch(`http://127.0.0.1:${port}/worlds`, { signal: AbortSignal.timeout(1000) })).ok, { ms: 115_000, step: 150 })))
-  { console.log(`  FAIL the server didn't come up: ${fs.existsSync(slog + ".err") ? fs.readFileSync(slog + ".err", "utf8").slice(-500) : ""}`); process.exit(1); }
+const srv = await startServer({ ...process.env, WORLDS_DIR: W, ...scratchState(OPT), BACKUPS_DIR: "", SKIP_OPT_SWEEP: "1", TRUST_NAMES: "1",
+  BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0", JOIN_TOKEN: "", SERVER_OPERATORS: "human:test:op,human:test:op2,human:test:op3,human:test:op4,agent:token:ag", SESSIONS_PATH: sf, AGENT_TOKENS_PATH: AGTOK, EIDO_FLIGHT_REHEARSAL: "" },
+  root, { from: 9440, probe: "/worlds", ms: 115_000, cwd: ENGINE, tag: "server" });
+const { port, logPath: slog } = srv;
+if (srv.dead) { console.log(`  FAIL the server didn't come up: ${fs.existsSync(srv.errPath) ? fs.readFileSync(srv.errPath, "utf8").slice(-500) : ""}`); process.exit(1); }
 /** a socket (with a session cookie or none): its messages, a send, and the close */
 async function sock(sid: string | null) {
   const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`, sid ? { headers: { cookie: `ew_sess=${sid}` } } as any : undefined); const msgs: any[] = []; let closed: any = null;
@@ -174,13 +172,13 @@ const attic = oldWorld("attic"); const atticBefore = tree(attic);
   const nv = await joinOld(VIS, "no-such-attic"), na = await joinOld(null, "no-such-attic");
   const gone = (r: any, n: any) => r.closed?.code === 4005 && r.closed.reason === "world-unavailable" && r.err?.code === "world-unavailable" && !r.err.refused
     && JSON.stringify({ ...r.err, error: r.err.error.replace("attic", "W") }) === JSON.stringify({ ...n.err, error: n.err.error.replace("no-such-attic", "W") }) && n.closed?.code === 4005;
-  ok(want(o, true) && gone(v, nv) && gone(a, na), "US1 an old-format world's join: the operator's session gets close 4005 and refused {code: 'old-format', doc, upgrade: 'operator-or-owner', operator, may: true}; a signed-in visitor (not its owner) and a guest get a missing world's answer, world-unavailable (F23, Mica 11-05)", { v, a, o, nv });
+  ok(want(o, true) && gone(v, nv) && gone(a, na), "US1 an old-format world's join: the operator's session gets close 4005 and refused {code: 'old-format', doc, upgrade: 'operator-or-owner', operator, may: true}; a signed-in member (not its owner) and a guest get a missing world's answer, world-unavailable (F23, Mica 11-05)", { v, a, o, nv });
 }
 { const r1 = await ask(VIS, "world-upgrade-review", { world: "attic" }), r2 = await ask(null, "world-upgrade", { world: "attic", approved: "0".repeat(64) });
   const n1 = await ask(VIS, "world-upgrade-review", { world: "no-such-attic" }), n2 = await ask(null, "world-upgrade", { world: "no-such-attic", approved: "0".repeat(64) });
   const asMissing = (r: any, n: any) => r.ok === false && r.refused?.code === "world-unavailable" && r.refused.reason === n.refused?.reason?.replace("no-such-attic", "attic") && !r.report;
   ok(asMissing(r1, n1) && asMissing(r2, n2) && same(tree(attic), atticBefore) && backupsOf("attic").length === 0,
-    "US2 world-upgrade-review / world-upgrade from someone who is neither an operator nor its owner (a signed-in visitor, a guest): refused as for a world that isn't there (world-unavailable, F23), no report, nothing written", { r1, r2, n1 });
+    "US2 world-upgrade-review / world-upgrade from someone who is neither an operator nor its owner (a signed-in account, a guest): refused as for a world that isn't there (world-unavailable, F23), no report, nothing written", { r1, r2, n1 });
 }
 let reviewed = "";
 { const r = await ask(OP, "world-upgrade-review", { world: "attic" }); reviewed = r.hash ?? "";
@@ -241,7 +239,7 @@ const byOwner = async (sid: string, world: string, id: string) => { const j = aw
   for (let k = 0; k <= RATE_N; k++) seen.push((await ask(OP4, "world-upgrade", { world: "cellar", approved: "nope" })).refused?.code);
   const after = await ask(OP4, "world-upgrade-review", { world: "cellar" }), none = await ask(VIS, "world-upgrade-review", { world: "nowhere-at-all" });
   ok(seen.every((x) => x === "shape") && after.ok === true && none.refused?.code === "world-unavailable" && none.refused.reason === "No accessible world named nowhere-at-all.",
-    "US13 RATE_N+1 malformed world-upgrades (approved not a hash) are each refused 'shape' and spend no rate slot (the next review runs); a visitor asking about a world that doesn't exist is told world-unavailable (F23: as an old world they may not upgrade)", { seen, after: after.ok ?? after.refused, none: none.refused }); }
+    "US13 RATE_N+1 malformed world-upgrades (approved not a hash) are each refused 'shape' and spend no rate slot (the next review runs); a signed-in account asking about a world that doesn't exist is told world-unavailable (F23: as an old world they may not upgrade)", { seen, after: after.ok ?? after.refused, none: none.refused }); }
 { const r = await ask(OP4, "world-upgrade-review", { world: "rafters" }), u = r.ok ? await ask(OP4, "world-upgrade", { world: "rafters", approved: r.hash }, 120_000) : r;
   ok(u.ok === false && u.refused?.code === "refused" && /extra\/shared is a link .*replaced by the file it points to/.test(u.refused.reason) && !isWorldDir(rafters),
     "US14 the browser's world-upgrade request for a world holding a link is refused in the boot notice's words (the reason the splash shows)", u.refused ?? u); }
@@ -288,7 +286,7 @@ const byOwner = async (sid: string, world: string, id: string) => { const j = aw
     "UD3 the doc's calls, as written: a main-era owner (a name) comes over as an imported identity; Ann signed in is a newcomer (builder: main's default, translate-v1@24); whois finds both; operator-repair set gives Ann the world, delete clears the imported name's role",
     { up: up.out.slice(-200), calls, before, found: found.reply, give: g, drop: x });
 }
-try { proc.kill(); } catch {}
+await srv.close();
 
 console.log(`[upgrade-check] ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

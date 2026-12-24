@@ -3,6 +3,7 @@
 //   IM-I1   the approval act is written inside translate: every change's cause is the act it answers
 //   IM-I25  the writer refuses an approval (validly countersigned) of a report that isn't this log's
 //   IM-I34  the dry-run report counts the renames the real run makes (and its hash is the writer's)
+//   IM-P1   a translated world declares object roots at its founding (R 12-10), and every old thing is an object: each carries object-root
 //   IM-I6   a v1 ban (lowercased by the v1 fold) lands on the person the grant named: held by pretrans-check K22, no row here
 //   IM-I6b  …and two different names stay two people: v1 kept roles and acts under the exact name (Ann / ann. / ann_ /
 //           A.N.N, two emoji, Ann and ann with two accounts); a lowered ban key that two names share stays its own
@@ -61,6 +62,7 @@ const { isMinted, directoryFor } = await import("../../server/directory.ts");
 const { bindIdentity } = await import("../../tools/operator/operator-bind.ts");
 const { HN_ISS } = await import("../../server/auth.ts");
 const { emptyState: v1Empty, foldEntry: v1Fold } = await import("../../tools/import-v1/fold.js");
+const FEAT = await import("../../shared/protocol/features.js");
 
 const { ok, done } = suite("importer-check", { cap: 600 });
 const row = (what: string, fn: () => void) => { try { fn(); } catch (e) { ok(false, what, `threw: ${e?.stack ?? e}`); } };
@@ -91,6 +93,17 @@ const BASIC = [
   { actor: "Bob", verb: "say", args: { text: "hello" } },
   { actor: "Ann", verb: "place", args: { id: "table", pos: [2, 0, 2] } }];
 
+// ---- IM-P1: a translated world is a new world, so it declares object roots at its founding, and each old thing is an object (R 12-10) ----
+row("IM-P1", () => {
+  const { featureDecision, KNOWN_FEATURES, OBJECT_ROOTS } = FEAT;
+  const w = oldWorld(BASIC); const { hash } = W1.reportV1World(w.src, { name: "new" });
+  W1.translateV1World(w.src, w.dest, { approval: approvalFor(w, hash) });
+  const L = linesOf(w.dest), d = featureDecision(L, KNOWN_FEATURES), st = fold(L);
+  const things = Object.keys(st.entities ?? {}).filter((k) => k !== "@world");
+  ok(JSON.stringify(L[0].body.requires) === JSON.stringify([OBJECT_ROOTS]) && d.declaredAt[OBJECT_ROOTS] === 0 && !d.unsupported && st.status === "ok" && things.length > 0 && things.every((k) => st.entities[k].c["object-root"] !== undefined),
+    "IM-P1 a translated world's genesis declares object roots (eidoverse:object-root@1), and every old thing comes across as an object of its own (its object-root)", { things: things.map((k) => [k, st.entities[k].c["object-root"]]), requires: L[0].body.requires, status: st.status });
+});
+
 // ---- IM-I1, IM-I25, IM-I34: the approval and the report it binds ----
 row("IM-I1", () => {
   const w = oldWorld(BASIC); const { hash } = W1.reportV1World(w.src, { name: "new" });
@@ -112,11 +125,11 @@ row("IM-I25", () => {
   ok(!threw(() => W1.translateV1World(w.src, w.dest, { approval: approvalFor(w, good) })), "IM-I25 …and the approval of this log's report translates (control)");
 });
 row("IM-I34", () => {
-  const L = [BASIC[0], { actor: "world", verb: "grant", args: { id: "ann", role: "owner" } }, { actor: "ann", verb: "spawn", args: { id: "cup", lib: "c.glb", pos: [0, 0, 0] } }, { actor: "bob", verb: "say", args: { text: "hi" } }];
+  const L = [BASIC[0], { actor: "world", verb: "grant", args: { id: "ann", role: "owner" } }, { actor: "ann", verb: "spawn", args: { id: "cup", lib: "c.glb", pos: [0, 0, 0] } }, { actor: "ann", verb: "say", args: { text: "hey" } }, { actor: "bob", verb: "say", args: { text: "hi" } }];
   const w = oldWorld(L); const rep = W1.reportV1World(w.src, { name: "new" });
   const r = W1.translateV1World(w.src, w.dest, { approval: approvalFor(w, rep.hash) });
   ok(rep.report.actorsRenamed === r.stats.renamed && r.stats.renamed === 2 && W1.reportV1World(w.src, { name: "new" }).hash === rep.hash,
-    "IM-I34 the dry-run report counts the renames the real run makes (every person becomes an identity), and its hash is stable", { report: rep.report.actorsRenamed, real: r.stats.renamed });
+    "IM-I34 the dry-run report counts unique renamed actors (not entries), and its hash is stable (D-190)", { report: rep.report.actorsRenamed, real: r.stats.renamed });
 });
 
 // ---- IM-I6b, IM-I9, IM-I5: one person, one identity (IM-I6's ban case is pretrans-check K22) ----
@@ -130,7 +143,7 @@ row("IM-I6b", () => {
   const a = run([G("Ann", "owner", "human:discord:111"), G("ann.", "visitor")]);
   const ids = Object.keys(a.c).filter((k) => k.startsWith("roles:")).map((k) => k.slice(6));
   const ann = ids.find((i) => a.nameOf(i) === "Ann"), dot = ids.find((i) => a.nameOf(i) === "ann.");
-  ok(a.r.identities === 2 && ann && dot && a.roleOf(ann) === "owner" && a.roleOf(dot) === "member", "IM-I6b Ann (owner, an account) and a later grant to 'ann.' are two people: Ann stays owner", { n: a.r.identities, roles: ids.map((i) => [a.nameOf(i), a.roleOf(i)]) });
+  ok(a.r.identities === 2 && ann && dot && a.roleOf(ann) === "owner" && a.roleOf(dot) === "basic", "IM-I6b Ann (owner, an account) and a later grant to 'ann.' are two people: Ann stays owner", { n: a.r.identities, roles: ids.map((i) => [a.nameOf(i), a.roleOf(i)]) });
   const b = run([G("Ann", "owner", "human:discord:111"), S("Ann", "p1"), S("ann_", "p2"), S("A.N.N", "p3")]);
   ok(b.r.identities === 3 && new Set([b.actor("p1"), b.actor("p2"), b.actor("p3")]).size === 3 && b.subsOf(b.actor("p1")!).includes("human:discord:111") && !b.subsOf(b.actor("p2")!).length,
     "IM-I6b acts by 'ann_' and 'A.N.N' are not Ann's: three names, three people", { n: b.r.identities, p: [b.actor("p1"), b.actor("p2"), b.actor("p3")] });

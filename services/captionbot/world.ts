@@ -1,4 +1,4 @@
-// The world client: joins EMBODIED (a visitor is enough) as an identity the
+// The world client: joins EMBODIED (any role that may join is enough) as an identity the
 // screen names in its `captioners {ids}` (whoever may edit the screen sets
 // that), and sends one door `caption` request per final line. It reads the
 // stage cue (a `stage` component on the screen) off its own fold of the
@@ -154,7 +154,7 @@ export class WorldClient {
         refusedWith = refusalWords(msg);
         this.onError(refusedWith);
       } else if (msg.type === 'log') {
-        const r = this.replica.ingest(msg.entries ?? [], msg.from ?? -1, msg.names);
+        const r = this.replica.ingest(msg.entries ?? [], msg.from ?? -1, msg.names, msg.after);
         if (r.resync) { this.ws?.close(); return; }   // a gap: rejoin for a fresh cut (onclose reconnects)
         const sp = this.screen()?.stage?.speaker;
         if (sp !== this.stageSpeaker) { this.stageSpeaker = sp; this.log(`stage cue: speaker = ${sp ?? '(none)'}`); }

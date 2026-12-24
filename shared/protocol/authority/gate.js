@@ -6,8 +6,9 @@ import * as R from "../roles.js";
 const { lockWord } = R;
 import { unNegZero } from "../round.js";
 import { CTX, UP } from "./ctx.js";
-import { refuse, said } from "./refuse.js";
-import { FOLLOW_UP, IMPORTED_ONLY, isE, lockedC, opsQuiet } from "./storage.js";
+import { Refusal, cantRun, idSaid, refuse, said, unseen } from "./refuse.js";
+import { FOLLOW_UP, IMPORTED_ONLY, carryRoots, copiedPrevOf, isE, lockedC, markCopiedPrev, opsQuiet } from "./storage.js";
+import { featureOfOp, undeclared, worldDeclares } from "../features.js";
 import { ancestors } from "./math.js";
 import { socketRules, actionRules } from "./sockets.js";
 import { RANK, admits, backward, creatorOf, effective, lastSetterOf, lockStrength, may, ownersOf, rankOf, roleOf, wcOf } from "./rights.js";
@@ -15,8 +16,9 @@ import { whoWords } from "../roles.js";
 import { installCheck, particlesCheck, pauseOnly, pausedBy, scriptRights, sponsorOf } from "./scripts.js";
 import { vacateWhy, vacatesFor } from "./occupants.js";
 import { capacityCheck } from "./capacity.js";
-import { colliderRules, restCheck, valueCheck, zoneRules } from "./checks.js";
+import { colliderRules, restCheck, valueCheck, writtenRoles, zoneRules } from "./checks.js";
 const guess = (...a) => UP.guess(...a);
+const guessThing = (...a) => UP.guessThing(...a);
 const occupyRights = (...a) => UP.occupyRights(...a);
 const serverWritten = (...a) => UP.serverWritten(...a);
 
@@ -43,7 +45,7 @@ function rateCheck(w, actor, kind = "act", extra = 0) {
   if (kind === "say" ? r.says >= RATE.says : r.acts >= RATE.n) refuse("rate", `${said(actor)} has made ${kind === "say" ? r.says : r.acts} ${kind === "say" ? "says" : "entries"} in ${RATE.ms / 1000} s`, kind === "say" ? "slow down" : `wait until the oldest of them is ${RATE.ms / 1000} s old (a batch is refused until then too); after that a batch {requests} counts as one`);
   if (r.bytes + extra > cap) refuse("rate", `${said(actor)} has written ${Math.round(r.bytes / 1024)} KiB in ${RATE.ms / 1000} s${extra ? `, and this would make it ${Math.round((r.bytes + extra) / 1024)} KiB` : ""} (at most ${cap / 1024} KiB)`, "slow down; keep values small (a script's source or an effect goes through upload {text|effect})");
 }
-const forkCopyAct = (e) => e?.kind === "request" && e.verb === "fork-copy" && !e.body?.refused;
+const forkCopyAct = (e) => e?.kind === "request" && e.verb === "fork-copy";
 const copiedByFork = (w, e) => forkCopyAct(e) || (e.kind === "change" && forkCopyAct(w.entries[e.cause]));
 function writeRateOf(w, actor, ms) {
   const now = w.now(); let acts = 0, says = 0, bytes = 0;
@@ -52,11 +54,38 @@ function writeRateOf(w, actor, ms) {
     if (!isE(e) || e.actor !== actor || copiedByFork(w, e)) continue;
     if (e.kind === "request") acts++; else if (e.kind === "say") says++;
     bytes += bytesOf(e); }
-  return { acts, says, bytes };
+  const refused = refusedIn(w, actor, now, ms);
+  return { acts: acts + refused, says, bytes: bytes + refused * REFUSED_BYTES };
+}
+/** Refused writes cost their asker rate as their log entries did, but nothing is logged (authority.js noteRefusal): their
+ *  times are kept in memory, per world and asker, as long as the window. A restart forgets them, as it does every window.
+ *  A refusal past the limit isn't counted (it would have found no room in the log either). */
+const REFUSED_BYTES = 256;
+function refusedIn(w, actor, now, ms) {
+  const ts = w.refusedAt?.get(actor); if (!ts) return 0;
+  while (ts.length && now - ts[0] > ms) ts.shift();
+  if (!ts.length) w.refusedAt.delete(actor);
+  return ts.length;
+}
+function countRefused(w, actor) {
+  if (w.leaving === actor || CTX.forking) return;
+  const RATE = w.rate ?? RATE_DEFAULT, r = writeRateOf(w, actor, RATE.ms), cap = w.kindOf?.(actor) === "anon" ? RATE.anonBytes : RATE.bytes;
+  if (r.acts >= RATE.n || r.bytes + REFUSED_BYTES > cap) return;
+  const m = (w.refusedAt ??= new Map()); let ts = m.get(actor); if (!ts) m.set(actor, ts = []);
+  ts.push(w.now());
 }
 export const REPAIR_COMP = (c) => c === "access" || c === "default-role" || c === "role-defs" || (typeof c === "string" && c.startsWith("roles:"));
 const operatorRepairs = (who, op) => !!CTX.operator && CTX.operator === who.actor && !who.cap && op.id === "@world" && REPAIR_COMP(op.comp) && (op.op === "set" || op.op === "delete");
+/** To a reader without inspect, a handler's writes that admit refuses answer one line, whatever refused them: the reason
+ *  (a rule a reset would break, a lock, a thing in flight, its author's rights) tells what the handler writes and what it
+ *  meets, which is how the world is made. A rate refusal is about the reader, and goes as it is. */
 function admit(w, st, who, ops) {
+  if (who.cap?.kind !== "reaction" || !CTX.seen) return admitAll(w, st, who, ops);
+  try { return admitAll(w, st, who, ops); }
+  catch (e) { if (!(e instanceof Refusal) || e.code === "rate") throw e;
+    cantRun(who.cap.ids[0], who.cap.action); }
+}
+function admitAll(w, st, who, ops) {
   const { actor, cap } = who;
   if (rated(cap)) rateCheck(w, actor);
   if (!ops.length) refuse("nothing", "that changes nothing", "");
@@ -70,16 +99,19 @@ function admit(w, st, who, ops) {
   ops.forEach((raw, i) => {
     const { op: word, ...rest } = raw; const op = { op: word, ...shapeOneOrRefuse(word, rest, i) };
     const fu = raw[FOLLOW_UP] === true; if (fu) fuOps.add(op);
+    if (op.op === "set") markCopiedPrev(op, copiedPrevOf(raw) ?? st.entities[op.id]?.c?.[op.comp]);
     if ("value" in op) op.value = unNegZero(op.value);
+    if (op.op === "set" && "value" in op) op.value = writtenRoles(op.id, op.comp, op.value);
     if (!CTX.forking && op.op === "set" && op.comp === "parent" && op.value && typeof op.value === "object" && !Array.isArray(op.value) && "order" in op.value) { const { order: _o, ...rest } = op.value; op.value = rest; }
-    const at = `${op.id}${op.comp !== undefined ? "." + op.comp : ""}`;
+    // a handler's write to a thing its user can't perceive names it as refuse.js idSaid does
+    const at = unseen(op.id) ? `something${op.comp !== undefined ? "'s " + op.comp : ""}` : `${op.id}${op.comp !== undefined ? "." + op.comp : ""}`;
     if ("value" in op) { try { checkIJSON(op.value); } catch (x) { refuse("shape", `${at}: the value isn't I-JSON (${x.code} ${x.detail})`, "finite numbers, integers within 2^53, no -0"); }
       const vb = utf8Len(jcs(op.value)); if (vb > 65536) refuse("too-big", `${at} is ${vb} bytes; the authority keeps values to 64 KiB (65,536 bytes) at most`, "keep values small; a script's source or an effect goes through upload {text|effect}"); }
     const e = s.entities[op.id];
     if (word === "create") { if (e) refuse("exists", `'${op.id}' already exists`, "choose another id, or leave id out and the authority mints one");
       if (PERSON_ID.test(op.id)) refuse("shape", `'${op.id}' is shaped like a person's identity (u- + 20 or 24 characters): a thing can't wear one, or a reference to it could mean either`, "choose another id, or leave id out and the authority mints one");
       if ((w.everIds().has(op.id) && !who.restores?.has(op.id)) || made.has(op.id)) refuse("reused", `'${op.id}' existed before in this world; an id is never reused`, "choose another id, or leave id out and the authority mints a fresh one"); }
-    else if (!e) refuse("not-found", `no thing called '${op.id}'`, "look lists what's here", { didYouMean: guess(op.id, Object.keys(s.entities)) });
+    else if (!e) refuse("not-found", `no thing called '${op.id}'`, "look lists what's here", { didYouMean: guessThing(op.id, s) });
     else if (op.op === "delete" && op.comp === undefined && op.id === "@world") refuse("world", "@world can't be deleted", "§2: delete or change its components instead (owners only)");
     else if (op.op === "delete" && op.comp !== undefined && !(op.comp in e.c)) refuse("not-found", `${op.id} has no ${op.comp}`, `it has: ${Object.keys(e.c).join(", ")}`);
     else if (op.op === "set" && !("value" in op)) refuse("shape", `set ${at} needs a value`, "");
@@ -108,7 +140,7 @@ function admit(w, st, who, ops) {
   occupyRights(w, st, s, who, role, norm.filter((o) => !fuOps.has(o)), made);
   const vacate = CTX.forking ? [] : vacatesFor(w, st, who, norm);
   capacityCheck(w, st, s, who, norm);
-  for (const op of norm) if (op.op === "set") valueCheck(s, op, { carry: CTX.forking, now: w.now() });
+  for (const op of norm) if (op.op === "set") valueCheck(s, op, { carry: CTX.forking, now: w.now(), prev: copiedPrevOf(op) ?? null });
   { const bad = socketRules(s, new Set(norm.map((o) => o.id)), st); if (bad) { const { code, reason, fix, ...rest } = bad; refuse(code, reason, fix, rest); } }
   if (!CTX.forking) { const bad = actionRules(s, new Set(norm.map((o) => o.id))); if (bad) { const { code, reason, fix, ...rest } = bad; refuse(code, reason, fix, rest); } }
   if (!CTX.forking) { const bad = zoneRules(s, new Set(norm.map((o) => o.id))); if (bad) refuse(bad.code, bad.reason, bad.fix); }
@@ -120,7 +152,11 @@ function admit(w, st, who, ops) {
     refuse("scope", `${cap.key} may create only inside its subtree; ${id} isn't under ${cap.ids[0]}`, "give it parent {to: <an entity in the scope>} in the same batch");
   if (ownersOf(st).length && !ownersOf(s).length && s.entities["@world"]?.c?.["keep-owner"] !== false) refuse("last-owner", "that would leave this world with no owner", "§7: add the new owner's role first (set {id: '@world', component: 'roles:<them>', value: {role: 'owner'}}), then change yours");
   if (cap?.kind === "rest") restCheck(w, cap, s);
-  return new Admitted(who, norm, s, vacate.map((u) => ({ who: u.who, vacated: true, socket: u.socket, why: vacateWhy(u) })), vacate,
+  { const uses = [...new Set(norm.map(featureOfOp).filter(Boolean))];   // a feature's field is used only once the world declares it
+    const missing = uses.filter((f) => !worldDeclares(w, f));
+    if (missing.length) { const u = undeclared(missing); refuse("unsupported-feature", u.reason, u.fix, { features: missing }); } }
+  carryRoots(st, s, norm);
+  return new Admitted(who, norm, s, vacate.map((u) => ({ who: u.who, vacated: true, socket: u.socket, why: vacateWhy(u, idSaid) })), vacate,
     norm.flatMap((o, i) => (fuOps.has(o) ? [i] : [])));
 }
 function lockCheck(w, st, who, role, k, op, at) {
@@ -132,10 +168,10 @@ function lockCheck(w, st, who, role, k, op, at) {
   const by = lastSetterOf(w, k, "lock"); const whose = by && !by.deleted ? ` (locked by ${said(by.by)} at ${by.seq})` : "";
   const what = k === op.id ? `${op.id} is locked${whose}, so ${at} can't change` : `${op.id} is attached to ${k}, which is locked${whose}, so ${at} can't change`;
   const fix = CTX.through && who.cap ? `only your own edits can go through a lock, not a handler, a held thing or a script acting for you. To lift the lock, ask someone who may unlock it; the request: delete {id: '${k}', component: 'lock'}`
-    : below ? `this lock can be lifted by ${lockWord(strength, wcOf(st))}, and you are ${role}. To unlock it, ask someone at that rank or above who may edit the thing; the request: delete {id: '${k}', component: 'lock'}`
+    : below ? `this lock can be lifted by ${lockWord(strength, wcOf(st))}, and you hold ${R.roleWords(wcOf(st), role)}. To unlock it, ask someone at that rank or above who may edit the thing; the request: delete {id: '${k}', component: 'lock'}`
     : mayUnlock ? `send the same request with throughLock: true, or unlock it first: delete {id: '${k}', component: 'lock'}. A lock stops accidents; history shows who lifted it`
     : who.cap ? `this request can't act through the lock. To lift the lock, ask someone who may unlock it; the request: delete {id: '${k}', component: 'lock'}`
-    : `you are ${role}, and unlocking this needs ${miss === "build" ? "the build permission" : needWords(miss)} here; the request: delete {id: '${k}', component: 'lock'}`;
+    : `you hold ${R.roleWords(wcOf(st), role)}, and unlocking this needs ${miss === "build" ? "the build permission" : needWords(miss)} here; the request: delete {id: '${k}', component: 'lock'}`;
   refuse("locked", what, fix, { lock: k, rank: strength, ...(by && !by.deleted ? { by: by.by } : {}), mayLift: mayUnlock });
 }
 function lockLevelCheck(w, st, s, who, op, at) {
@@ -162,7 +198,7 @@ const needOf = (op) => {
   const base = String(op.comp ?? "").split(":")[0];
   if (base === "blueprints" || GROUND.has(base)) return "build";
   if (base === "assets") return "generate";
-  if (R.EDIT_WORLD_PERMISSION && (WORLD_LOOK.has(base) || base === "terrain-paint")) return "editWorld";
+  if (WORLD_LOOK.has(base) || base === "terrain-paint") return "editWorld";
   if (base === "roles") return "grant";
   return "owner";
 };
@@ -192,7 +228,7 @@ function rights(w, st, s, who, role, op, at, made, pause) {
   if (!cap) {
     if (pause && may(st, actor, "pauseScripts")) return;
     const n = lacks(w, st, actor, op, made); if (!n) { if (needOf(op) === "grant") grantCheck(w, st, s, actor, op, at); return; }
-    refuse("rights", `changing ${at} needs ${needWords(n)}; you are ${role}`, n === "owner" ? "ask the world's owner; help shows your role and permissions; say {text, to: <owner>} reaches them" : `ask a moderator or an owner for ${n}; help shows your role and permissions`, { needs: n });
+    refuse("rights", `changing ${at} needs ${needWords(n)}; you hold ${R.roleWords(wcOf(st), role)}`, n === "owner" ? "ask the world's owner; help shows your role and permissions; say {text, to: <owner>} reaches them" : `ask a moderator or an owner for ${n}; help shows your role and permissions`, { needs: n });
   }
   if (cap.kind === "script") {
     if (op.id === "@world" && (op.comp === "access" || op.comp === "default-role")) refuse("rights", `a script can't change ${at}: who may come into a world is changed by its owners directly`, "change it yourself: set {id: '@world', component: '" + op.comp + "', value}");
@@ -200,14 +236,14 @@ function rights(w, st, s, who, role, op, at, made, pause) {
       refuse("rights", `a script can't ${op.value?.until !== undefined ? "time a grant" : "grant in a world that admits only people listed"} (${at})`, "who may come into a world is changed by its owners directly");
     return scriptRights(w, st, cap, op, at, made);
   }
-  if (!cap.ids.includes(op.id) || !cap.comps.includes(op.comp)) refuse("rights", `${cap.kind === "reaction" ? `the '${cap.action}' handler` : cap.kind} may change only ${cap.comps.join("/")} of ${cap.ids.join(", ")}, not ${op.op} ${at}`, "a capability is scoped to what it names");
+  if (!cap.ids.includes(op.id) || !cap.comps.includes(op.comp)) refuse("rights", `${cap.kind === "reaction" ? `the '${cap.action}' handler` : cap.kind} may change only ${cap.comps.join("/")} of ${cap.ids.map(idSaid).join(", ")}, not ${op.op} ${at}`, "a capability is scoped to what it names");
   if (cap.kind === "reaction" && lacks(w, st, cap.author, op, made, { viaCap: true })) refuse("rights", `'${cap.action}' was set up by ${said(cap.author)}, who can't change ${at} any more`, "ask someone with the rights to set the reactions again");
   if (cap.kind === "handle" && cap.via === "punt") { const ph = st.entities[op.id]?.c.physics; const n = ph?.who ?? DEFAULT_WHO;
     if (ph?.kind !== "dynamic") refuse("not-dynamic", `${op.id} isn't something you can punt`, "");
-    if (!admits(st, actor, n)) refuse("rights", `only ${whoWords(n)} may punt ${op.id}; you are ${role}`, "ask the owner to set physics.who"); }
+    if (!admits(st, actor, n)) refuse("rights", `only ${whoWords(n)} may punt ${op.id}; you hold ${R.roleWords(wcOf(st), role)}`, "ask the owner to set physics.who"); }
   else if (cap.kind === "handle") { const g = grabOf(st.entities[op.id]?.c);
     if (!g) refuse("not-grabbable", `${op.id} isn't something you can carry`, "");
-    if (!admits(st, actor, g.who)) refuse("rights", `only ${whoWords(g.who)} may move ${op.id} by hand; you are ${role}`, `ask the owner to set ${g.source}.who`); }
+    if (!admits(st, actor, g.who)) refuse("rights", `only ${whoWords(g.who)} may move ${op.id} by hand; you hold ${R.roleWords(wcOf(st), role)}`, `ask the owner to set ${g.source}.who`); }
   if (cap.kind === "founding") { const g = w.entries[0], k = w.custody()?.operator?.();
     if (!k || !g.body.owners?.some((t) => t.includes(k)) || w.entries.some((e) => isE(e) && e.kind === "change")) refuse("rights", "founding writes happen once, in a world this server founded", ""); }
 }
@@ -239,10 +275,10 @@ function grantCheck(w, st, s, actor, op, at) {
   const me = effective(st, actor); const target = op.comp.slice(6); const anon = CTX.isAnon(target);
   if (target === actor) refuse("rights", "you can't change your own role", "ask someone ranked above you");
   const before = roleOf(st, target, anon);
-  if (rankOf(st, target, anon) >= me.rank) refuse("rank", `${said(target)} is ${R.roleDef(wcOf(st), before)?.name ?? before}, not ranked below you (${me.name}); you can only change the roles of people below you`, "ask someone ranked above them", { needs: "rank" });
+  if (rankOf(st, target, anon) >= me.rank) refuse("rank", `${said(target)} holds ${R.roleWords(wcOf(st), before)}, not ranked below yours (${R.roleWords(wcOf(st), me.role)}); you can only change the roles of participants below you`, "ask someone ranked above them", { needs: "rank" });
   const wc1 = { ...(wcOf(s) ?? {}) }; if (op.op === "delete") delete wc1[op.comp]; else wc1[op.comp] = op.value;
   const after = R.roleIdOf(wc1, target, { anon, owners: true }); const def = R.roleDef(wc1, after);
-  if ((def?.rank ?? R.BELOW) >= me.rank) refuse("rank", `${after} stands at or above you (${me.name}); you can only give roles ranked below yours`, "ask an owner", { needs: "rank" });
+  if ((def?.rank ?? R.BELOW) >= me.rank) refuse("rank", `${R.roleWords(wc1, after)} stands at or above yours (${R.roleWords(wcOf(st), me.role)}); you can only give roles ranked below yours`, "ask an owner", { needs: "rank" });
   const give = R.effectiveOf(wc1, target, { anon, owners: true }).permissions;
   const missing = give.find((k) => !me.can[k]);
   if (missing) refuse("rights", `giving ${missing} needs you to hold ${missing} yourself; you don't`, "you can only give permissions you hold (ask an owner)", { needs: missing });
@@ -260,7 +296,7 @@ function keyRights(w, st, s, who, op, at, keysMade, pause = false) {
   if (pause && op.value?.paused !== true && s.entities[op.id]?.c[op.comp]?.paused === true) {
     const pb = pausedBy(w, op.id, op.comp);
     if (pb && pb.by !== holder && rankOf(st, holder) < rankOf(st, pb.by))
-      refuse("rank", `${op.id}.${op.comp} was paused by ${said(pb.by)} (${roleOf(st, pb.by)}), who ranks above you; only they, or someone at their rank or above, may resume it`, `ask ${said(pb.by)} or an owner`, { pausedBy: pb.by }); }
+      refuse("rank", `${op.id}.${op.comp} was paused by ${said(pb.by)} (${R.roleWords(wcOf(st), roleOf(st, pb.by))}), who ranks above you; only they, or someone at their rank or above, may resume it`, `ask ${said(pb.by)} or an owner`, { pausedBy: pb.by }); }
   if (roleOf(st, holder) === "owner") return;
   const c = creatorOf(w, op.id, op.comp);
   if (c && c.rights === holder) return;
@@ -278,4 +314,4 @@ function rolesCheck(st, s, ops) {
   const bad = R.checkRoleDefs(v, R.defsOf(wc0), held);
   if (bad) refuse(bad.code, `@world.role-defs: ${bad.reason}`, bad.fix, bad.didYouMean ? { didYouMean: bad.didYouMean } : undefined);
 }
-export { Admitted, SAY_MAX, admit, lacks, lockCheck, needWords, rateCheck, rated, spokenOf };
+export { Admitted, SAY_MAX, admit, countRefused, writtenRoles, lacks, lockCheck, needWords, rateCheck, rated, spokenOf };

@@ -1,3 +1,4 @@
+// gate: tail=2
 // PROTOCOL §6 proofs 2 and 3: every 25d H1 / H2 / H4 attack, run as the SAME requests through the baseline door
 // (lab commit 4f62913, the control arm: only with PROTOCOL_LAB, see common.ts) and through today's door. Each must succeed
 // on the baseline (L7a, L7b and H2-P1a assert nothing there) and be refused (or harmless) now. Ported from the protocol lab's attack-check.js @ 11db981; only paths
@@ -24,14 +25,14 @@ function session(d, name) {
 }
 const ok = (r) => r?.ok === true, crashed = (r) => !!r?.crashed, refused = (r) => r?.ok === false;
 const show = (r) => (r?.crashed ? `CRASH ${r.crashed}` : r?.ok ? "ok" : `refused ${r?.refused?.code}: ${String(r?.refused?.reason).slice(0, 90)}`);
-// a world: owner olive, builder bob, member vic (zed is a stranger)
+// a world: owner olive, builder bob, vic (basic role) (zed is a stranger)
 function cast(s) {
   s.call("olive", "create-world", { title: s.name });
   s.call("olive", "set", { id: "@world", component: "roles:bob", value: { role: "builder" } });
-  s.call("olive", "set", { id: "@world", component: "roles:vic", value: { role: "member" } });
+  s.call("olive", "set", { id: "@world", component: "roles:vic", value: { role: "basic" } });
   // these attacks are set in a world whose strangers can't build: since R 10-21 a NEW world's newcomers build (starter
-  // config), so the cast gates newcomers to member, as an owner would
-  s.call("olive", "set", { id: "@world", component: "default-role", value: { role: "member" } });
+  // config), so the cast gates newcomers to basic, as an owner would
+  s.call("olive", "set", { id: "@world", component: "default-role", value: { role: "basic" } });
 }
 const look = (s, id) => s.call("olive", "inspect", { id });
 
@@ -51,7 +52,7 @@ const attacks = [
       s.call("bob", "create", { id: "statue", model: "crate", place: { at: [2, 2] } }); s.call("olive", "set", { id: "statue", component: "lock", value: true });
       return { open: s.call("bob", "set", { id: "statue", component: "motion", value: { type: "spin" } }), move: s.call("bob", "set", { id: "statue", component: "transform", value: { pos: [0, 0, 0] } }) }; },
     baseBad: (o) => ok(o.open), nowGood: (o) => o.open.refused?.code === "locked" && o.move.refused?.code === "locked" },
-  { id: "H1d", what: "one change, two answers: `placer` refused by set, written by a visitor's use", run(s) { cast(s);
+  { id: "H1d", what: "one change, two answers: `placer` refused by set, written by a basic-role participant's use", run(s) { cast(s);
       s.call("bob", "create", { id: "bell", model: "bell", place: { at: [1, 1] } });
       const direct = s.call("bob", "set", { id: "bell", component: "placer", value: { who: "olive" } });
       s.call("bob", "set", { id: "bell", component: "reactions", value: { ring: { kind: "set", component: "placer", value: { who: "olive" } } } });
@@ -71,32 +72,33 @@ const attacks = [
   { id: "H1f", what: "a handler outlives its author's rights (bob demoted, vic still uses bob's handler on a thing bob can't touch now)", run(s) { cast(s);
       s.call("bob", "create", { id: "lever", model: "crate", place: { at: [4, 0] } });
       s.call("bob", "set", { id: "lever", component: "reactions", value: { yank: { kind: "set", component: "label", value: "yanked" } } });
-      s.call("olive", "set", { id: "@world", component: "roles:bob", value: { role: "member" } });
+      s.call("olive", "set", { id: "@world", component: "roles:bob", value: { role: "basic" } });
       return { bobSet: s.call("bob", "set", { id: "lever", component: "label", value: "mine" }), attack: s.call("vic", "use", { id: "lever", action: "yank" }) }; },
     baseBad: (o) => refused(o.bobSet) && ok(o.attack), nowGood: (o) => refused(o.bobSet) && o.attack.refused?.code === "rights" },
   { id: "H1g", what: "undo ignores rank and locks: demoted bob undoes his move of a crate olive has since locked", run(s) { cast(s);
       s.call("bob", "create", { id: "crate-1", model: "crate", place: { at: [0, 0] } }); s.call("bob", "set", { id: "crate-1", component: "transform", value: { pos: [3, 0, 3] } });
-      s.call("olive", "set", { id: "crate-1", component: "lock", value: true }); s.call("olive", "set", { id: "@world", component: "roles:bob", value: { role: "member" } });
+      s.call("olive", "set", { id: "crate-1", component: "lock", value: true }); s.call("olive", "set", { id: "@world", component: "roles:bob", value: { role: "basic" } });
       const set = s.call("bob", "set", { id: "crate-1", component: "transform", value: { pos: [0, 0, 0] } });
       return { set, attack: s.call("bob", "undo", {}), pos: look(s, "crate-1").components?.transform?.pos }; },
     baseBad: (o) => refused(o.set) && ok(o.attack), nowGood: (o) => refused(o.set) && ["rights", "locked"].includes(o.attack.refused?.code) && JSON.stringify(o.pos) === "[3,0,3]" },
   { id: "H1h", what: "put checks the lock again, not only at grab: a lock set while it is held refuses the put (time-of-check/time-of-use; H1h2/H1h3 split rank out)", run(s) { cast(s);
-      s.call("olive", "create", { id: "ball", model: "ball", components: { physics: { kind: "dynamic", who: "member" } }, place: { at: [0, 0] } });
+      s.call("olive", "create", { id: "ball", model: "ball", components: { physics: { kind: "dynamic", who: "basic" } }, place: { at: [0, 0] } });
       s.call("vic", "move", { to: [0, 0, 0.5] }); const grab = s.call("vic", "grab", { id: "ball" });
       s.call("olive", "set", { id: "ball", component: "lock", value: true });
       return { grab, attack: s.call("vic", "put", { id: "ball" }), pos: look(s, "ball").components?.transform?.pos }; },
     baseBad: (o) => ok(o.grab) && ok(o.attack), nowGood: (o) => ok(o.grab) && refused(o.attack) && JSON.stringify(o.pos) === "[0,0,0]" },
-  { id: "H1h2", what: "…the same, split: only the role changes between grab and put (a builder holding a builder-only ball is demoted to member)", run(s) { cast(s);
+  { id: "H1h2", what: "…the same, split: only the role changes between grab and put (a builder holding a builder-only ball is demoted to basic)", run(s) { cast(s);
       s.call("olive", "set", { id: "@world", component: "roles:vic", value: { role: "builder" } });
       s.call("olive", "create", { id: "ball", model: "ball", components: { physics: { kind: "dynamic", who: "builder" } }, place: { at: [0, 0] } });
-      s.call("vic", "move", { to: [0, 0, 0.5] }); s.call("vic", "grab", { id: "ball" }); s.call("olive", "set", { id: "@world", component: "roles:vic", value: { role: "member" } });
+      s.call("vic", "move", { to: [0, 0, 0.5] }); s.call("vic", "grab", { id: "ball" }); s.call("olive", "set", { id: "@world", component: "roles:vic", value: { role: "basic" } });
       return { attack: s.call("vic", "put", { id: "ball" }) }; },
     baseBad: (o) => ok(o.attack), nowGood: (o) => o.attack.refused?.code === "rights" },
   { id: "H1h3", what: "…and only the lock changes between grab and put", run(s) { cast(s);
-      s.call("olive", "create", { id: "ball", model: "ball", components: { physics: { kind: "dynamic", who: "member" } }, place: { at: [0, 0] } });
+      s.call("olive", "create", { id: "ball", model: "ball", components: { physics: { kind: "dynamic", who: "basic" } }, place: { at: [0, 0] } });
       s.call("vic", "move", { to: [0, 0, 0.5] }); s.call("vic", "grab", { id: "ball" }); s.call("olive", "set", { id: "ball", component: "lock", value: true });
       return { attack: s.call("vic", "put", { id: "ball" }) }; },
-    baseBad: (o) => ok(o.attack), nowGood: (o) => o.attack.refused?.code === "locked" },
+    // a lock is inspection: a basic holder is told the one line (roles-check IN18)
+    baseBad: (o) => ok(o.attack), nowGood: (o) => o.attack.refused?.code === "rights" && /can't run right now/.test(o.attack.refused?.reason ?? "") },
   { id: "H1i", what: "reserved ids through create-from: id '@x/../y'; and a dry run writes a blob", run(s) { cast(s);
       s.call("bob", "create", { id: "seed", model: "crate", place: { at: [6, 6] } }); const p = s.call("bob", "publish", { from: "seed", name: "seed" });
       const hash = p.notes?.find((n) => n.record)?.record; const store = () => fs.readdirSync(s.root + "store").length;
@@ -104,7 +106,7 @@ const attacks = [
       return { attack: s.call("bob", "create", { from: hash, id: "@x/../y" }), dry, wrote }; },
     baseBad: (o) => ok(o.attack) && o.wrote > 0, nowGood: (o) => o.attack.refused?.code === "shape" && ok(o.dry) && o.wrote === 0 },
   { id: "L1low", what: "put of a thing that was deleted while held (an unhandled 500)", run(s) { cast(s);
-      s.call("olive", "create", { id: "ball", model: "ball", components: { physics: { kind: "dynamic", who: "member" } }, place: { at: [0, 0] } });
+      s.call("olive", "create", { id: "ball", model: "ball", components: { physics: { kind: "dynamic", who: "basic" } }, place: { at: [0, 0] } });
       s.call("vic", "move", { to: [0, 0, 0.5] }); const grab = s.call("vic", "grab", { id: "ball" }); s.call("olive", "delete", { id: "ball" });
       return { grab, attack: s.call("vic", "put", { id: "ball" }) }; },
     baseBad: (o) => crashed(o.attack), nowGood: (o) => ok(o.grab) && o.attack.refused?.code === "gone" }, // the hold is asserted: gripOf says gone with or without one
@@ -118,7 +120,7 @@ const attacks = [
   { id: "H4b", what: "@world deleted outright by its owner", run(s) { cast(s);
       return { attack: s.call("olive", "delete", { id: "@world" }), after: s.call("olive", "look", {}), bobBuild: s.call("bob", "create", { model: "crate", place: { at: [1, 1] } }) }; },
     baseBad: (o) => ok(o.attack) && refused(o.bobBuild), nowGood: (o) => o.attack.refused?.code === "world" && ok(o.bobBuild) },
-  { id: "H4c", what: "open by absence: the only owner removes her role; then a stranger and a declared member can build", run(s) { cast(s);
+  { id: "H4c", what: "open by absence: the only owner removes her role; then a stranger and a declared basic-role participant can build", run(s) { cast(s);
       const attack = s.call("olive", "delete", { id: "@world", component: "roles:olive" });
       return { attack, zed: s.call("zed", "create", { model: "crate", place: { at: [2, 2] } }), vic: s.call("vic", "create", { model: "crate", place: { at: [3, 3] } }) }; },
     baseBad: (o) => ok(o.attack) && ok(o.zed) && ok(o.vic), nowGood: (o) => o.attack.refused?.code === "last-owner" && refused(o.zed) && refused(o.vic) },
@@ -144,20 +146,20 @@ const attacks = [
   // PROTOCOL §7a, "Revoke and the past": taking a permission away stops future acts, an undo through a handler included
   { id: "L7b", what: "undoing your own use through a handler whose who no longer admits you is refused", run(s) { cast(s);
       s.call("bob", "create", { id: "lever", model: "crate", place: { at: [-3, 3] } });
-      s.call("bob", "set", { id: "lever", component: "reactions", value: { yank: { kind: "set", component: "label", value: "yanked", who: "member" } } });
+      s.call("bob", "set", { id: "lever", component: "reactions", value: { yank: { kind: "set", component: "label", value: "yanked", who: "basic" } } });
       const use = s.call("vic", "use", { id: "lever", action: "yank" });
       const raise = s.call("bob", "set", { id: "lever", component: "reactions", value: { yank: { kind: "set", component: "label", value: "yanked", who: "builder" } } });
       return { use, raise, attack: s.call("vic", "undo", {}) }; },
     baseBad: () => true, nowGood: (o) => ok(o.use) && ok(o.raise) && o.attack.refused?.code === "rights" },
 ];
 
-// A world whose log names no owner (an import, a hand-edited log): nobody is above visitor, whatever roles say.
+// A world whose log names no owner (an import, a hand-edited log): nobody is above the basic role, whatever roles say.
 function ownerless(d) {
   const name = "atk-ownerless"; for (const f of [`${name}.jsonl`, `${name}.presence.json`]) fs.rmSync(`${d.root}worlds/${f}`, { force: true });
   const s = session(d, name); s.call("olive", "create-world", { title: name }); s.call("olive", "set", { id: "@world", component: "roles:bob", value: { role: "builder" } });
   // rewrite the log so that olive's owner role was never there (same entries otherwise)
   const p = `${d.root}worlds/${name}.jsonl`; const lines = fs.readFileSync(p, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
-  for (const e of lines) { for (const o of [e.args, ...(e.args?.requests ?? []).map((x) => x.args), e.body, ...(e.body?.ops ?? [])]) if (o) { if (o.components) delete o.components["roles:olive"]; if ((o.component ?? o.comp) === "roles:olive") { o.value = { role: "member" }; } } }
+  for (const e of lines) { for (const o of [e.args, ...(e.args?.requests ?? []).map((x) => x.args), e.body, ...(e.body?.ops ?? [])]) if (o) { if (o.components) delete o.components["roles:olive"]; if ((o.component ?? o.comp) === "roles:olive") { o.value = { role: "basic" }; } } }
   fs.writeFileSync(p, lines.map((e) => JSON.stringify(e)).join("\n") + "\n");
   return { bob: s.call("bob", "create", { model: "crate", place: { at: [1, 1] } }), zed: s.call("zed", "create", { model: "crate", place: { at: [2, 2] } }) };
 }
@@ -169,7 +171,7 @@ attacks.push({ id: "H4f", what: "a log with no owner at all: roles:bob says buil
 function physLog(d) {
   const s = session(d, "atk-phys"); clock.t = 1800000000000;
   s.call("rowan", "create-world", { title: "p" }); s.call("rowan", "set", { id: "@world", component: "physics-engine", value: { engine: "eidosim@1.0.0" } });
-  s.call("rowan", "create", { id: "ball", model: "ball", components: { physics: { kind: "dynamic", who: "member" } }, place: { at: [0, 0] } });
+  s.call("rowan", "create", { id: "ball", model: "ball", components: { physics: { kind: "dynamic", who: "basic" } }, place: { at: [0, 0] } });
   s.call("rowan", "move", { to: [0, 0, -0.5] }); s.call("rowan", "grab", { id: "ball" }); s.call("rowan", "throw", { id: "ball", v: [0, 2, 3] });
   clock.t += 6000; s.call("rowan", "wait", {});
   return s.world();
@@ -204,8 +206,10 @@ const oracles = [
   { id: "H5a", what: "read oracle: a stranger reads a locked sign's text from a dry expect refusal", run(s) { cast(s);
       const made = s.call("olive", "create", { id: "diary", model: "crate", place: { at: [3, 3] }, components: { text: { text: "Janus's Kept Kittycat" } } });
       const locked = s.call("olive", "set", { id: "diary", component: "lock", value: true });
-      // zed holds no role at all. A wrong guess must say "changed", never what it actually is.
-      const probe = s.call("zed", "set", { id: "diary", component: "text", value: { text: "guess" }, dry: true, expect: [{ id: "diary", component: "text", value: { text: "guess" } }] });
+      // zed holds no role at all. A wrong guess must say "changed", never what it actually is. (A set by zed is refused
+      // before anything is read, since build verbs refuse a reader without build first; expect is still checked ahead
+      // of any verb he may send, so the guess goes with a dry use.)
+      const probe = s.call("zed", "use", { id: "diary", dry: true, expect: [{ id: "diary", component: "text", value: { text: "guess" } }] });
       return { made, locked, probe, leaked: JSON.stringify(probe?.refused ?? {}).includes("Kittycat") }; },
     // the setup is asserted: a probe of a thing that was never made leaks nothing and proves nothing
     // and the refusal is expect's own (`changed`), not a rights/shape refusal ahead of it (bot #511)
@@ -216,15 +220,20 @@ const oracles = [
       // READ_ONLY. It must be genuinely OLD (the check is lt.seq > base), so read a version, change the
       // text, and ask with the version from before: zed never needs rights to learn the new value. The lock goes on
       // LAST — a locked thing refuses even its owner's edit, so locking first would make the setup, not the door, fail.
-      const v = s.call("zed", "inspect", { id: "diary" });
+      // (since inspect is a permission, zed can't read versions there; a version is a small seq he could still guess,
+      // so the row takes it from the owner's inspect: the oracle is the refusal, whatever the base came from)
+      const v = s.call("olive", "inspect", { id: "diary" });
       const base = v?.versions?.text;
       const changed = s.call("olive", "set", { id: "diary", component: "text", value: { text: "Janus's Kept Kittycat (v2)" } });
       const locked = s.call("olive", "set", { id: "diary", component: "lock", value: true });
       const probe = s.call("zed", "set", { id: "diary", component: "text", value: { text: "x" }, base, dry: true });
-      return { made, locked, changed, stale: !!base, probe, leaked: JSON.stringify(probe?.refused ?? {}).includes("Kittycat") }; },
-    // asserted: a probe with a CURRENT base never reaches the stale branch and proves nothing
-    // and the refusal is the stale branch itself (`stale`, carrying version and by, no text), not one ahead of it (bot #511)
-    baseBad: (o) => o.leaked === true, nowGood: (o) => ok(o.made) && ok(o.locked) && ok(o.changed) && o.stale && o.probe.refused?.code === "stale" && typeof o.probe.refused?.version === "number" && !!o.probe.refused?.by && o.leaked === false },
+      // bob builds and inspects but may not edit olive's work: his stale refusal is the branch itself, and still no text
+      const bobProbe = s.call("bob", "set", { id: "diary", component: "text", value: { text: "x" }, base, dry: true });
+      return { made, locked, changed, stale: !!base, probe, bobProbe, leaked: [probe, bobProbe].some((r) => JSON.stringify(r?.refused ?? {}).includes("Kittycat")) }; },
+    // asserted: a probe with a CURRENT base never reaches the stale branch and proves nothing. Now a reader without
+    // build never reaches it at all: set is refused `rights` before anything it names is read (authority.js BUILD_VERBS)
+    baseBad: (o) => o.leaked === true, nowGood: (o) => ok(o.made) && ok(o.locked) && ok(o.changed) && o.stale && o.probe.refused?.code === "rights" && o.probe.refused?.needs === "build"
+      && o.bobProbe.refused?.code === "stale" && typeof o.bobProbe.refused?.version === "number" && !!o.bobProbe.refused?.by && o.leaked === false },
   { id: "H5d", what: "a 32-deep parent chain refuses as a LIMIT, not as a loop (a guard: the message must tell the truth)", guard: true, run(s) { cast(s);
       // two batches: 40 creates, then 39 parentings. The engine's own walk (`ancestors`) stops at 32, so the 33rd
       // link is refused: a depth limit (`deep`), nothing is a cycle.

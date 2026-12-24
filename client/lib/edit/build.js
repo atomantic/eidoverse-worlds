@@ -2,14 +2,15 @@ import { svg as iconSvg } from '../ui/icons.js';
 import * as OP from '../../../shared/requests.js';
 import { LIGHT_DEFAULTS } from '../../../shared/components.js';
 import { THREE, scene, camera, canvas } from '../core.js';
-import { bus, report } from '../base.js';
+import { bus, CONFIG, report } from '../base.js';
 import { loadGLB, libLabels, modelName } from '../assets.js';
 import { makeLightGizmo } from '../render/lightgizmo.js';
 import { discardObject, discardNow } from '../render/discard.js';
-import { entities, metaOf, bagOf, editHolds } from '../world.js';
+import { entities, metaOf, bagOf, onEditHold, objectOfId, objectNameOf } from '../world.js';
+import { clickPick } from '../../../shared/protocol/objects.js';
 import { reindexCollider } from '../colliders.js';
 import { heightAt } from '../terrain.js';
-import { net, sendDrag } from '../net.js';
+import { net } from '../net.js';
 import { scaleOf } from '../../../shared/scale3.js';
 import { MESH_DEFAULT, ghostMeshSize } from '../meshdefaults.js';
 import { engage, release } from './keyhints.js';
@@ -20,13 +21,15 @@ import { pushHostHook } from '../render/autohooks.js';
 import { clickable } from './selectmask.js';
 import { outOfMyView } from './myview.js';
 import * as Sel from './selection.js';
+import * as MM from './multi-move.js';
 import { claimEscape } from '../ui/windows.js';
-import { isOwner } from '../../../shared/protocol/roles.js';
 import { currentTool as structureTool, setTool as setStructureTool } from './structure_ui.js';
 import { state } from '../state.js';
 import * as Edits from './writes.js';
+import { hasLevel } from '../../../shared/protocol/perceive.js';
 import { refreshSocketGizmos, resetSockets, armSocketPlacement, socketArmed, socketSelected,
   cancelSocketArm, deselectSocket, socketMouseDown, socketKeyDown, updateSocketDrag } from './socketedit.js';
+import { syncSelectOutline, clearSelectOutline, selectOutlineDebug } from './select-outline.js';
 
 const raycaster = new THREE.Raycaster();
 const groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
@@ -40,9 +43,13 @@ let pickAsk = 0;
 let selected = null;
 let dragging = null;
 
-let buildMode = false;
-export const isBuilding = () => buildMode;
-claimEscape(() => (buildMode ? 'edit' : null));
+/** Single workspace mode: null (play) | 'see' (read-only basic view) | 'edit' (full builder mode). */
+let mode = null;
+export const workspaceMode = () => mode;
+export const isBuilding = () => mode === 'edit';
+export const isReadOnly = () => mode === 'see';
+export const isWorkspaceOpen = () => mode !== null;
+claimEscape(() => (mode ? 'edit' : null));
 
 /** No edit mode on a phone (a coarse pointer on a phone-sized screen); tablets, headsets and touch laptops keep it. */
 export const editSurface = () => !(globalThis.matchMedia?.('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 600);
@@ -50,30 +57,107 @@ export const editSurface = () => !(globalThis.matchMedia?.('(pointer: coarse)').
  *  grant, and the authority decides anyway; a build click that vanishes on a slow join is worse than one refused out loud. */
 export const mayEdit = () => {
   if (!editSurface()) return false;
-  const r = net.myRights; const role = r?.role;
-  if (Array.isArray(r?.permissions)) return r.permissions.includes('build');
-  return role === undefined || isOwner(r);
+  const r = net.myRights;
+  if (!Edits.rightsKnown(r)) return true;
+  return Edits.hasBuildRights(r);
+};
+/** May this client open the read-only basic inspector? Any non-spectator, including touch/narrow viewports (#161). */
+export const maySee = () => {
+  if (CONFIG?.spectate) return false;
+  const r = net.myRights;
+  return !Edits.rightsKnown(r) || r?.role !== 'spectator';
 };
 
-export function setBuildMode(on, { quiet = false } = {}) {
-  if (on && !mayEdit()) {
-    if (!quiet) flashHint(editSurface() ? 'builder mode needs build rights in this world' : 'builder mode is for a desktop (or tablet); on a phone you can look around and play');
-    return buildMode;
+let seePickCheck = null;
+let seeEnteredWithoutEdit = false;
+/** Panels register the server-projected `see` allowlist so read-only picking matches the server list. */
+export function setSeePickFilter(fn) { seePickCheck = fn; }
+
+function setWorkspaceMode(next, { quiet = false } = {}) {
+  const want = next === 'edit' || next === 'see' ? next : null;
+  if (want === 'edit' && !mayEdit()) {
+    if (!quiet) {
+      const r = net.myRights;
+      const missingInspect = Array.isArray(r?.permissions) && r.permissions.includes('build') && !r.permissions.includes('inspect');
+      flashHint(!editSurface() ? 'builder mode is for a desktop (or tablet); on a phone you can inspect and play'
+        : missingInspect ? 'builder mode needs both build and inspect rights in this world'
+        : 'builder mode needs build rights in this world');
+    }
+    return mode;
   }
-  if (buildMode === on) return buildMode;
-  buildMode = on;
-  document.body.classList.toggle('build-mode', on);
-  if (!on) { cancelGhost(); deselect(); resetSockets(); }
-  refreshSocketGizmos();
+  if (want === 'see' && !maySee()) {
+    if (!quiet) flashHint('inspector is not available for spectators');
+    return mode;
+  }
+  if (mode === want) return mode;
+  const prev = mode;
+  mode = want;
+  seeEnteredWithoutEdit = mode === 'see' && !mayEdit();
+  document.body.classList.toggle('build-mode', mode === 'edit');
+  document.body.classList.toggle('read-only-inspect', mode === 'see');
+  if (prev === 'edit') { cancelGhost(); deselect(); resetSockets(); }
+  if (prev === 'see') { seePress = null; seeTouch = null; Sel.clear(); }
+  if (prev === 'edit' || mode === 'edit') refreshSocketGizmos();
   if (!quiet) {
-    flashHint(on
+    flashHint(mode === 'edit'
       ? html`builder mode — <kbd>G</kbd> move · <kbd>E</kbd> rotate · <kbd>R</kbd> scale · <kbd>Q</kbd> select · <kbd>F</kbd> find · <kbd>Ctrl</kbd>+<kbd>Z</kbd> undo · <kbd>B</kbd> leaves`
+      : mode === 'see'
+      ? html`inspector — <kbd>B</kbd> or <kbd>Esc</kbd> leaves`
       : 'looking again');
   }
-  bus.emit('build-mode', on);
-  return buildMode;
+  // One workspace event: arg1 is boolean (true = full edit mode) for existing listeners; arg2 is mode (null|'see'|'edit').
+  bus.emit('build-mode', mode === 'edit', mode);
+  return mode;
 }
-export const toggleBuildMode = () => setBuildMode(!buildMode);
+
+export function setReadOnlyMode(on, opts = {}) {
+  setWorkspaceMode(on ? 'see' : (mode === 'see' ? null : mode), opts);
+  return mode === 'see';
+}
+
+export function setBuildMode(on, opts = {}) {
+  setWorkspaceMode(on ? 'edit' : (mode === 'edit' ? null : mode), opts);
+  return mode === 'edit';
+}
+export function toggleBuildMode() {
+  if (mode) return setWorkspaceMode(null) === 'edit';
+  if (mayEdit()) return setBuildMode(true);
+  if (maySee()) return setReadOnlyMode(true);
+  return setBuildMode(true);
+}
+/** Can this client inspect `id` right now (non-spectator, perceivable, and allowed by server see list)? */
+export function canInspectThing(id) {
+  if (!maySee() || id == null) return false;
+  const root = objectOfId(id) ?? id;
+  if (Edits.clientLevelFor(root) === 'none') return false;
+  if (seePickCheck && !seePickCheck(root)) return false;
+  return true;
+}
+/** Refuse a write shortcut or action outside full edit mode, naming the right reason. */
+export function refuseWrite() {
+  if (!Edits.hasBuildRights()) Edits.warnNoBuildRights();
+  else flashHint(editSurface()
+    ? 'inspector is read-only — press B to leave, then B for builder mode'
+    : 'builder mode is for a desktop (or tablet); on a phone you can inspect and play', 3500);
+}
+
+/** Open read-only `'see'` inspection focused on `id` (or the object list if `id` is null). Zero writes, zero leases. */
+export function inspectThing(id = null) {
+  if (!maySee()) {
+    flashHint('inspector is not available for spectators');
+    return false;
+  }
+  let target = null;
+  if (id != null) {
+    if (!canInspectThing(id)) return false;
+    target = objectOfId(id) ?? id;
+  }
+  if (mode !== 'see') {
+    if (setWorkspaceMode('see', { quiet: !!target }) !== 'see') return false;
+  }
+  if (target) Sel.set([target]);
+  return true;
+}
 
 let tool = 'move';
 export const getTool = () => tool;
@@ -85,6 +169,14 @@ export function setSpace(t, s) {
   space[t] = s; try { localStorage.setItem('ew-tool-space', JSON.stringify(space)); } catch { }
   bus.emit('tool-space', { tool: t, space: s });
   return s;
+}
+let ownOrigins = (() => { try { return localStorage.getItem('ew-own-origins') === '1'; } catch { return false; } })();
+/** Individual origins: a world-axes group turn turns each thing about its own pivot, not the group's shared centre. Viewer state. */
+export const getOwnOrigins = () => ownOrigins;
+export function setOwnOrigins(on) {
+  ownOrigins = !!on; try { localStorage.setItem('ew-own-origins', ownOrigins ? '1' : '0'); } catch { }
+  bus.emit('tool-space', { tool: 'rotate', space: getSpace('rotate') });
+  return ownOrigins;
 }
 function cycleSpace(t = tool) {
   const list = SPACES[t]; if (!list || list.length < 2) return getSpace(t);
@@ -102,12 +194,32 @@ setPointerClaim(() => ghost !== null || !!dragging?.armed);
 const pointerVetoes = [];
 const pointerVeto = () => pointerVetoes.some((f) => f());
 export function setPointerVeto(fn) { pointerVetoes.push(fn); }
-setBuildingProbe(() => buildMode);
+setBuildingProbe(() => mode === 'edit', () => mode !== null);
 
-const outline = new THREE.Box3Helper(new THREE.Box3(), 0x8fe8c8);
-outline.visible = false;
-outline.userData.noCamCollide = true;
-scene.add(outline);
+const outlines = new Map();
+function outlineFor(id) {
+  let h = outlines.get(id);
+  if (!h) { h = new THREE.Box3Helper(new THREE.Box3(), 0x8fe8c8); h.material.transparent = true; h.userData.noCamCollide = true; h.visible = false; scene.add(h); outlines.set(id, h); }
+  return h;
+}
+let outlineTurn = 0;
+/** Every selected thing outlined, the first one brighter. What has no shape to outline gets a box instead. The first
+ *  MM.MAX_GROUP boxes are measured again every frame, and MM.MAX_GROUP of the rest in turn, so a big selection costs a bounded amount a frame. */
+function drawOutlines() {
+  const s = Sel.selection(), all = mode !== null && s.kind === 'things' ? s.ids : [];
+  if (mode === null) clearSelectOutline();
+  const drawn = mode === null ? new Map() : syncSelectOutline(all, entities), ids = all.filter((id) => !drawn.has(id));
+  for (const [id, h] of outlines) if (!ids.includes(id)) { h.removeFromParent(); h.dispose?.(); outlines.delete(id); }
+  const extra = ids.length - MM.MAX_GROUP, from = extra > 0 ? (outlineTurn = (outlineTurn + MM.MAX_GROUP) % extra) : 0;
+  ids.forEach((id, i) => {
+    const o = entities.get(id); const h = outlineFor(id);
+    h.material.opacity = id === all[0] ? 1 : 0.55;
+    if (!o) { h.visible = false; return; }
+    const k = i - MM.MAX_GROUP;
+    if (h.visible && k >= 0 && (k - from + extra) % extra >= MM.MAX_GROUP) return;
+    o.updateWorldMatrix(true, true); h.box.setFromObject(o); h.visible = true;
+  });
+}
 
 let inspector = null;
 function ensureInspector() {
@@ -123,8 +235,7 @@ export function setInspectorHtml(line) {
 function showInspector(id) {
   const meta = metaOf(id) ?? {};
   ensureInspector();
-  const own = Edits.compsOf(id)?.label;
-  const label = (typeof own === 'string' && own) || (meta.model != null ? modelName(meta.model) : id);
+  const label = String(objectNameOf(id));
   const locked = isLocked(id);
   inspector.innerHTML =
     `<span><b>${escapeHtml(label.slice(0, 34))}</b></span>` +
@@ -153,25 +264,68 @@ export function select(id) {
  *  working on. */
 export function deselectAll() { deselect(); Sel.clear(); }
 export function deselect() {
-  dragging = null;
+  endDrags();
   hideInspector();
   followSelection();
 }
-export function refreshOutline() {
-  if (selected) outline.box.setFromObject(selected.obj);
+function endDrags() {
+  cancelDrag();
+  for (const f of dragCancels) f();
 }
+function cancelDrag() {
+  const d = dragging; dragging = null;
+  if (!d?.armed) return false;
+  MM.finish(d.g, d.gen, true); release();
+  flashHint('move cancelled — nothing written');
+  return true;
+}
+const dragCancels = [];
+/** Another surface's drag (gizmo.js) ends with this one. */
+export function onDragCancel(fn) { dragCancels.push(fn); }
+/** Measure every selected thing's box again now. */
+export function refreshOutline() { drawOutlines(); }
+onEditHold((id) => {
+  if (dragging && (dragging.g ? MM.idsOf(dragging.g) : [dragging.id]).includes(id)) return true;
+  const sid = mode === 'edit' ? primaryThing() : null;
+  return sid != null && (id === sid || id === MM.leadOf(sid, tool));
+});
 function followSelection() {
-  const sid = buildMode ? primaryThing() : null; const obj = sid != null ? entities.get(sid) : null;
-  if (obj) {
-    if (!selected || selected.id !== sid || selected.obj !== obj) { if (selected && selected.id !== sid) editHolds.delete(selected.id); selected = { id: sid, obj }; editHolds.add(sid); }
-    obj.updateWorldMatrix(true, true); outline.box.setFromObject(obj); outline.visible = true;
-  } else if (selected && !dragging) { editHolds.delete(selected.id); selected = null; outline.visible = false; }
+  if (dragging?.armed && (Sel.mark() !== dragging.mark || MM.reparented(dragging.g))) cancelDrag();
+  const sid = mode === 'edit' ? primaryThing() : null; const obj = sid != null ? entities.get(sid) : null;
+  if (obj) { if (!selected || selected.id !== sid || selected.obj !== obj) selected = { id: sid, obj }; }
+  else if (selected && !dragging) selected = null;
+  drawOutlines();
 }
 bus.on('selection', followSelection);
+bus.on('build-mode', () => drawOutlines());
+for (const ev of ['entity', 'mount', 'myview']) bus.on(ev, () => { if (mode === 'see') drawOutlines(); });
+/** Build rights ended while building, or gained while in read-only mode: close cleanly back to plain view. */
+bus.on('your-rights', () => {
+  if (mode === 'edit' && !mayEdit()) {
+    setWorkspaceMode(null, { quiet: true });
+    flashHint("Builder mode closed: you don't have build rights here.", 6000);
+    return;
+  }
+  if (mode === 'see' && !mayEdit()) seeEnteredWithoutEdit = true;
+  if (mode === 'see' && seeEnteredWithoutEdit && mayEdit()) {
+    setWorkspaceMode(null, { quiet: true });
+    flashHint('You have build rights here now — press B for builder mode.', 5000);
+    return;
+  }
+  if (mode === 'see' && !maySee()) {
+    setWorkspaceMode(null, { quiet: true });
+    flashHint('Inspector closed.', 4000);
+  }
+});
+bus.on('pose-revert', ({ id, only } = {}) => { if (!dragging || dragging.gen) return;
+  if (only?.every((k) => k === 'mesh')) return;
+  if (MM.touches([dragging.id], id)) dragging.reverted = true; });
 pushHostHook(followSelection);
-/** For probes: what the viewport shows as selected (its outline box). */
-export const selectionView = () => ({ id: selected?.id ?? null, visible: !!outline.visible, min: outline.box.min.toArray(), max: outline.box.max.toArray() });
-bus.on('entity', ({ id } = {}) => { if (selected && id === selected.id) refreshOutline(); });
+/** For probes: how the viewport marks what is selected, with a line or a box, and where that mark is. */
+export const selectionMarks = () => [...[...selectOutlineDebug().drawn].map(([id, own]) => ({ id, how: 'line', box: own.reduce((b, m) => b.expandByObject(m), new THREE.Box3()) })),
+  ...[...outlines].filter(([, h]) => h.visible).map(([id, h]) => ({ id, how: 'box', box: h.box }))];
+export const selectionView = () => { const at = selected && selectionMarks().find((m) => m.id === selected.id);
+  return { id: selected?.id ?? null, visible: !!at, min: at?.box.min.toArray() ?? [0, 0, 0], max: at?.box.max.toArray() ?? [0, 0, 0] }; };
 
 function ghostify(obj) {
   obj.traverse((o) => {
@@ -198,6 +352,78 @@ function meshGhost(shape, [x, y, z]) {
   return obj;
 }
 const pictureOf = (lib) => (typeof lib === 'string' && lib.startsWith('@picture:') ? lib.slice(9) : null);
+let _center = null, _lookDir = null;
+/** Ground or surface point where the camera is currently looking (capped to 12 m from camera/body). */
+function lookSpawnPoint() {
+  if (camera) {
+    _center ??= new THREE.Vector2(0, 0);
+    _lookDir ??= new THREE.Vector3();
+    raycaster.setFromCamera(_center, camera);
+    const targets = [];
+    for (const o of entities.values()) if (o) targets.push(o);
+    const hits = raycaster.intersectObjects(targets, true);
+    if (hits.length && hits[0].distance <= 20) {
+      const h = hits[0];
+      const n = h.face?.normal ? h.face.normal.clone().transformDirection(h.object.matrixWorld) : null;
+      if (!n || n.y > 0.6) return h.point.clone();
+    }
+    if (raycaster.ray.intersectPlane(groundPlane, _hit)) {
+      const origin = camera.position;
+      const d = _hit.clone().sub(origin); d.y = 0;
+      if (d.length() <= 14) return new THREE.Vector3(_hit.x, heightAt(_hit.x, _hit.z), _hit.z);
+    }
+    camera.getWorldDirection(_lookDir);
+    _lookDir.y = 0;
+    if (_lookDir.lengthSq() < 1e-6) _lookDir.set(Math.sin(myState.yaw ?? 0), 0, Math.cos(myState.yaw ?? 0));
+    else _lookDir.normalize();
+    const x = camera.position.x + _lookDir.x * 4, z = camera.position.z + _lookDir.z * 4;
+    return new THREE.Vector3(x, heightAt(x, z), z);
+  }
+  const yaw = myState.yaw ?? 0;
+  const x = myState.pos.x + Math.sin(yaw) * 2.5, z = myState.pos.z + Math.cos(yaw) * 2.5;
+  return new THREE.Vector3(x, heightAt(x, z), z);
+}
+
+/** Place one entity with `components` where the camera is looking via the same `create` verb agents use, then select it. */
+export async function createAtLook(components, { what = 'create', yOffset = 0 } = {}) {
+  setBuildMode(true, { quiet: true });
+  cancelGhost();
+  const p = lookSpawnPoint();
+  const pos = [+p.x.toFixed(3), +(p.y + yOffset).toFixed(3), +p.z.toFixed(3)];
+  const id = '$new';
+  const r = await Edits.sendOps([OP.create(id, { transform: { pos }, components })], { what, expect: false });
+  if (r?.ok) {
+    const pick = r.ids?.[id] ?? r.id;
+    if (pick) selectWhenHere(pick);
+  }
+  return r;
+}
+export async function createPictureAtLook() {
+  const { pickPicture } = await import('../realize/pictures.js');
+  const src = await pickPicture();
+  if (!src) return null;
+  return createAtLook({ picture: { src, width: 1 }, label: 'picture' }, { what: 'create picture' });
+}
+export async function createSoundAtLook() {
+  const { pickSound } = await import('../realize/sounds.js');
+  const src = await pickSound();
+  if (!src) return null;
+  return createAtLook({ sound: { src }, label: 'sound' }, { what: 'create sound', yOffset: 1 });
+}
+export async function placeBlueprintAtLook(hash, label = 'blueprint') {
+  setBuildMode(true, { quiet: true });
+  cancelGhost();
+  const p = lookSpawnPoint();
+  const pos = [+p.x.toFixed(3), +p.y.toFixed(3), +p.z.toFixed(3)];
+  const r = await Edits.copyBlueprint(hash, { pos });
+  if (r?.ok) {
+    const pick = r.id ?? Object.values(r.ids ?? {})[0];
+    if (pick) selectWhenHere(pick);
+    flashHint(html`placed <b>${escapeHtml(label)}</b>`, 2400);
+  }
+  return r;
+}
+
 export async function holdPicture() {
   const ask = ++pickAsk;
   const { pickPicture } = await import('../realize/pictures.js');
@@ -250,13 +476,17 @@ export const ghostPose = () => (ghost ? { yaw: ghost.yaw, scale: ghost.scale, li
 function ghostKey(e) {
   if (!ghost || ghost.lib === '@light' || ghost.lib === '@empty' || e.ctrlKey || e.metaKey || e.altKey) return false;   // keys: ghostKeys
   const fine = !!e.shiftKey;   // keys: ghostKeys
-  if (e.code === 'KeyQ' || e.code === 'KeyE') ghost.yaw += (e.code === 'KeyQ' ? 1 : -1) * (fine ? GHOST_TURN_FINE : GHOST_TURN);
-  else if (e.code === 'Comma' || e.code === 'Period') { const k = fine ? GHOST_SIZE_FINE : GHOST_SIZE; ghost.scale = THREE.MathUtils.clamp(ghost.scale * (e.code === 'Period' ? k : 1 / k), 0.1, 12); }
+  if (e.code === 'KeyQ' || e.code === 'KeyE') ghost.yaw += (e.code === 'KeyQ' ? 1 : -1) * (fine ? GHOST_TURN_FINE : GHOST_TURN);   // keys: ghostKeys
+  else if (e.code === 'Comma' || e.code === 'Period') { const k = fine ? GHOST_SIZE_FINE : GHOST_SIZE; ghost.scale = THREE.MathUtils.clamp(ghost.scale * (e.code === 'Period' ? k : 1 / k), 0.1, 12); }   // keys: ghostKeys
   else return false;
   ghost.yaw = Math.atan2(Math.sin(ghost.yaw), Math.cos(ghost.yaw));
   flashHint(html`turned <b>${Math.round(ghost.yaw * 180 / Math.PI)}°</b> · size <b>×${ghost.scale.toFixed(2)}</b>`, 1500);
   return true;
 }
+
+/** Nearest ancestor (or self) carrying an entityId (meshes sit under their entity root). */
+const entityRootOf = (obj) => { for (let o = obj; o; o = o.parent) if (o.userData?.entityId) return o; return null; };
+const entityIdOf = (obj) => entityRootOf(obj)?.userData.entityId ?? null;
 
 function aimPoint(skipId = null) {
   raycaster.setFromCamera(mouse, camera);
@@ -268,7 +498,7 @@ function aimPoint(skipId = null) {
   if (hits.length) {
     const h = hits[0];
     const n = h.face?.normal ? h.face.normal.clone().transformDirection(h.object.matrixWorld) : null;
-    if (!n || n.y > 0.6) return { point: h.point.clone(), onto: h.object.userData.entityId ?? null };
+    if (!n || n.y > 0.6) return { point: h.point.clone(), onto: entityIdOf(h.object) };
   }
   if (raycaster.ray.intersectPlane(groundPlane, _hit)) {
     const d = _hit.clone().sub(myState.pos); d.y = 0;
@@ -289,62 +519,44 @@ export function updateBuild() {
       ghost.obj.scale.setScalar(ghost.scale);
     }
   }
-  if (dragging?.armed && selected) {
-    if (tool === 'rotate') {
-      _turn.setFromAxisAngle(_up, -(dragging.clientX - dragging.startX) * 0.012);
-      selected.obj.quaternion.copy(_turn).multiply(dragging.startQuat);
-      reindexCollider(selected.id); refreshOutline(); relayDrag();
-    } else if (tool === 'scale') {
-      { const k = Math.exp((dragging.clientX - dragging.startX) * 0.006); const sc = selected.obj.scale.copy(dragging.startScale).multiplyScalar(k); sc.set(...sc.toArray().map((v) => THREE.MathUtils.clamp(v, 0.1, 12))); }
-      reindexCollider(selected.id); refreshOutline(); relayDrag({ scale: true });
-    } else if (dragging.vertical) {
-      const fov = camera.fov * Math.PI / 180;
-      const pxToWorld = (2 * dragging.depth * Math.tan(fov / 2)) / innerHeight;
-      const dy = (dragging.startY - dragging.clientY) * pxToWorld;
-      const floor = heightAt(dragging.startPos.x, dragging.startPos.z);
-      const y = Math.max(floor, dragging.startPos.y + dy);
-      if (dragging.world) setWorldPosition(selected.obj, _w.set(dragging.startPos.x, y, dragging.startPos.z));
-      else selected.obj.position.set(dragging.startPos.x, y, dragging.startPos.z);
-      reindexCollider(selected.id);
-      refreshOutline();
-      relayDrag();
-    } else {
-      const aim = aimPoint(selected.id);
-      if (aim) {
-        if (dragging.world) {
-          _w.copy(aim.point).add(dragging.grab);
-          if (aim.onto) _w.y = aim.point.y;
-          setWorldPosition(selected.obj, _w);
-        } else {
-          selected.obj.position.copy(aim.point).add(dragging.grab);
-          if (aim.onto) selected.obj.position.y = aim.point.y;
-        }
-        reindexCollider(selected.id);
-        refreshOutline();
-        relayDrag();
-      }
-    }
+  if (dragging?.armed && selected) { const d = meshDelta(); if (d) { dragging.last = d; MM.pose(dragging.g, d); } }
+}
+
+/** What the pointer has done since the press, as one delta for every thing in the drag (multi-move.js pose). */
+function meshDelta() {
+  const g = dragging.g, many = g.items.length > 1, dx = dragging.clientX - dragging.startX;
+  if (dragging.mode === 'rotate') return { turn: new THREE.Quaternion().setFromAxisAngle(_up, -dx * 0.012) };
+  if (dragging.mode === 'scale') {
+    let lo = 0, hi = Infinity;
+    for (const it of g.items) for (const v of it.s?.toArray() ?? []) { const a = Math.abs(v); if (a > 0) { lo = Math.max(lo, 0.1 / a); hi = Math.min(hi, 12 / a); } }
+    const k = THREE.MathUtils.clamp(Math.exp(dx * 0.006), Math.min(lo, 1), Math.max(hi, 1));
+    return { scale: new THREE.Vector3(k, k, k) };
   }
+  if (dragging.vertical) {
+    const fov = camera.fov * Math.PI / 180;
+    const dy = (dragging.startY - dragging.clientY) * (2 * dragging.depth * Math.tan(fov / 2)) / innerHeight;
+    let least = -Infinity;
+    for (const it of g.items) if (it.w) least = Math.max(least, heightAt(it.w.x, it.w.z) - it.w.y);
+    if (many) least = Math.min(0, least);
+    return { move: new THREE.Vector3(0, Math.max(least, dy), 0) };
+  }
+  if (many) {
+    raycaster.setFromCamera(mouse, camera);
+    dragging.plane ??= MM.planeGrab(raycaster.ray, dragging.startPos);
+    const move = MM.planeMove(raycaster.ray, dragging.plane, dragging.startPos);
+    return move && { move };
+  }
+  const aim = aimPoint(dragging.id); if (!aim) return null;
+  const to = aim.point.clone().add(dragging.grab); if (aim.onto && aim.onto !== dragging.startOnto) to.y = aim.point.y;
+  return { move: to.sub(dragging.startPos) };
 }
+const still = (d) => !d || (d.move ? Math.max(Math.abs(d.move.x), Math.abs(d.move.y), Math.abs(d.move.z)) < 0.005
+  : d.turn ? Math.abs(d.turn.w) > Math.cos(0.5e-4) : d.scale ? d.scale.equals(_one) : true);
+const _one = new THREE.Vector3(1, 1, 1);
 
-const _w = new THREE.Vector3();
-globalThis.__buildDrag = () => (dragging ? { id: dragging.id, armed: dragging.armed, world: !!dragging.world, tool } : null);
-function setWorldPosition(obj, w) {
-  const p = obj.parent;
-  if (!p) { obj.position.copy(w); return; }
-  p.updateWorldMatrix(true, false);
-  obj.position.copy(p.worldToLocal(w.clone()));
-}
+globalThis.__buildDrag = () => (dragging ? { id: dragging.id, armed: dragging.armed, tool, mode: dragging.mode, multi: (dragging.g?.items.length ?? 0) > 1, gen: dragging.gen ?? 0, follow: dragging.follow, skipped: dragging.skipped } : null);
 
-function relayDrag({ scale = false } = {}) {
-  const now = performance.now();
-  if (now - (dragging.lastSent ?? 0) < 66) return;
-  dragging.lastSent = now;
-  const p = selected.obj.position; const q = selected.obj.quaternion;
-  sendDrag(selected.id, [p.x, p.y, p.z], new THREE.Euler().setFromQuaternion(q, 'YXZ').y, [q.x, q.y, q.z, q.w], scale ? { scale: selected.obj.scale.toArray() } : {});
-}
-
-const CLAIM_MS = 1500;
+const CLAIM_MS = MM.CLAIM_MS;
 const claims = new Map();
 const claimBox = () => { const b = new THREE.Box3Helper(new THREE.Box3(), 0xe0a33a); b.userData.noCamCollide = true; scene.add(b); return b; };
 function endClaim(id) { const c = claims.get(id); if (!c) return; claims.delete(id); c.box.removeFromParent(); bus.emit('claims', claimsNow()); }
@@ -359,6 +571,7 @@ bus.on('drag', ({ id, pos, yaw, q, scale, by, end }) => {
   if (Array.isArray(q) && q.length === 4) obj.quaternion.set(q[0], q[1], q[2], q[3]);
   else if (yaw != null) obj.rotation.y = yaw;
   reindexCollider(id);
+  obj.updateWorldMatrix(true, true);
   if (end) { endClaim(id); return; }
   if (typeof by === 'string' && by) { let c = claims.get(id); if (!c) { c = { by, at: 0, box: claimBox() }; claims.set(id, c); c.at = performance.now(); bus.emit('claims', claimsNow()); } c.at = performance.now(); c.by = by; c.box.box.setFromObject(obj); }
 });
@@ -384,27 +597,29 @@ function commitSpawn() {
 }
 function selectWhenHere(id, ms = 3000) {
   const t0 = performance.now(), since = Sel.mark();
-  const go = () => { if (entities.has(id)) { if (buildMode) Sel.setIfUnchanged(since, [id]); return; } if (performance.now() - t0 < ms) setTimeout(go, 60); };
+  const go = () => { if (entities.has(id)) { if (mode === 'edit') Sel.setIfUnchanged(since, [id]); return; } if (performance.now() - t0 < ms) setTimeout(go, 60); };
   go();
 }
 
 function isLocked(id) { return !!bagOf(id)?.lock; }
-function commitPlace(before) {
-  if (!selected) return;
-  const o = selected.obj;
-  const id = selected.id;
-  Edits.sendOps([OP.setTransform(state.st.entities?.[id] ?? {}, id, { pos: [o.position.x, o.position.y, o.position.z], q: o.quaternion.toArray(), scale: scaleOf(o) })],
-    { what: `move ${id}`, base: before.comps ? { [id]: before.comps } : null, revert: () => Edits.revertPose(id) });
+function commitPlace(d) {
+  MM.pose(d.g, d.last);
+  const tf = (x, ob) => OP.setTransform(state.st.entities?.[x] ?? {}, x, { pos: [ob.position.x, ob.position.y, ob.position.z], q: ob.quaternion.toArray(), scale: scaleOf(ob) });
+  const out = MM.ops(d.g, (x, ob) => (state.st.entities?.[x] ? { ops: [tf(x, ob)] } : null));
+  if (out.errors.length) { flashHint(out.errors.join(' · '), 5000); return false; }
+  const n = d.g.items.length;
+  Edits.sendOps(out.ops, { what: n > 1 ? `move ${n} things` : `move ${d.id}`, base: out.base });
+  return true;
 }
 
-const _up = new THREE.Vector3(0, 1, 0), _turn = new THREE.Quaternion(), _q = new THREE.Quaternion();
-function snapshotOf(obj) {
-  return { pos: [obj.position.x, obj.position.y, obj.position.z], yaw: new THREE.Euler().setFromQuaternion(obj.quaternion, 'YXZ').y, q: obj.quaternion.toArray(), scale: scaleOf(obj) };
-}
+const _up = new THREE.Vector3(0, 1, 0);
 
 export function undo() {
   deselect(); return Edits.undo();
 }
+/** Redo ends a drag in hand as undo does, then redoes. It leaves the selection's status strip as it was: only the drag ends. */
+export function redo() { endDrags(); return Edits.redo(); }
+function resetKeys(what) { endDrags(); bus.emit('edit-reset', what); }
 
 let removeHook = null;
 export function setRemoveHook(fn) { removeHook = fn; }
@@ -422,9 +637,81 @@ function removeSelected() {
 }
 
 let barePress = null;
+let seePress = null;
+let seeTouch = null;
+let lastSeeTouchAt = -Infinity;
+const SEE_TOUCH_SLOP = 10, SEE_TOUCH_MS = 500;
+/** Is every node along `o`'s ancestor chain visible? Three.js's Raycaster ignores `visible = false`, so read-only
+ *  picking checks this explicitly — hidden things and hidden collider proxies are never hit, while solid visible
+ *  walls in front ARE hit and naturally occlude anything behind them. */
+function isVisibleInScene(o) {
+  for (let n = o; n; n = n.parent) if (n.visible === false) return false;
+  return true;
+}
+/** Read-only pick: nearest visible object, verified against shared `levelFor` (and the server's `see` list when
+ *  available). Returns the resolved root entity id or null; never reaches through walls or hits hidden/proxy things. */
+export function pickVisibleThing(nx, ny) {
+  mouse.set(nx, ny);
+  raycaster.setFromCamera(mouse, camera);
+  const targets = [];
+  for (const o of entities.values()) if (o && isVisibleInScene(o)) targets.push(o);
+  const hit = raycaster.intersectObjects(targets, true).find((h) => isVisibleInScene(h.object));
+  if (!hit) return null;
+  const eid = entityIdOf(hit.object);
+  if (!eid) return null;
+  const root = objectOfId(eid) ?? eid;
+  if (Edits.clientLevelFor(root) === 'none') return null;
+  if (seePickCheck && !seePickCheck(root)) return null;
+  return root;
+}
+/** Read-only pick at screen coordinates (or screen center when pointer-locked / omitted). */
+export function pickVisibleAt(clientX = null, clientY = null) {
+  if (document.pointerLockElement === canvas || clientX == null || clientY == null) return pickVisibleThing(0, 0);
+  const r = canvas.getBoundingClientRect?.();
+  const w = r?.width || innerWidth || 1, h = r?.height || innerHeight || 1;
+  const left = r?.width ? r.left : 0, top = r?.height ? r.top : 0;
+  return pickVisibleThing(((clientX - left) / w) * 2 - 1, -((clientY - top) / h) * 2 + 1);
+}
+addEventListener('blur', () => { seePress = null; seeTouch = null; });
+canvas.addEventListener('touchstart', (e) => {
+  if (mode !== 'see' || pointerVeto()) { seeTouch = null; return; }
+  const ts = e.targetTouches ?? e.touches;
+  if (!ts || ts.length !== 1) { seeTouch = null; return; }
+  const t = ts[0];
+  seeTouch = { id: t.identifier, x: t.clientX, y: t.clientY, t: performance.now() };
+}, { passive: true });
+addEventListener('touchmove', (e) => {
+  if (!seeTouch) return;
+  const list = e.touches ?? e.changedTouches ?? [];
+  for (let i = 0; i < list.length; i++) {
+    const t = list[i];
+    if (t.identifier === seeTouch.id && Math.hypot(t.clientX - seeTouch.x, t.clientY - seeTouch.y) > SEE_TOUCH_SLOP) { seeTouch = null; return; }
+  }
+}, { passive: true });
+addEventListener('touchcancel', () => { seeTouch = null; }, { passive: true });
+addEventListener('touchend', (e) => {
+  const st = seeTouch;
+  if (!st) return;
+  const list = e.changedTouches ?? [];
+  let match = null;
+  for (let i = 0; i < list.length; i++) if (list[i].identifier === st.id) { match = list[i]; break; }
+  if (!match) return;
+  seeTouch = null;
+  lastSeeTouchAt = performance.now();
+  if (mode !== 'see') return;
+  if (Math.hypot(match.clientX - st.x, match.clientY - st.y) > SEE_TOUCH_SLOP || lastSeeTouchAt - st.t > SEE_TOUCH_MS) return;
+  const picked = pickVisibleAt(match.clientX, match.clientY);
+  if (picked) Sel.set([picked]); else Sel.clear();
+}, { passive: true });
 addEventListener('mouseup', (e) => {
+  const sp = seePress; seePress = null;
+  if (sp && mode === 'see' && Math.hypot(e.clientX - sp.x, e.clientY - sp.y) <= 5) {
+    const picked = pickVisibleAt(e.clientX, e.clientY);
+    if (picked) Sel.set([picked]); else Sel.clear();
+    return;
+  }
   const p = barePress; barePress = null;
-  if (!p || !buildMode || Math.hypot(e.clientX - p.x, e.clientY - p.y) > 5) return;
+  if (!p || mode !== 'edit' || Math.hypot(e.clientX - p.x, e.clientY - p.y) > 5) return;
   deselectAll(); if (socketSelected()) deselectSocket();
 });
 let marquee = null; const _mc = new THREE.Vector3(), _mb = new THREE.Box3();
@@ -432,12 +719,13 @@ function marqueeMove(e) { if (!marquee) return; const x0 = Math.min(marquee.x, e
   Object.assign(marquee.el.style, { left: `${x0}px`, top: `${y0}px`, width: `${Math.abs(e.clientX - marquee.x)}px`, height: `${Math.abs(e.clientY - marquee.y)}px`, display: 'block' }); }
 function marqueeEnd(e) { const m = marquee; marquee = null; if (!m) return; m.el.remove(); removeEventListener('mousemove', marqueeMove); removeEventListener('mouseup', marqueeEnd);
   if (Math.hypot(e.clientX - m.x, e.clientY - m.y) < 5) return;
-  const x0 = Math.min(m.x, e.clientX), x1 = Math.max(m.x, e.clientX), y0 = Math.min(m.y, e.clientY), y1 = Math.max(m.y, e.clientY); const ids = [];
+  const x0 = Math.min(m.x, e.clientX), x1 = Math.max(m.x, e.clientX), y0 = Math.min(m.y, e.clientY), y1 = Math.max(m.y, e.clientY); const ids = new Set();
   const W = state.st?.entities ?? {};
   for (const [id, o] of entities) { if (!o || !o.visible || outOfMyView(o) || !clickable(W, id)) continue; _mb.setFromObject(o); if (_mb.isEmpty()) continue;
     _mb.getCenter(_mc).project(camera); if (_mc.z > 1) continue;
-    const sx = (_mc.x + 1) / 2 * innerWidth, sy = (1 - _mc.y) / 2 * innerHeight; if (sx >= x0 && sx <= x1 && sy >= y0 && sy <= y1) ids.push(id); }
-  if (ids.length) bus.emit('edit-select-add', ids); }
+    const sx = (_mc.x + 1) / 2 * innerWidth, sy = (1 - _mc.y) / 2 * innerHeight;
+    if (sx >= x0 && sx <= x1 && sy >= y0 && sy <= y1) { const root = objectOfId(id) ?? id; if (entities.get(root)?.visible && clickable(W, root)) ids.add(root); } }
+  if (ids.size) bus.emit('edit-select-add', [...ids]); }
 
 function pickHit(nx, ny) {
   mouse.set(nx, ny);
@@ -445,11 +733,18 @@ function pickHit(nx, ny) {
   const targets = [];
   for (const o of entities.values()) if (o) targets.push(o);
   const W = state.st?.entities ?? {};
-  return raycaster.intersectObjects(targets, true).find((h) => { let r = h.object; while (r && !r.userData.entityId) r = r.parent; return r && clickable(W, r.userData.entityId) && !outOfMyView(h.object); }) ?? null;
+  return raycaster.intersectObjects(targets, true).find((h) => { const eid = entityIdOf(h.object); return eid && clickable(W, eid) && !outOfMyView(h.object); }) ?? null;
 }
 
 canvas.addEventListener('mousedown', (e) => {
-  if (e.button !== 0 || !buildMode) return;
+  if (e.button !== 0) return;
+  if (mode === 'see') {
+    if (performance.now() - lastSeeTouchAt < 700) return;
+    if (e.altKey || document.pointerLockElement || pointerVeto()) return;   // keys: editCamera
+    seePress = { x: e.clientX, y: e.clientY };
+    return;
+  }
+  if (mode !== 'edit') return;
   if (e.altKey) return;   // keys: editCamera
   if (socketArmed()) { socketMouseDown(e); e.preventDefault(); return; }
   if (ghost) return;
@@ -461,71 +756,94 @@ canvas.addEventListener('mousedown', (e) => {
     marquee = { x: e.clientX, y: e.clientY, el: d }; addEventListener('mousemove', marqueeMove); addEventListener('mouseup', marqueeEnd); e.preventDefault(); return; }
   if (!hit) { barePress = { x: e.clientX, y: e.clientY }; bus.emit('edit-bare-press'); return; }
   if (socketSelected()) deselectSocket();
-  let root = hit.object;
-  while (root && !root.userData.entityId) root = root.parent;
+  let root = entityRootOf(hit.object);
   if (!root) return;
-  const id = root.userData.entityId;
-  if (e.ctrlKey || e.metaKey) { bus.emit('edit-extend', id); e.preventDefault(); return; }   // keys: selectExtend
-  const shiftPick = e.shiftKey && !!primaryThing() && primaryThing() !== id;   // keys: selectExtend
-  if (!shiftPick) select(id);
+  const hit0 = root.userData.entityId;
+  if (e.ctrlKey || e.metaKey) { bus.emit('edit-extend', clickPick(hit0, primaryThing(), objectOfId)); e.preventDefault(); return; }   // keys: selectExtend
+  const s0 = Sel.selection();
+  const { id: pressed, many: many0 } = MM.pressOf(hit0, s0.kind === 'things' ? s0.ids : [], primaryThing(), objectOfId);
+  const id = many0 ? MM.leadOf(pressed, tool) : pressed;
+  if (id !== hit0) root = entities.get(id) ?? root;
+  const shiftPick = e.shiftKey && !!primaryThing() && primaryThing() !== pressed;   // keys: selectExtend
+  const keepMany = !shiftPick && many0;
+  if (keepMany) pressedFirst(pressed, s0.ids);
+  else if (!shiftPick) select(pressed);
+  const many = many0 ? s0.ids : null;
+  const fol = many && tool !== 'pivot' ? MM.followersOf(id, (x) => MM.takes(x, tool)) : { ids: [], skipped: [] };
   const aim = aimPoint(id);
-  const world = true;
   const at = root.getWorldPosition(new THREE.Vector3());
   dragging = {
     id,
-    world,
-    before: { ...snapshotOf(root), comps: Edits.compsOf(id) },
-    lastSent: 0,
+    mark: Sel.mark(),
+    pressed,
     armed: false,
+    refused: tool !== 'select' && !MM.takes(id, tool),
     startX: e.clientX,
     startY: e.clientY,
     clientY: e.clientY,
     vertical: e.shiftKey,   // keys: meshMove
     shiftPick,
+    keepMany,
+    many,
+    follow: fol.ids, skipped: fol.skipped.length,
+    g: null,
+    last: null,
     clientX: e.clientX,
-    startYaw: root.rotation.y,
-    startQuat: root.quaternion.clone(),
-    startScale: root.scale.clone(),
     startPos: at,
+    startOnto: aim?.onto ?? null,
     depth: camera.position.distanceTo(at),
     grab: aim ? at.clone().sub(aim.point) : new THREE.Vector3(),
+    plane: fol.ids.length ? (raycaster.setFromCamera(mouse, camera), MM.planeGrab(raycaster.ray, at, hit.point)) : null,
+    mode: tool,
   };
   e.preventDefault();
 });
+
+function pressedFirst(first, ids) { Sel.set([first, ...ids.filter((x) => x !== first)], 'things', Sel.active()); showInspector(first); }
 
 const DRAG_SLOP = 4;
 addEventListener('mousemove', (e) => {
   if (!dragging) return;
   dragging.clientY = e.clientY;
   dragging.clientX = e.clientX;
-  if (tool === 'select') return;
+  if (dragging.mode === 'select') return;
   if (!dragging.armed
       && Math.hypot(e.clientX - dragging.startX, e.clientY - dragging.startY) > DRAG_SLOP) {
+    if (Sel.mark() !== dragging.mark) { dragging = null; return; }
+    if (dragging.refused) { flashHint(MM.skippedHint(1, dragging.mode), 3500); dragging.mode = 'select'; dragging.traveled = true; return; }
+    if (1 + dragging.follow.length > MM.MAX_GROUP) { flashHint(MM.tooManyHint(1 + dragging.follow.length), 6000); dragging = null; return; }
+    if (dragging.shiftPick) {
+      if (dragging.many) pressedFirst(dragging.pressed, dragging.many);
+      else select(dragging.pressed);
+      dragging.shiftPick = false;
+    }
+    if (dragging.reverted) { dragging = null; return; }
+    const ids = [dragging.id, ...dragging.follow];
+    dragging.g = MM.begin(ids, dragging.mode === 'rotate' ? MM.turnAbout(ids, getSpace('rotate'), ownOrigins) : null);
+    if (!dragging.g) { dragging = null; return; }
+    dragging.gen = Edits.hold(MM.idsOf(dragging.g));
+    dragging.mark = Sel.mark();
     dragging.armed = true;
-    if (dragging.shiftPick) { select(dragging.id); dragging.shiftPick = false; }
-    engage('meshMove');
+    const left = dragging.skipped ? MM.skippedHint(dragging.skipped, dragging.mode) : null;
+    if (left) flashHint(left, 3500);
+    engage('meshMove', left);
   }
 });
 
 addEventListener('mouseup', () => {
-  if (dragging && !dragging.armed && dragging.shiftPick) bus.emit('edit-extend', dragging.id);
-  if (dragging?.armed) release();
-  if (dragging?.armed && selected) {
-    const moved = dragging.before;
-    const o = selected.obj;
-    const same = Math.abs(o.position.x - moved.pos[0]) < 0.005
-      && Math.abs(o.position.y - moved.pos[1]) < 0.005
-      && Math.abs(o.position.z - moved.pos[2]) < 0.005
-      && o.quaternion.angleTo(_q.fromArray(moved.q)) < 1e-4
-      && JSON.stringify(scaleOf(o)) === JSON.stringify(moved.scale);
-    if (!same) commitPlace(moved);
+  const click = dragging && !dragging.armed && !dragging.traveled && Sel.mark() === dragging.mark;
+  if (click && dragging.shiftPick) bus.emit('edit-extend', dragging.pressed);
+  if (click && dragging.keepMany) select(dragging.pressed);
+  if (dragging?.armed) {
+    release();
+    const wrote = !!selected && !!entities.get(dragging.id) && !still(dragging.last) && commitPlace(dragging);
+    MM.finish(dragging.g, dragging.gen, !wrote);
   }
-  if (dragging?.armed) { const o = entities.get(dragging.id); if (o) sendDrag(dragging.id, o.position.toArray(), new THREE.Euler().setFromQuaternion(o.quaternion, 'YXZ').y, o.quaternion.toArray(), { end: true, scale: o.scale.toArray() }); }
   dragging = null;
 });
 
 canvas.addEventListener('click', (e) => {
-  if (!ghost || !buildMode) return;
+  if (!ghost || mode !== 'edit') return;
   commitSpawn();
   e.preventDefault();
 });
@@ -534,46 +852,58 @@ const escapeHooks = [];
 const escapeHook = () => escapeHooks.some((f) => f());
 export function setEscapeHook(fn) { escapeHooks.unshift(fn); }
 bus.on('key', (e) => {
-  if (e.code === 'Escape') {
-    // a held Escape auto-repeats keydowns: one press dismisses one state
+  if (e.code === 'Escape') {   // keys: none — build mode's Escape chain (editor key)
     if (e.repeat) return;
-    // One press, one action. This chain runs first (the most transient state wins the press), and the controller's
-    // `cancel` (stand up, leave photo mode, drop pointer lock) sits below it as the last resort: declining the default
-    // is how this layer says "consumed", and controller.js skips a press that was. With nothing here to dismiss,
-    // nothing is declined and the press falls through.
-    // Esc during a drag cancels it and writes nothing; the thing goes back to where the log has it
-    if (dragging?.armed) { const id = dragging.id; dragging = null; Edits.revertPose(id); flashHint('move cancelled — nothing written'); e.preventDefault(); return; }
+    if (dragging?.armed && cancelDrag()) { e.preventDefault(); return; }
     if (escapeHook()) { e.preventDefault(); return; }
-    // the same press closed a menu or popover (controller.js `menuClosed`): a live gesture above still took it, but
-    // the editor's standing state below (an armed tool, the selection, build mode) is not this press's to change
-    if (e.menuClosed) return;
-    if (structureTool()) setStructureTool(null);   // an armed building tool drops first (the viewport strip says "Esc to drop")
-    else if (cancelSocketArm()) { /* an armed placement is the most transient state */ }
+    if (e.defaultPrevented) return;   // a menu or pop closed on this press (it declines default on document)
+    if (structureTool()) setStructureTool(null);
+    else if (cancelSocketArm()) { }
     else if (ghost || holdPending()) cancelGhost();
     else if (socketSelected()) deselectSocket();
     else if (primaryThing()) deselectAll();
-    else if (buildMode) setBuildMode(false);
+    else if (mode) setWorkspaceMode(null);
     else return;
     e.preventDefault();
     return;
   }
   if ((e.ctrlKey || e.metaKey) && ((e.code === 'KeyZ' && e.shiftKey) || e.code === 'KeyY')) {   // keys: undo
-    e.preventDefault?.(); Edits.redo(); return; }
-  if ((e.ctrlKey || e.metaKey) && e.code === 'KeyZ') { e.preventDefault(); undo(); return; }   // keys: undo
-  if (!buildMode) return;
+    if (mode === 'see') { e.preventDefault?.(); refuseWrite(); return; }
+    if (!Edits.hasBuildRights()) return;
+    e.preventDefault?.(); redo(); return; }
+  if ((e.ctrlKey || e.metaKey) && e.code === 'KeyZ') {   // keys: undo
+    if (mode === 'see') { e.preventDefault?.(); refuseWrite(); return; }
+    if (!Edits.hasBuildRights()) return;
+    e.preventDefault(); undo(); return; }
+  if (mode === 'see') {
+    const sel = primaryThing();
+    if (sel && (e.code === 'Delete' || e.code === 'Backspace' || (!e.ctrlKey && !e.metaKey && !e.altKey && e.code === 'KeyX'))) {   // keys: none — Delete/X refused in see mode without sending a doomed delete
+      e.preventDefault?.();
+      refuseWrite();
+      return;
+    }
+    if (e.altKey && !e.ctrlKey && !e.metaKey && ['KeyG', 'KeyE', 'KeyR'].includes(e.code)) { e.preventDefault?.(); refuseWrite(); return; }   // keys: resetTransform
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.code === 'KeyG') { e.preventDefault?.(); refuseWrite(); return; }   // keys: resetTransform
+    if (!e.ctrlKey && !e.metaKey && !e.altKey) {   // keys: toolKeys
+      const t = { KeyQ: 'select', KeyG: 'move', KeyR: 'scale', KeyP: 'pivot' }[e.code];   // keys: toolKeys
+      if (t) { setTool(t); if (t !== 'select') refuseWrite(); return; }
+    }
+    return;
+  }
+  if (mode !== 'edit') return;
 
-  if (e.altKey && !e.ctrlKey && !e.metaKey && ['KeyG', 'KeyE', 'KeyR'].includes(e.code)) { e.preventDefault(); bus.emit('edit-reset', { KeyG: 'pos', KeyE: 'rot', KeyR: 'scale' }[e.code]); return; }   // keys: resetTransform
-  if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.code === 'KeyG') { e.preventDefault(); bus.emit('edit-reset', 'all'); return; }   // keys: resetTransform
+  if (e.altKey && !e.ctrlKey && !e.metaKey && ['KeyG', 'KeyE', 'KeyR'].includes(e.code)) { e.preventDefault(); resetKeys({ KeyG: 'pos', KeyE: 'rot', KeyR: 'scale' }[e.code]); return; }   // keys: resetTransform
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.code === 'KeyG') { e.preventDefault(); resetKeys('all'); return; }   // keys: resetTransform
   if (ghostKey(e)) return;
   if (socketKeyDown(e)) return;
   if (!e.ctrlKey && !e.metaKey && !e.altKey) {   // keys: toolKeys
-    const t = { KeyQ: 'select', KeyG: 'move', KeyE: 'rotate', KeyR: 'scale', KeyP: 'pivot' }[e.code];
+    const t = { KeyQ: 'select', KeyG: 'move', KeyE: 'rotate', KeyR: 'scale', KeyP: 'pivot' }[e.code];   // keys: toolKeys
     if (t) {
       if (t === getTool() && SPACES[t]?.length > 1) { const s = cycleSpace(t); flashHint(html`${t} in <b>${s}</b> axes · ${{ move: 'G', rotate: 'E' }[t]} again to switch`, 2200); return; }
       setTool(t); return;
     }
-    if (e.code === 'KeyF' && keyTarget()) { bus.emit('edit-find', keyTarget()); return; }
-    if (e.code === 'KeyX' && keyTarget()) { removeTargets(); return; }
+    if (e.code === 'KeyF' && keyTarget()) { bus.emit('edit-find', keyTarget()); return; }   // keys: none — F frames the selection (editor tool key)
+    if (e.code === 'KeyX' && keyTarget()) { removeTargets(); return; }   // keys: none — X removes the selection (editor tool key)
   }
-  if ((e.code === 'Delete' || e.code === 'Backspace') && keyTarget()) { e.preventDefault?.(); removeTargets(); }
+  if ((e.code === 'Delete' || e.code === 'Backspace') && keyTarget()) { e.preventDefault?.(); removeTargets(); }   // keys: none — Delete removes the selection (editor tool key)
 });

@@ -3,6 +3,7 @@ import { tee, bus, CONFIG } from '../base.js';
 import { allFrames, getFrame, frameResizeInfo } from '../ui/windows.js';
 import { HTMLMesh } from '../../vendor/three-addons/htmlmesh.js';
 import { quadMaterial } from './quadcolour.js';
+import { textureAnisotropy } from '../render/anisotropy.js';
 
 const PX_PER_M = 900;
 const W = 0.58;
@@ -25,7 +26,9 @@ function ensureStage() {
   // --xr-panel-a is "VR panel opacity". rgb(var()), never color-mix(): HTMLMesh's parser mangles color(srgb …).
   css.textContent = `#xr-stage .frame.panel { box-shadow: none; backdrop-filter: none; background: rgb(var(--panel-rgb) / var(--xr-panel-a, 1)); }
 #xr-stage .fr-head { backdrop-filter: none; }
-#xr-stage .fr-btns { display: none; }`;
+#xr-stage .fr-btns { display: none; }
+#xr-stage .sec-card { background: transparent; border-color: var(--edge); }
+#xr-stage .row.wide.is-toggle input[type=checkbox] { width: 15px; height: 15px; border-radius: 4px; }`;
   document.head.appendChild(css);
   stage = document.createElement('div'); stage.id = 'xr-stage';
   stage.style.cssText = 'position:fixed;left:-100000px;top:0;width:1px;height:1px;overflow:visible;visibility:visible;pointer-events:none;';
@@ -73,7 +76,12 @@ function build(q) {
 }
 
 /** The quad's material: undoes the renderer's ACES output pass and applies the VR panel grade (exported for the probe). */
-export const prepareQuadMaterial = (mesh) => quadMaterial(mesh, renderer);
+// Every HTMLMesh (a frame's quad, the tip, the VR nameplate card in avatar/platecard.js) comes through here before its first draw: its texture's level is set at our
+// call site, under the viewer's dial, in place of the vendored HTMLTexture's fixed 16.
+export const prepareQuadMaterial = (mesh) => {
+  if (mesh.material.map) mesh.material.map.anisotropy = textureAnisotropy(renderer, 16);
+  quadMaterial(mesh, renderer);
+};
 
 const xrPanelAlpha = () => {
   const v = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--xr-panel-a'));

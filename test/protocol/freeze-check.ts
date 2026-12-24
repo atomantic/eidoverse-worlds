@@ -1,3 +1,4 @@
+// gate: needs=python3
 // test/protocol/freeze-check.ts — the §F freeze of docs/decisions/LOG-VOCABULARY.md as fixtures: F22–F31 and P3's identity grammar.
 //   F28–F31 feature declarations (shared/protocol/features.js); F24 provenance (shared/protocol/provenance.js; F25, a repair body's, lands with the first repair writer);
 //   F22/F23 the join's hello order (shared/protocol/hello.js, server/server.ts join); F26 a key is not admission;
@@ -6,7 +7,8 @@
 // @ts-nocheck
 import fs from "node:fs"; import path from "node:path"; import os from "node:os"; import crypto from "node:crypto"; import { spawnSync } from "node:child_process";
 import { tryUntil, until } from "../gate/wait.ts";
-import { FEATURE_ID, checkRequires, requiresAdd, featureDecision, declaredBefore, MAX_FEATURES, KNOWN_FEATURES, FEATURE_VERBS } from "../../shared/protocol/features.js";
+import { linkInto } from "../gate/common.ts";
+import { FEATURE_ID, checkRequires, requiresAdd, featureDecision, declaredBefore, MAX_FEATURES, KNOWN_FEATURES, FEATURE_VERBS, NEW_WORLD_FEATURES } from "../../shared/protocol/features.js";
 import { checkProvenance, provenanceOf } from "../../shared/protocol/provenance.js";
 import { sourceTreeSha256, sourceRevisionOf } from "../../server/provenance.ts";
 import { checkHello, missingFeatures, NEED, helloOf } from "../../shared/protocol/hello.js";
@@ -89,9 +91,15 @@ try {
     fs.writeFileSync(path.join(R, "b.txt"), "new, untracked\n"); const h3 = await sourceTreeSha256(R);
     check("F24 sourceTreeSha256 hashes the running tree: 64 hex, moved by an edit and by an untracked file; the revision is git:sha1:<40 hex> with dirty read from the tree",
       /^[0-9a-f]{64}$/.test(h1) && h1 !== h2 && h2 !== h3 && /^git:sha1:[0-9a-f]{40}$/.test(r1.sourceRevision) && r1.dirty === false && r2.dirty === true && r1.sourceRevision === r2.sourceRevision, { h1, h2, h3, r1, r2 }); }
+  { // under the units the checkout is another user's (git calls that dubious ownership), reached through /opt, maybe a symlink
+    const R = path.join(S, "tree"), L = path.join(S, "tree-link"); linkInto(R, L);   // a junction on Windows
+    process.env.GIT_TEST_ASSUME_DIFFERENT_OWNER = "1";
+    let got: unknown; try { got = { rev: sourceRevisionOf(L), tree: sourceTreeSha256(L) }; } catch (e) { got = String(e); } finally { delete process.env.GIT_TEST_ASSUME_DIFFERENT_OWNER; }
+    check("F24 provenance from a checkout another user owns, through a symlink: the same revision and tree hash as read directly",
+      JSON.stringify(got) === JSON.stringify({ rev: sourceRevisionOf(R), tree: sourceTreeSha256(R) }), got); }
 
   // ---- F-3: the hello, pure ----
-  const good = { dialect: DIALECT, v: VERSION, features: [] };
+  const good = { dialect: DIALECT, v: VERSION, features: [...NEW_WORLD_FEATURES] };   // what this engine's clients declare for a new world
   check("F22 (pure) a known hello passes; an unknown dialect or v, a stray key (a minor: there is none), a missing hello, or a malformed features list is update-required with need {dialect, v} and nothing else",
     checkHello(good) === null && [undefined, null, {}, { ...good, dialect: "other" }, { ...good, v: 3 }, { ...good, minor: 1 }, { ...good, features: "x" }, { ...good, features: ["BAD"] }]
       .every((h) => { const r = checkHello(h); return r?.type === "refused" && r.code === "update-required" && Object.keys(r).sort().join() === "code,need,type" && Object.keys(r.need).sort().join() === "dialect,v"; }));
@@ -102,7 +110,7 @@ try {
     const s = await startServerIn({ ...process.env, WORLDS_DIR: worlds, SKIP_OPT_SWEEP: "1", TRUST_NAMES: "1", JOIN_TOKEN: "", SERVER_OPERATORS: "", BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0", ...env },
       S, { from: 9100, probe: "/health", ms: 115_000, args: pre, tag });
     procs.push(s.proc);
-    if (s.dead) throw new Error(`${tag} server didn't come up: ${fs.existsSync(s.log + ".err") ? fs.readFileSync(s.log + ".err", "utf8").slice(-800) : ""}`);
+    if (s.dead) throw new Error(`${tag} server didn't come up: ${fs.existsSync(s.errPath) ? fs.readFileSync(s.errPath, "utf8").slice(-800) : ""}`);
     return s.port;
   };
   /** One join; resolves with every message received and the close code. */
@@ -119,8 +127,8 @@ try {
   { const r = await join(port, { world: "nope", id: "ann" }); const text = JSON.stringify(r.msgs);
     check("F22 the hello is always required (S5: no knob): the same join with none is refused update-required before any world lookup, naming no world", r.msgs.length === 1 && r.msgs[0].code === "update-required" && !/nope/.test(text) && r.close === 4005, r); }
   { const r = await join(port, { world: "here", id: "ann", hello: good }); const snap = r.msgs.find((m) => m.type === "snapshot");
-    check("F23 a known hello joins, and the snapshot repeats the authoritative {dialect, v, requires} (no minor)", snap && snap.dialect === DIALECT && snap.v === VERSION && !("minor" in snap) && Array.isArray(snap.requires) && snap.requires.length === 0, snap && { dialect: snap.dialect, v: snap.v, minor: snap.minor, requires: snap.requires }); }
-  { const r = await join(port, { world: "here", id: "ann", hello: { ...good, features: ["a:b@1"] } });
+    check("F23 a known hello joins, and the snapshot repeats the authoritative {dialect, v, requires} (no minor)", snap && snap.dialect === DIALECT && snap.v === VERSION && !("minor" in snap) && JSON.stringify(snap.requires) === JSON.stringify(NEW_WORLD_FEATURES), snap && { dialect: snap.dialect, v: snap.v, minor: snap.minor, requires: snap.requires }); }
+  { const r = await join(port, { world: "here", id: "ann", hello: { ...good, features: ["a:b@1", ...NEW_WORLD_FEATURES] } });
     check("F23 a client declaring more features than the world requires is not refused", r.msgs.some((m) => m.type === "snapshot"), r.msgs.map((m) => m.type)); }
   const W2 = path.join(S, "w2"); fs.mkdirSync(W2); found(W2, "here");
   // a world whose genesis names a founder key in tier 0 (create-world {ownerKey}), for F26's real-key row

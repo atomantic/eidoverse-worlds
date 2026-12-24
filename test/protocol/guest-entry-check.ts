@@ -15,7 +15,7 @@ import path from "node:path";
 import { ENGINE, scratch } from "../gate/common.ts";
 import { suite } from "../gate/suite.ts";
 import { tryUntil } from "../gate/wait.ts";
-import { freePort } from "../harness/harness.ts";
+import { startServer } from "../harness/harness.ts";
 import { helloOf } from "../../shared/protocol/hello.js";
 
 const root = scratch("guest-entry");
@@ -30,13 +30,8 @@ const env = (extra = {}) => ({ ...process.env, WORLDS_DIR: W, OPT_DIR: path.join
   TRUST_NAMES: "1", ...extra });
 const tool = (args) => { const r = Bun.spawnSync(["bun", "tools/world.ts", ...args], { cwd: ENGINE, env: env() }); return { code: r.exitCode, out: r.stdout.toString() + r.stderr.toString() }; };
 async function start() {
-  const port = freePort(9610);
-  const logf = path.join(root, `srv-${port}.log`);
-  const p = Bun.spawn(["bun", "server/server.ts"], { cwd: ENGINE, env: env({ PORT: String(port) }), stdout: Bun.file(logf), stderr: Bun.file(logf + ".err") });
-  const up = await tryUntil("the scratch sequencer answers /version", async () => {
-    if (p.exitCode != null) return "dead";
-    try { return (await fetch(`http://127.0.0.1:${port}/version`, { signal: AbortSignal.timeout(800) })).ok || null; } catch { return null; } }, { ms: 15_000, step: 150 });
-  return { port, proc: p, dead: up !== true, log: logf };
+  const server = await startServer(env(), root, { cwd: ENGINE, from: 9610 });
+  return { port: server.port, server };
 }
 async function sock(port) {
   const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`); const msgs = []; let n = 0; const waiters = new Map();
@@ -83,7 +78,7 @@ try {
   S.ok(optin.ok, "(G4 setup) the owner opts the world in", optin);
   const guest = await sock(srv.port); const jg = await guest.join("visit", "Ann", { guest: true, agentToken: "tok-rowan" });
   const r = jg.snapshot?.yourRights;
-  S.ok(!!jg.snapshot && r?.guest === true && r?.role === "member" && r?.rank === 0 && r?.permissions?.length === 0 && !r?.gen && !r?.fly,
+  S.ok(!!jg.snapshot && r?.guest === true && r?.role === "basic" && r?.rank === 0 && r?.permissions?.length === 0 && !r?.gen && !r?.fly,
     "G4 an opted-in world admits the guest at the base rung with no permission, not as the owner whose name it typed nor the agent whose token rode along", [jg.errors, r]);
   S.ok(jg.snapshot && jg.snapshot.actor !== jo.snapshot.actor, "G4 the guest is not the owner's identity", [jg.snapshot?.actor, jo.snapshot?.actor]);
 
@@ -122,6 +117,6 @@ try {
 
   for (const s of [own, nokey, early, guest, more, watch, again]) s.close();
 } finally {
-  srv.proc.kill();
+  await srv.server.close();
 }
 S.done();

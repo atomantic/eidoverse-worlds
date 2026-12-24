@@ -8,6 +8,8 @@ import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { mock } from 'bun:test';
 import { tryUntil } from '../gate/wait.ts';
 import { suite } from "../gate/suite.ts";
+import { fakeSkyEngine, fakeSkyApi } from '../stubs/sky-engine-fake.mjs';
+import { BAKE_INTERCEPT } from '../../client/lib/sky/sky_bakelock.js';
 GlobalRegistrator.register({ url: 'http://localhost/?world=t&name=p' });
 const S = suite("sky-degrade");
 const check = (n, ok, d) => S.check(n, ok, d);
@@ -59,7 +61,7 @@ const SB = { held: null, parked: null, baked: null, attachRefuses: false, attach
 const putBack = (list) => { for (const [d, p] of list ?? []) if (!d.parent) p.add(d); };
 const takeOut = (api) => { const ds = api?._internals?.sky?.domes ?? []; const l = ds.filter((d) => d.parent).map((d) => [d, d.parent]); for (const [d, p] of l) p.remove(d); return l; };
 mock.module(lib('sky/sky_baked.js'), () => ({
-  BAKE_INTERCEPT: Symbol('bake-intercept'),
+  BAKE_INTERCEPT,   // the product's symbol (Symbol.for), as sky-lifecycle-test
   bakedDomeObject: () => null,   // read only to hide the sky under water (main #254)
   bandCuts: () => [0, 1], bandedBakeRender: async () => 1, bakeGeneration: () => SB.gen,
   holdLiveDomes(api) { if (SB.held || SB.parked) return false; const l = takeOut(api); if (!l.length) return false; SB.held = l; return true; },
@@ -77,36 +79,30 @@ mock.module(lib('sky/sky_baked.js'), () => ({
   whenBakeReady: async () => {}, bakedRefreshing: () => false,
 }));
 
-// ---- the Skye module: makeSky + makeSkySystem, two domes, a controllable bake -----------------------------------
-// BAKE.fail: the next N bakes throw. BAKE.gate: a promise every bake waits on (a slow bake, to act during it).
-const BAKE = { fail: 0, gate: null, runs: [], builds: 0 };
+// ---- the Skye module: makeSky + makeSkySystem: the sky suites' one fake engine (test/stubs/sky-engine-fake.mjs, held to
+// the library's real engine by sky-engine-contract-test) with two domes
+const BAKE = { builds: 0 };
 function fakeSystem() {
   const domes = [new THREE.Mesh(), new THREE.Mesh()];
   for (const d of domes) scene.add(d);          // AT BIRTH, like the real system (sky.js's wrapper holds them)
-  const sys = {
-    domes, uniforms: {}, setClouds() {}, dispose() { for (const d of domes) d.removeFromParent(); },
-    _envTarget: {}, _envFbNode: {}, _envBake: null,
-    async bakeEnv(o = {}) {
-      const run = { w: o.width ?? null, ok: null }; BAKE.runs.push(run);
-      if (BAKE.gate) await BAKE.gate;
-      if (BAKE.fail > 0) { BAKE.fail--; run.ok = false; throw new Error('fake bake failure'); }
-      run.ok = true;
-    },
-  };
-  return sys;
+  const sys = fakeSkyEngine(), engineDispose = sys.dispose;
+  return Object.assign(sys, { domes, uniforms: {}, dispose() { for (const d of domes) d.removeFromParent(); engineDispose(); } });
 }
 // LIB: what the asset library lists under eidoverse/assets/sky and what fails to prime (the weather sounds live there, not in the engine)
-const LIB = { sky: [], missing: [] };
+const LIB = { sky: [], missing: [], primeCalls: 0, loadCalls: 0, fail404: false };
 mock.module(lib('assets.js'), () => ({
-  primeFiles: async (paths) => paths.filter((p) => LIB.missing.includes(p)), listLibrary: async (dir) => (dir.endsWith('/sky') ? LIB.sky.map((path) => ({ path })) : []), fetchBytes: async () => new Uint8Array(),
-  async loadEidoModule() {
+  primeFiles: async (paths) => { LIB.primeCalls++; return paths.filter((p) => LIB.missing.includes(p)); },
+  listLibrary: async (dir) => (dir.endsWith('/sky') ? LIB.sky.map((path) => ({ path })) : []),
+  fetchBytes: async () => new Uint8Array(),
+  async loadEidoModule(name) {
+    LIB.loadCalls++;
+    if (LIB.fail404) { const e = new Error(`module ${name}: 404`); e.status = 404; throw e; }
     globalThis.makeSkySystem = (args) => fakeSystem(args);   // through sky.js's setter, as sky_system's eval assigns it
     globalThis.makeSky = async (o = {}) => {
       BAKE.builds++; BAKE.audio = o.audio; KNOBS.push(globalThis.__ewEnv?.LCACHE ?? 'on');
       if (THROWS.length) throw new Error(THROWS.shift());
       const sys = await globalThis.makeSkySystem({ opts: {} });
-      return { _internals: { sky: sys }, bakeEnv: (o) => sys.bakeEnv(o), enableReflections() {}, update() {},
-        transitionTo() {}, setWeather() {}, setTime() {}, setColors() {}, setClouds() {}, dispose() {} };
+      return { ...fakeSkyApi(sys, renderer), update() {}, transitionTo() {}, setWeather() {}, setTime() {}, setColors() {}, setClouds() {}, dispose() {} };
     };
   },
 }));
@@ -124,4 +120,39 @@ try {
   check('setup: the first build ran with the light cache on, and failed on its storage texture', KNOBS[0] === 'on' && degraded.length >= 1, { KNOBS, degraded });
   check('b2 the retry builds without the light cache (level 1), as its message says', KNOBS[1] === '0', { KNOBS });
   check('…and that sky stands: not given up to SkyMesh', !sky.skyDegraded(), { KNOBS, reports });
+
+  // #551 Step 2: deliberate built-in SkyMesh default, OMI_environment_sky gradient sky, and clean -extras 404 seam
+  {
+    const l0 = LIB.loadCalls, p0 = LIB.primeCalls, r0 = reports.length;
+    await sky.applySky({ system: 'skymesh', hours: 10, ts: 2 });
+    const hasMesh = scene.children.some((c) => c.name === 'SkyMesh');
+    check('#551 SkyMesh runs directly with zero -extras fetches and skyDegraded() === false',
+      sky.skyImpl() === 'skymesh' && hasMesh && LIB.loadCalls === l0 && LIB.primeCalls === p0 && reports.length === r0 && !sky.skyDegraded(),
+      { impl: sky.skyImpl(), hasMesh, loads: LIB.loadCalls - l0, primes: LIB.primeCalls - p0, reports: reports.slice(r0) });
+
+    await sky.applySky({ gradient: { top: [0.05, 0.2, 0.6], horizon: [0.6, 0.75, 0.85] }, hours: 0, exposure: 1, ts: 3 });
+    const gradObj = scene.children.find((c) => c.name === 'gradient sky');
+    const gradExposure = renderer.toneMappingExposure;
+    sky.hideSkyForWater(true);
+    const hiddenUnderWater = gradObj?.visible === false;
+    sky.hideSkyForWater(false);
+    const shownAgain = gradObj?.visible === true;
+    check('#551 OMI_environment_sky gradient sky runs built-in with zero -extras fetches, un-dimmed exposure, and obeys hideSkyForWater',
+      sky.skyImpl() === 'gradient' && !!gradObj && !scene.children.some((c) => c.name === 'SkyMesh') && gradExposure === 1
+        && hiddenUnderWater && shownAgain && LIB.loadCalls === l0 && LIB.primeCalls === p0 && !sky.skyDegraded(),
+      { impl: sky.skyImpl(), hasGrad: !!gradObj, gradExposure, hiddenUnderWater, shownAgain });
+
+    // Missing -extras (sky_worlds.js 404): checks sky_worlds.js once BEFORE primeFor, zero retries, zero reports, zero GPU-degraded flag
+    LIB.fail404 = true;
+    const l1 = LIB.loadCalls, p1 = LIB.primeCalls, d1 = degraded.length, r1 = reports.length;
+    await sky.applySky({ hours: 14, clouds: 'clear', ts: 4 });
+    const afterFirst = { loads: LIB.loadCalls - l1, primes: LIB.primeCalls - p1, degradedEv: degraded.length - d1, reports: reports.length - r1,
+      impl: sky.skyImpl(), deg: sky.skyDegraded(), extras: sky.skyExtrasAvailable(), gradGone: !scene.children.some((c) => c.name === 'gradient sky') };
+    await sky.applySky({ hours: 16, clouds: 'clear', ts: 5 });
+    const loadsAfterSecond = LIB.loadCalls - l1;
+    check('#551 absent -extras (404) tears down gradient, switches cleanly to built-in SkyMesh once with zero primeFiles spray, zero reports, and skyDegraded() === false',
+      afterFirst.loads === 1 && afterFirst.primes === 0 && afterFirst.degradedEv === 0 && afterFirst.reports === 0
+        && afterFirst.impl === 'skymesh' && afterFirst.deg === false && afterFirst.extras === false && afterFirst.gradGone && loadsAfterSecond === 1,
+      { afterFirst, loadsAfterSecond });
+  }
 } finally { S.done(); }

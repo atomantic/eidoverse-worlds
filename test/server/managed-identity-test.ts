@@ -10,7 +10,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { ENGINE, scratch } from "../gate/common.ts";
 import { tryUntil } from "../gate/wait.ts";
-import { freePort, scratchState } from "../harness/harness.ts";
+import { startServer, scratchState } from "../harness/harness.ts";
 import { WORLD_ROOT_LEASE } from "../../server/world-root-lease.ts";
 import { directoryAt } from "../../server/directory.ts";
 import { custodyFileIn, directoryFileIn } from "../../server/keyfiles.ts";
@@ -65,10 +65,8 @@ assert.ok(annImported && beaImported && importedNamed("Cal").length === 1);
 
 // the live shape: a TRUST_NAMES sequencer, whose joins mint the accounts' fresh identities
 const boot = async () => {
-  const port = freePort(19300), origin = `http://127.0.0.1:${port}`;
-  const server = Bun.spawn([process.execPath, "server/server.ts"], { cwd: ENGINE, stdout: "ignore", stderr: "inherit",
-    env: { ...env, TRUST_NAMES: "1", HOST: "127.0.0.1", PORT: String(port), SKIP_OPT_SWEEP: "1" } });
-  await tryUntil("the scratch TRUST_NAMES sequencer boots", async () => { try { return (await fetch(origin + "/authcfg")).ok; } catch { return false; } }, { ms: 15000, step: 100 });
+  const server = await startServer({ ...env, TRUST_NAMES: "1", HOST: "127.0.0.1", SKIP_OPT_SWEEP: "1" }, temp, { cwd: ENGINE, from: 19300 });
+  const origin = `http://127.0.0.1:${server.port}`;
   const join = (world: string, id: string) => new Promise<{ ws: WebSocket; snapshot: any; msgs: any[] }>((res, rej) => {
     const ws = new WebSocket(origin.replace("http", "ws") + "/ws"), msgs: any[] = [];
     const t = setTimeout(() => rej(new Error(`${id} in ${world}: no snapshot (${JSON.stringify(msgs).slice(0, 400)})`)), 10_000);
@@ -76,7 +74,7 @@ const boot = async () => {
     ws.onopen = () => ws.send(JSON.stringify({ type: "join", hello: helloOf(), world, id, replica: true }));
   });
   const leave = async (c: { ws: WebSocket }) => { const closed = new Promise((r) => c.ws.addEventListener("close", r)); c.ws.close(); await closed; };
-  const stop = async () => { server.kill(); await server.exited; };
+  const stop = async () => { await server.close(); };
   return { join, leave, stop };
 };
 

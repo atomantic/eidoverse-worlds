@@ -8,7 +8,7 @@
 //          old (run after O6 and O7: it consumes the old world they read)
 //   O6     the boot notice: one block per world, NOT served, the command with this WORLDS_DIR, the "kept untouched" line,
 //          and one summary line
-//   O7     what a visitor is told, for both kinds: plain words, no command line
+//   O7     what a participant is told, for both kinds: plain words, no command line
 //   O8     an ownerless world's printed commands claim it for the operator who runs them (EIDO_UPGRADER_ACCOUNT, --claim)
 //   O9     shellWord: bash reads each word back as it was (no ~ expansion)
 // usage: BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 bun test/server/oldworlds-test.ts
@@ -63,6 +63,15 @@ const ot = found.find((o) => o.name === "oldtown"), pn = found.find((o) => o.nam
 ok(ot?.file === path.join(W, "oldtown", "log.jsonl") && pn?.file === path.join(W, "prenamed", "world.jsonl"), "O2 each names the file it found", [ot?.file, pn?.file]);
 ok(ot?.suggestedName === "oldtown-3" && pn?.suggestedName === "prenamed-2" && !fs.existsSync(path.join(W, ot.suggestedName)),
   "O3 the suggested new name collides with nothing on disk (oldtown-2 is taken, even though it is empty)", [ot?.suggestedName, pn?.suggestedName]);
+{ // freeName lowercases legacy uppercase names and skips case-variant dirs on Linux too
+  fs.mkdirSync(path.join(W, "UpperOld"));
+  fs.writeFileSync(path.join(W, "UpperOld", "log.jsonl"), JSON.stringify({ seq: 0, ts: T0, actor: "Ann", verb: "say", args: { text: "hi" } }) + "\n");
+  fs.mkdirSync(path.join(W, "UpperOld-2"));
+  const uo = oldWorldAt(W, "UpperOld");
+  ok(uo?.suggestedName === "upperold-3", "O3b freeName lowercases legacy uppercase names and skips case-variant dirs (UpperOld-2 → upperold-3)", uo?.suggestedName);
+  fs.rmSync(path.join(W, "UpperOld"), { recursive: true, force: true });
+  fs.rmSync(path.join(W, "UpperOld-2"), { recursive: true, force: true });
+}
 const unq = (x?: string) => x?.replace(/^'(.*)'$/s, "$1").replace(/'\\''/g, "'");   // sh() quotes a dir outside its safe set (any Windows path: "\\")
 const CMD = /^EIDO_UPGRADER_ACCOUNT=<your-account> WORLDS_DIR=('(?:[^']|'\\'')*'|\S+) bun tools\/world\.ts translate ([a-z0-9_-]{1,64}) --dry-run --no-founder-key --claim$/i;
 const m = CMD.exec(ot?.command ?? "");
@@ -91,9 +100,12 @@ ok(oldWorldAt(W, "garden") === null && oldWorldAt(W, "oldtown-2") === null && ol
     && b2.includes("the original log is kept untouched; translate into a new name, then point links at it (or rename the directories)"), "O6 each carries its kept-untouched line (in place: the name and links are kept)", [b1, b2]);
   ok(/^\[boot\] 2 world\(s\) need translating — see above$/m.test(n) && n.trimEnd().endsWith("see above"), "O6 one summary line, last", n.split("\n").at(-1));
   const empty = path.join(base, "none"); fs.mkdirSync(empty); tool(["found", "only", "--owner", "Ann"], empty);
-  ok(bootNotice(empty) === "" && oldWorldsIn(empty).length === 0, "O6 a dir with no old world prints nothing"); }
+  ok(bootNotice(empty) === "" && oldWorldsIn(empty).length === 0, "O6 a dir with no old world prints nothing");
+  const ccNote = bootNotice(empty, [], [["Lampfall", "lampfall"]]);
+  ok(/\[boot\] worlds "Lampfall" and "lampfall" are NOT being served/.test(ccNote) && /nothing was deleted/.test(ccNote) && /Rename or move\/archive/.test(ccNote),
+    "O6b bootNotice prints the case-collision line naming both siblings, nothing deleted, and the operator next step", ccNote); }
 
-// ---- O7: what a visitor is told ----
+// ---- O7: what a participant is told ----
 { const v1 = visitorText("oldtown", "translatable"), v2 = visitorText("prenamed", "pre-names");
   ok(v1 === `"oldtown" was saved by an older version of Eidoverse and needs a one-time conversion by whoever runs this server or the world's owner. Nothing is lost — the world's log is kept as it was.`, "O7 the translatable visitor text, verbatim", v1);
   ok(/^"prenamed" /.test(v2) && /whoever runs this server/.test(v2) && /kept as it was/.test(v2) && v2 !== v1.replace("oldtown", "prenamed"), "O7 the pre-names visitor text, in its own words", v2);

@@ -1,3 +1,4 @@
+// gate: timeout=300
 // test/protocol/foldparity-check.ts — a boot from a fold cache with views reads only genesis and the tail (server/foldviews.ts,
 // server/lazylog.ts; R 10-28: main's seek-past-the-snapshot parity), and every reader answers as a boot that read the whole log.
 // usage: BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 bun test/protocol/foldparity-check.ts   (FP_ENTRIES=200000 for the full bench;
@@ -100,7 +101,7 @@ function grow(w, k, tag = "g") {
     else if (i % 11 === 0) call(who, "undo", {});
     else if (i % 13 === 0 && w.state().entities[`${tag}-0`] && id !== `${tag}-0`) call(who, "set", { id, component: "parent", value: { to: `${tag}-0` } });
     else call(who, "set", { id, component: "label", value: `${tag} ${i}` });
-    if (i % 97 === 0) call("rowan", "set", { id: "@world", component: "roles:ash", value: { role: i % 2 ? "builder" : "member" } }); }
+    if (i % 97 === 0) call("rowan", "set", { id: "@world", component: "roles:ash", value: { role: i % 2 ? "builder" : "basic" } }); }
 }
 /** Re-sign a log under this run's custody key (a fixture's key isn't ours): its genesis names our sequencer. */
 function resealed(E) {
@@ -135,7 +136,7 @@ async function equivalent(label, dir, { writes = true, wantTail = true, mustWrit
     const whole = Object.create(wa); whole.touching = undefined;   // modlog's loop over every entry
     const ml = J(request(wa, "rowan", "modlog", { limit: 200 })) === J(request(whole, "rowan", "modlog", { limit: 200 }));
     const E = La.live.entries, X = actIndexOf(La.live), hist = [];
-    for (let i = E.length - 1; i >= 0; i--) { const e = E[i]; if (!e || e.kind !== "say" || e.body?.commit !== undefined) continue; hist.push(e.seq * 1000); }
+    for (let i = E.length - 1; i >= 0; i--) { const e = E[i]; if (!e || e.kind !== "say" || e.body?.commit !== undefined) continue; hist.push(e.seq); }
     const paged = logReaders(La).pages.flatMap((p) => p.entries.map((x) => x.seq)).sort((a, b) => b - a);
     const cuts = ["rowan", "ash"].filter((a) => J(La.clientSnapshot(a).mine) !== J((X.actsOf.get(a) ?? []).filter((q) => !["undo", "create-world", "throw", "drop", "leave", "move", "grab"].includes(E[q].verb) && !X.undone.has(q) && X.resultOf.has(q)).slice(-40)));
     ok(!cr.length && ml && J(paged) === J(hist) && !cuts.length, `FP10 ${label}: creatorOf (born line), modlog (@world's index), chat pages (say index) and client cuts (newest 40) answer as their whole-log formulas`, { cr, ml, pages: paged.length, says: hist.length, cuts }); }
@@ -165,7 +166,7 @@ async function equivalent(label, dir, { writes = true, wantTail = true, mustWrit
 { const dir = path.join(W, "phys"); fs.mkdirSync(dir, { recursive: true }); const w = open(dir);
   const call = (verb, args = {}) => { T += 100; return request(w, "rowan", verb, args); };
   call("create-world", { title: "phys" }); call("set", { id: "@world", component: "physics-engine", value: { engine: "eidosim@1.0.0", tickMs: 33 } });
-  for (let i = 0; i < 6; i++) call("create", { id: `cr-${i}`, model: "crate", components: { physics: { kind: "dynamic", who: "member" } }, place: { at: [i * 2, 3] } });
+  for (let i = 0; i < 6; i++) call("create", { id: `cr-${i}`, model: "crate", components: { physics: { kind: "dynamic", who: "basic" } }, place: { at: [i * 2, 3] } });
   for (let k = 0; k < 400; k++) { T += 33; settle(w); }
   for (let i = 0; i < 500; i++) { call("set", { id: `cr-${i % 6}`, component: "label", value: `l ${i}` }); if (i % 3 === 0) { const p = w.state().entities[`cr-${i % 6}`].c.transform.pos; call("set", { id: `cr-${i % 6}`, component: "transform", value: { pos: [p[0] + 0.01, p[1], p[2]], q: [0, 0, 0, 1], scale: 1 } }); } T += 33; settle(w); }
   T += 100; checkpointNow(w); w.saveCache(); for (let i = 0; i < 9; i++) { call("set", { id: "cr-1", component: "label", value: `tail ${i}` }); T += 33; settle(w); }
@@ -178,8 +179,10 @@ async function equivalent(label, dir, { writes = true, wantTail = true, mustWrit
     seen++; const name = `fx-${path.basename(f, ".jsonl").replace(/[^a-z0-9-]/gi, "-").toLowerCase()}`, dir = path.join(W, name); fs.mkdirSync(dir, { recursive: true });
     try { fs.writeFileSync(logP(dir), resealed(E)); } catch { continue; }
     const { r: w } = await said(() => open(dir)); if (w.state().status !== "ok") continue;
-    grow(w, 60, "fx"); w.saveCache(); grow(w, 5, "fx");
-    const carried = fs.existsSync(cacheP(dir)) && !!cacheOf(dir).views; await equivalent(`fixture ${path.basename(f)}`, dir, { wantTail: carried, mustWrite: false }); n++; }
+    const n0 = w.entries.length; grow(w, 60, "fx"); const grew = w.entries.length > n0; w.saveCache(); grow(w, 5, "fx");
+    // nobody growing a fixture without roles may write, so it doesn't grow (a refusal appends nothing; before, 60
+    // refused lines grew it): a two-line one then has no prefix to leave on disk, and boots whole
+    const carried = fs.existsSync(cacheP(dir)) && !!cacheOf(dir).views && (grew || E.length > 2); await equivalent(`fixture ${path.basename(f)}`, dir, { wantTail: carried, mustWrite: false }); n++; }
   ok(n >= 2, "FP2 (setup) the conformance logs at spec/conformance/ and its logs/ (not physics/) that fold cleanly and hold no governance entry were each re-signed, grown and compared (at least two)", { n, seen }); }
 { const src = path.join(W, "noopc-src"); fs.mkdirSync(src, { recursive: true }); const w = open(src); grow(w, 120, "nc");   // a hand-made line: a create of a thing already live (noop:create-live), by ash
   const E = w.entries.map((e) => JSON.parse(JSON.stringify(e))), id = Object.keys(w.state().entities).find((k) => k !== "@world" && creatorOf(w, k)?.by === "rowan");   // rowan made it; the no-op create is ash's

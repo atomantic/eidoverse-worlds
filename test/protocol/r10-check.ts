@@ -14,13 +14,14 @@
 //   F   the authority's consequences are follow-ups (scars M3): resettle is the system's act; a delete's set-down passes no lock
 //   U   vacated: sent when a socket goes or is switched off (holes L6); the browser and agent stand at its `at` (claims O1);
 //       a follow-up on the seat isn't an edit of the seat's own motion (claims O3)
-//   E   the stand tile pressed and held escapes a script seat, as X held does (claims R6)
+//   E   the stand tile pressed and held escapes a script seat, as held leave (X, B / ○) does (claims R6)
 //   L   lows: undo drops references to things gone since (holes L1); a prototype key isn't a body verb (holes L2)
 //   X   the spec says it (holes M4 / scars M1, M2, M5; claims R1–R7)
 // @ts-nocheck
 import fs from "node:fs";
 import path from "node:path";
 import { ENGINE, scratch, linkInto, readLF } from "../gate/common.ts";
+import { runMutants, mutantTree, selfRunner } from "../gate/mutants.ts";
 import { readLogBytes, appendDurable, putBlobFile } from "../../server/durable.ts";
 import { custodyAt, modLogAt } from "../../server/custody.ts";
 import { TRANSLATOR } from "../../tools/import-v1/translate-v1.js";
@@ -33,6 +34,7 @@ const opt = (k: string) => { const i = argv.indexOf(`--${k}`); return i >= 0 ? a
 
 // [name, file under the tree, find, replace, rows]
 const MUTANTS: [string, string, string, string, string[]][] = [
+  ["the auditor compares a rerun's sets raw", "shared/protocol/scriptaudit.js", "value: op === \"set\" ? canonRoles(id, comp, value) : value", "value", ["Z1"]],
   ["a sit from anywhere", "shared/protocol/authority/use.js", "if (!inOccupyReach(from, sp, OCCUPY_REACH.lag)) refuse(", "if (false) refuse(", ["S1"]],
   ["every seat re-anchors", "shared/protocol/authority/occupants.js", "|| w.presence.occupants?.[who]?.near !== true) return null;", ") return null;", ["S2"]],
   ["the first step keeps the seat", "shared/protocol/authority/bodyverbs.js", "if (w.presence.occupants?.[actor]) clearOccupant(w, actor); }", "}", ["S3"]],
@@ -41,7 +43,7 @@ const MUTANTS: [string, string, string, string, string[]][] = [
   ["lastSetterOf: a restore doesn't step over its delete", "shared/protocol/authority/rights.js", "if (restored) { restored = false; continue; } }", "}", ["H2"]],
   ["creatorAt: a restore doesn't step over its delete", "shared/protocol/scriptaudit.js", "\n  for (let i = upto; i >= 0; i--) { const e = L[i]; if (!isKinded(e) || e.kind !== \"change\") continue; const ops = quiet(e); const fu = cascadeOf(e);", "\n  for (let i = upto; i >= 0; i--) { const e = L[i]; if (!isKinded(e) || e.kind !== \"change\") continue; const ops = quiet(e); const fu0 = cascadeOf(e), fu = { has: (k) => fu0.has(k) && ops[k].op !== \"delete\" };", ["H2"]],
   ["sponsorAt: a restore doesn't step over its delete", "shared/protocol/scriptaudit.js", "scan: for (let i = upto; i >= 0; i--) { const e = L[i]; if (!isKinded(e) || e.kind !== \"change\") continue; const ops = quiet(e); const fu = cascadeOf(e);", "scan: for (let i = upto; i >= 0; i--) { const e = L[i]; if (!isKinded(e) || e.kind !== \"change\") continue; const ops = quiet(e); const fu0 = cascadeOf(e), fu = { has: (k) => fu0.has(k) && ops[k].op !== \"delete\" };", ["H2"]],
-  ["the stand tile held does nothing", "client/lib/player/localbody.js", "if ((keys.has('KeyX') || escapeTile) && !mayLeave(body, 'menu'))", "if (keys.has('KeyX') && !mayLeave(body, 'menu'))", ["E1"]],
+  ["the stand tile held does nothing", "client/lib/player/localbody.js", "if ((act.leave || escapeTile) && !mayLeave(body, 'menu'))", "if (act.leave && !mayLeave(body, 'menu'))", ["E1"]],
   ["creatorOf merges a new life", "shared/protocol/authority/rights.js", "if (o.op === \"set\" && o.comp === comp) restored = false;", "", ["H3"]],
   ["the second stand-in is minted-shaped", "shared/protocol/scriptaudit.js", "export const ARRIVAL_STAND_IN_2 = \"zq-stand-in\";", "export const ARRIVAL_STAND_IN_2 = \"u-\" + \"b\".repeat(20);", ["A1", "A2"]],
   ["an arrival mismatch is a forgery", "shared/protocol/scriptaudit.js", ": {}) }); return; }", ": {}) }); }", ["A3"]],
@@ -55,43 +57,10 @@ const MUTANTS: [string, string, string, string, string[]][] = [
   ["a body verb read through the prototype", "mcpl/tools.ts", "if (Object.hasOwn(BODY_VERBS, verb)) return", "if (BODY_VERBS[verb]) return", ["L2"]],
   ["CONTROL (no-op: must stay green)", "shared/protocol/authority/gate.js", "export function seniorOwnerOf(w) { const st = w.state(); let best = null, at = Infinity;", "export function  seniorOwnerOf(w) { const st = w.state(); let best = null, at = Infinity;", []],
 ];
-async function runSelf(tree: string, only: string[] | null) {
-  const args = ["bun", path.join(ENGINE, "test/protocol/r10-check.ts"), "--tree", tree, ...(only ? ["--only", only.join(",")] : [])];
-  const r = Bun.spawnSync(args, { cwd: ENGINE, env: { ...process.env, BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" } });
-  return { code: r.exitCode, out: r.stdout.toString() + r.stderr.toString() };
-}
-// a mutant tree: shared/ copied, mcpl/ copied without its node_modules (linked back to the real one)
-function copyTree(tag: string) { const d = scratch(tag);
-  fs.cpSync(path.join(ENGINE, "shared"), path.join(d, "shared"), { recursive: true });
-  // client/: every entry linked back, except the client files a mutant edits, copied at any folder depth (a link would
-  // let the mutant edit the checkout; U2 reads localbody.js as text)
-  const copied = new Set(MUTANTS.map((m) => m[1]).filter((f) => f.startsWith("client/")));
-  const linkAllBut = (rel: string) => { fs.mkdirSync(path.join(d, rel), { recursive: true });
-    for (const k of fs.readdirSync(path.join(ENGINE, rel))) { const p = `${rel}/${k}`;
-      if (copied.has(p)) fs.cpSync(path.join(ENGINE, p), path.join(d, p));
-      else if ([...copied].some((f) => f.startsWith(p + "/"))) linkAllBut(p);
-      else linkInto(path.join(ENGINE, p), path.join(d, p)); } };
-  linkAllBut("client");
-  fs.cpSync(path.join(ENGINE, "mcpl"), path.join(d, "mcpl"), { recursive: true, filter: (src) => !src.includes(`${path.sep}node_modules`) });
-  try { linkInto(path.join(ENGINE, "mcpl", "node_modules"), path.join(d, "mcpl", "node_modules")); } catch { /* no node_modules: the import says so */ }
-  // everything else the copied files import from the checkout (server/, client/, node_modules…) is the checkout's own
-  for (const k of fs.readdirSync(ENGINE)) if (!["shared", "mcpl", "client", ".git"].includes(k) && !fs.existsSync(path.join(d, k))) try { linkInto(path.join(ENGINE, k), path.join(d, k)); } catch { /* best effort */ }
-  return d; }
-if (argv.includes("--mutants")) {
-  let bad = 0, ran = 0;
-  for (const [name, file, find, repl, cases] of MUTANTS) {
-    ran++; const d = copyTree("r10mut"); const f = path.join(d, file); const src = readLF(f);
-    if (src.split(find).length !== 2) { bad++; console.log(`FAIL mutant '${name}': its text isn't found exactly once in ${file} (the fix moved?)`); continue; }
-    fs.writeFileSync(f, src.replace(find, repl));
-    const r = await runSelf(d, cases.length ? cases : null);
-    const redIds = [...r.out.matchAll(/^\s*FAIL (\S+)/gm)].map((m) => m[1]);
-    const good = cases.length ? r.code !== 0 && cases.every((c) => redIds.includes(c)) : r.code === 0;
-    if (!good) bad++;
-    console.log(`${good ? "ok  " : "FAIL"} mutant '${name}' → ${cases.length ? `red: ${redIds.join(",") || "(none)"} (want ${cases.join(",")})` : `exit ${r.code} (want 0)`}`);
-    if (!good) console.log(r.out.split("\n").slice(-12).join("\n"));
-  }
-  console.log(`[r10-check --mutants] ${ran} mutations run, ${bad} wrong (each must turn its rows red; the control must stay green)`); process.exit(bad ? 1 : 0);
-}
+if (argv.includes("--mutants")) await runMutants("r10-check", MUTANTS, {
+  tree: () => mutantTree("r10mut", { copy: ["shared", "mcpl", ...MUTANTS.map((m) => m[1]).filter((f) => f.startsWith("client/"))], linkRest: true }),
+  run: selfRunner("test/protocol/r10-check.ts"),
+});
 
 const TREE = path.resolve(opt("tree") ?? ENGINE) + "/";
 const D = await import(TREE + "shared/protocol/authority.js");
@@ -145,7 +114,7 @@ const section = (md: string, head: RegExp) => { const i = md.search(head); if (i
 
 // builder bob's lever whose reset names only x; the deleter deletes x (the handler goes, a follow-up delete) and undoes it
 function leverUndo(s: any, who: string) {
-  s.call("olive", "create-world", { title: s.name }); roles(s, { bob: "builder", vic: "member" });
+  s.call("olive", "create-world", { title: s.name }); roles(s, { bob: "builder", vic: "basic" });
   s.call("bob", "create", { id: "x", model: "crate", place: { at: [6, 0] } });
   const c = s.call("bob", "create", { id: "lever", model: "crate", components: { reactions: { go: { kind: "reset", targets: ["x"] } } }, place: { at: [0, 0] } });
   s.call("bob", "set", { id: "x", component: "transform", value: { pos: [7, 0, 0], q: [0, 0, 0, 1], scale: [1, 1, 1] } });
@@ -158,8 +127,8 @@ function leverUndo(s: any, who: string) {
 type Case = { id: string; what: string; run: (s: any) => any; good: (o: any) => boolean };
 const cases: Case[] = [
   // ---------------- S: a sit is within reach ----------------
-  { id: "S1", what: "(holes M1, p3) a world with a spawn at [-18,0,0]: visitor vic, refused a teleport to olive's chair at [17,0], is refused `use sit` from 35 m too (out-of-reach), stays tracked at the spawn, and his step to the chair is too-fast; only refusals logged. Within reach the sit is fine", run(s) {
-      s.call("olive", "create-world", { title: s.name }); roles(s, { vic: "member" });
+  { id: "S1", what: "(holes M1, p3) a world with a spawn at [-18,0,0]: vic (basic role), refused a teleport to olive's chair at [17,0], is refused `use sit` from 35 m too (out-of-reach), stays tracked at the spawn, and his step to the chair is too-fast; only refusals logged. Within reach the sit is fine", run(s) {
+      s.call("olive", "create-world", { title: s.name }); roles(s, { vic: "basic" });
       s.call("olive", "set", { id: "@world", component: "spawn", value: { pos: [-18, 0, 0] } });
       mkSeat(s, "olive", { id: "chair", model: "chair", place: { at: [17, 0] } });
       mkSeat(s, "olive", { id: "stool", model: "chair", place: { at: [-15, 0] } });
@@ -173,7 +142,7 @@ const cases: Case[] = [
       return { tp: show(tp), sit: show(sit), m1: show(m1), at, logged, near: show(near), seat: s.w().presence.occupants?.vic ?? null }; },
     good: (o) => /^refused spawn/.test(o.tp) && /^refused out-of-reach/.test(o.sit) && /^refused too-fast/.test(o.m1) && JSON.stringify(o.at) === "[-18,0,0]" && o.logged.every((x: string) => / refused$/.test(x)) && o.near === "ok" && o.seat?.near === true },
   { id: "S2", what: "(holes M1 b) a seat not boarded within reach (no `near`: a presence file from before r10, or a body not tracked when it sat) never re-anchors the track: the step off is measured from where the body was", run(s) {
-      s.call("olive", "create-world", { title: s.name }); roles(s, { vic: "member", bob: "builder" });
+      s.call("olive", "create-world", { title: s.name }); roles(s, { vic: "basic", bob: "builder" });
       mkSeat(s, "olive", { id: "chair", model: "chair", place: { at: [20, 0] } });
       s.call("vic", "move", { to: [0, 0, 0] });
       s.w().presence.occupants = { vic: { to: Object.keys(s.w().state().entities).find((k) => s.w().state().entities[k].c.parent?.to === "chair"), since: s.entries().length } };
@@ -185,7 +154,7 @@ const cases: Case[] = [
       return { m: show(m), mv: show(mv), at: s.w().presence.bodies.vic?.at, msgAt: msg?.at ?? null, told: !!msg }; },
     good: (o) => /^refused too-fast/.test(o.m) && o.mv === "ok" && JSON.stringify(o.at) === "[0,0,0]" && o.msgAt === null && o.told },
   { id: "S3", what: "(holes L5) the first step off a seat is the stand-up: under a metre from the seat clears it (not only past 1 m)", run(s) {
-      s.call("olive", "create-world", { title: s.name }); roles(s, { vic: "member" });
+      s.call("olive", "create-world", { title: s.name }); roles(s, { vic: "basic" });
       mkSeat(s, "olive", { id: "chair", model: "chair", place: { at: [4, 0] } });
       s.call("vic", "move", { to: [4, 0, -0.6] }); const sit = s.call("vic", "use", { id: "chair", action: "sit" });
       const was = seated(s, "vic"); const step = s.call("vic", "move", { to: [4.5, 0, -0.6] });
@@ -196,7 +165,8 @@ const cases: Case[] = [
       const out: any = {};
       for (const who of ["olive", "bob"]) { const s = session(); const o: any = leverUndo(s, who);
         o.u1 = show(s.call("vic", "use", { id: "lever", action: "go" })); o.author = lastUse(s)?.body?.capability?.author ?? null;
-        s.reopen(); o.u2 = show(s.call("vic", "use", { id: "lever", action: "go" })); out[who] = o; }
+        // after the reload, vic asks as a reader who inspects: a refused handler then says why, so u2 tells ran from refused
+        s.reopen(); s.call("olive", "set", { id: "@world", component: "role-defs", value: { basic: { can: { inspect: true } } } }); o.u2 = show(s.call("vic", "use", { id: "lever", action: "go" })); out[who] = o; }
       return out; },
     good: (o) => ["olive", "bob"].every((k) => o[k].c === "ok" && o[k].d === "ok" && o[k].dropped && o[k].un === "ok" && JSON.stringify(o[k].undoFU) === '["set lever.reactions"]' && o[k].u1 === "ok" && o[k].author === "bob" && /^ok$|nothing-to-reset/.test(o[k].u2)) },
   { id: "H2", what: "…every authorship reader agrees: creatorOf and lastSetterOf name bob (not the deleter, not nobody), the auditor's creatorAt and sponsorAt too; and demoted, bob's restored handler is refused as bob's (the owner's undo never raised it)", run() {
@@ -208,11 +178,13 @@ const cases: Case[] = [
         { kind: "request", actor: "olive", verb: "delete", body: {} }, { ...mk([{ op: "delete", id: "x" }, { op: "delete", id: "d", comp: "script:a" }], "olive", [1]), cause: 3 },
         { kind: "request", actor: "olive", verb: "undo", body: {} }, { ...mk([{ op: "create", id: "x" }, { op: "set", id: "d", comp: "script:a", value: { src: "s" } }], "olive", [1]), cause: 5 }];
       o.sponsor = AU.sponsorAt(H, "d", "script:a", H.length - 1)?.rights ?? null; o.hCreator = AU.creatorAt(H, "d", "script:a", H.length - 1)?.rights ?? null;
-      roles(s, { bob: "member" }); o.demoted = show(s.call("vic", "use", { id: "lever", action: "go" }));
+      // whose handler was refused is in the reason, which is inspection: basic inspects here (no build comes with it)
+      roles(s, { bob: "basic" }); s.call("olive", "set", { id: "@world", component: "role-defs", value: { basic: { can: { inspect: true } } } });
+      o.demoted = show(s.call("vic", "use", { id: "lever", action: "go" }));
       return o; },
     good: (o) => o.un === "ok" && o.creator === "bob" && o.setter?.by === "bob" && o.setter?.deleted === false && o.at === "bob" && o.sponsor === "bob" && o.hCreator === "bob" && /set up by bob/.test(o.demoted) },
   { id: "H3", what: "…but a key's new life isn't merged with its old: after the follow-up delete, builder wes writes lever.reactions anew; its creator and author are wes", run(s) {
-      s.call("olive", "create-world", { title: s.name }); roles(s, { bob: "builder", wes: "builder", vic: "member" });
+      s.call("olive", "create-world", { title: s.name }); roles(s, { bob: "builder", wes: "builder", vic: "basic" });
       s.call("bob", "create", { id: "x", model: "crate", place: { at: [6, 0] } });
       s.call("bob", "create", { id: "lever", model: "crate", components: { reactions: { go: { kind: "reset", targets: ["x"] } } }, place: { at: [0, 0] } });
       s.call("olive", "delete", { id: "x" });
@@ -227,6 +199,15 @@ const cases: Case[] = [
             { kind: "request", actor: "olive", verb: "undo", body: {} }, { ...mk([{ op: "set", id: "l", comp: "reactions", value: 2 }], "olive", [0]), cause: 7 }], presence: {} };
           return { creator: RT.creatorOf(W2, "l", "reactions")?.by ?? null, at: AU.creatorAt(W2.entries, "l", "reactions", W2.entries.length - 1)?.rights ?? null }; })() }; },
     good: (o) => o.nw === "ok" && o.creator === "wes" && o.at === "wes" && o.hand.creator === "wes" && o.hand.at === "wes" },
+  { id: "Z1", what: "(#448) an old script that sets a who of member, rerun by the auditor: its writes compare as the gate wrote them (basic), so an honest run isn't flagged", run() {
+      const s = session(); s.call("olive", "create-world", { title: s.name });
+      s.call("olive", "create", { id: "door", model: "crate", place: { at: [0, 0] } });
+      const u = s.call("olive", "upload", { text: 'world.on("enter", (e) => { world.set("self", "grabbable", { who: "member" }); });' });
+      const ins = s.call("olive", "set", { id: "door", component: "script:greet", value: { src: u.src, scope: { ids: "self", comps: ["grabbable"] }, on: ["enter"] } });
+      s.step(); const ran = D.presenceEvent(s.w(), "enter", "u-vicvicvicvicvicvicvi");
+      const A = AU.auditScripts(s.entries(), s.w().getBlob, { run: SB.runScript });
+      return { ins: show(ins), ran: ran?.[0]?.status, stored: s.w().state().entities.door.c.grabbable?.who, flags: A.flags, reran: A.reran }; },
+    good: (o) => o.ins === "ok" && o.stored === "basic" && o.reran >= 1 && o.flags.length === 0 },
   // ---------------- A: the auditor's stand-ins ----------------
   { id: "A1", what: "(holes M3, p4) a door's enter script counts minted ids (u-…) and notes other shapes: an identity of another shape arrives (honest log) — no `rerun` flag (verified or listed as not re-runnable); a minted id arriving verifies clean", run() {
       const out: any = {};
@@ -289,7 +270,7 @@ const cases: Case[] = [
     good: (o) => o.v === "ok" && o.d === "ok" && Math.abs(o.y) < 1e-6 && JSON.stringify(o.fu) === '["set vase.transform"]' && o.lock === true && o.creator === "olive" },
   // ---------------- U: vacated ----------------
   { id: "U1", what: "(holes L6) olive removes the seat vic sits on: vic gets `vacated {socket, at}` in his inbox (as for an edit), and his track restarts at the seat", run(s) {
-      s.call("olive", "create-world", { title: s.name }); roles(s, { vic: "member" });
+      s.call("olive", "create-world", { title: s.name }); roles(s, { vic: "basic" });
       mkSeat(s, "olive", { id: "chair", model: "chair", place: { at: [4, 0] } });
       s.call("vic", "move", { to: [4, 0, -0.6] }); s.call("vic", "use", { id: "chair", action: "sit" });
       const sock = s.w().presence.occupants?.vic?.to;
@@ -300,10 +281,12 @@ const cases: Case[] = [
   { id: "U2", what: "(claims O1) the browser and the agent stand where the authority let them go: one reader (sockbody vacatedAt) of `vacated.at`; the browser's dismount takes it", run() {
       const f = SK.vacatedAt; const src = readText("client/lib/player/localbody.js"); const agent = readText("mcpl/agent.ts");
       return { good: f?.({ at: [1, 2, 3] }), bad: f?.({ at: [1, NaN, 3] }), none: f?.({}), short: f?.({ at: [1, 2] }),
-        browser: /dismountMe\('script', vacatedAt\(u\)\)/.test(src) && /if \(at\) off\.set\(at\[0\], at\[1\], at\[2\]\)/.test(src), agent: /vacatedAt\(m\)/.test(agent) }; },
+        browser: /dismountMe\('script', vacatedAt\(u\)\)/.test(src) && /seatExitPos\(\{[\s\S]*?\bat\b/.test(src)
+          && JSON.stringify(SK.seatExitPos?.({ at: [1, 2, 3], seat: { pos: [9, 9, 9], yaw: 0 } })?.pos) === "[1,2,3]",
+        agent: /vacatedAt\(m\)/.test(agent) }; },
     good: (o) => JSON.stringify(o.good) === "[1,2,3]" && o.bad === null && o.none === null && o.short === null && o.browser && o.agent },
   { id: "U3", what: "(claims O3) vic rides olive's carousel (set up before he sat); a thing its other handler named is deleted (a follow-up clear on the carousel's reactions); the carousel's turn still carries him", run(s) {
-      s.call("olive", "create-world", { title: s.name }); roles(s, { vic: "member" });
+      s.call("olive", "create-world", { title: s.name }); roles(s, { vic: "basic" });
       s.call("olive", "create", { id: "x", model: "crate", place: { at: [9, 0] }, components: { home: { pos: [9, 0, 0] } } });
       mkSeat(s, "olive", { id: "carousel", model: "chair", components: { reactions: { turn: { kind: "set", component: "motion", value: { type: "spin", axis: [0, 1, 0], speed: 30 } }, sweep: { kind: "reset", targets: ["x"] } } }, place: { at: [4, 0] } });
       s.call("vic", "move", { to: [4, 0, -0.6] }); const sit = s.call("vic", "use", { id: "carousel", action: "sit" });
@@ -314,7 +297,7 @@ const cases: Case[] = [
   { id: "E1", what: "(claims R6) the stand tile pressed and held escapes a script seat, as X held does (touch and phone parity): the tile says so on pointer down and up, and the per-frame escape reads it", run() {
       const lb = readText("client/lib/player/localbody.js"), eb = readText("client/lib/ui/actionbar.js");
       return { emits: /k === 'stand'\) \{ b\.onpointerdown = \(\) => bus\.emit\('escape-hold', true\); b\.onpointerup = b\.onpointerleave = b\.onpointercancel = \(\) => bus\.emit\('escape-hold', false\)/.test(eb),
-        hears: /bus\.on\('escape-hold', \(on\) => \{ escapeTile = !!on; \}\)/.test(lb), reads: /\(keys\.has\('KeyX'\) \|\| escapeTile\) && !mayLeave\(body, 'menu'\)/.test(lb), hold: SK.ESCAPE_HOLD_S }; },
+        hears: /bus\.on\('escape-hold', \(on\) => \{ escapeTile = !!on; \}\)/.test(lb), reads: /\(act\.leave \|\| escapeTile\) && !mayLeave\(body, 'menu'\)/.test(lb), hold: SK.ESCAPE_HOLD_S }; },
     good: (o) => o.emits && o.hears && o.reads && o.hold === 1.5 },
   // ---------------- L: lows ----------------
   { id: "L1", what: "(holes L1, p5) olive deletes x, then y (both in the lever's reset), then undoes the first: x is back in the reset, y's reference stays cleared (said), not the whole undo refused", run(s) {
@@ -357,7 +340,7 @@ cases.push(
       return { s8: /a grab that isn't itself logged, records no trigger actor/.test(s8) && /a release keeps its trigger, since it has its own (act|request),\s+except a leaving holder's whose drop was refused where the authority doesn't\s+put the thing back \(no engine, or no stored pose\): that one has none/.test(s8) && (() => { const au = fs.readFileSync(new URL("../../docs/guide/SCRIPTS.md", import.meta.url), "utf8"); return /second stand-in of another shape/.test(au) && /flagged `rerun-anon`/.test(au); })() && /An auditor's re-run of a script is a\s+check, never the record/.test(s8),   // the auditor's procedure is docs since the house's view (#260 10-20)
         s5: /`vacated \{socket, by,\s+why, at\}`/.test(s5) && /\(`out-of-reach`\)/.test(s5) && /the stand tile pressed\s+and held/.test(fs.readFileSync(new URL("../../docs/reference/SEATS.md", import.meta.url), "utf8")),   // the binding is the client's since the house's view (#260 10-20)
         lad: /translate-v1@12 and later/.test(lad), sc: /pressing and holding the stand tile/.test(sc) && /`rerun-anon`/.test(sc),
-        ag: /`detach \{escape\?\}`/.test(ag) && /as it was when they sat, carries its occupants/.test(ag) && /where you were let go; you stand\s+there/.test(ag) }; },
+        ag: /`vacate \{escape\?\}`/.test(ag) && /as it was when they sat, carries its occupants/.test(ag) && /where you were let go; you stand\s+there/.test(ag) }; },
     good: (o) => o.s8 && o.s5 && o.lad && o.sc && o.ag },
   { id: "X5", what: "(claims O4) agenttools-check's rows have one id each: the alias rows are AT9, the consent rows AT7", run() {
       const t = readText("test/protocol/agenttools-check.ts"); const at7 = [...t.matchAll(/"AT7[a-z]? /g)].length; const alias = /"AT9 walk_to/.test(t) && !/"AT7 walk_to/.test(t);

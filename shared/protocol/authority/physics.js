@@ -3,12 +3,12 @@ import { COMPONENTS } from "../componentspec.js";
 import { livePoses, digestOf, restEta, ENGINES, carried, TICK_MS, engineName, stampOf } from "../simlayer.js";
 import { HAND_Y } from "../physconst.js";
 import { r3, noNeg0 } from "../round.js";
-import { qFromYaw, qMul } from "../../rot.js";
+import { heldQNow } from "../../rot.js";
 import { UP } from "./ctx.js";
 import { Refusal, refuse, said } from "./refuse.js";
 import { readback, delOp, holdsCustody, isE, opsQuiet, scratch, setOp } from "./storage.js";
-import { aabb, descendants, localFrom, worldT } from "./math.js";
-import { groundOf, groundReady, hitsIx, near, spatial, spend, supportBelow, supportUnder } from "./spatial.js";
+import { descendants, localFrom, worldT } from "./math.js";
+import { groundOf, groundReady, hitsIx, near, spatial, spend, supportBelow, supportUnder, objectAabb } from "./spatial.js";
 import { zonesOf, waterVolumes, worldLevelAt } from "../../zone.js";
 const actEntry = (...a) => UP.actEntry(...a);
 const admit = (...a) => UP.admit(...a);
@@ -61,7 +61,7 @@ function settleSim(w) {
         changeEntry(w, p2, w.append(actEntry(w, "system", "return-lost", { id: r.id, rest })));
         continue;
       }
-      const fam = new Set([r.id, ...descendants(st2, r.id)]); const bx = aabb(st2, r.id);
+      const fam = new Set([r.id, ...descendants(st2, r.id)]); const bx = objectAabb(st2, r.id);
       for (const k of Object.keys(w.presence.holds)) if (st2.entities[k]) for (const d of [k, ...descendants(st2, k)]) fam.add(d);
       if (!groundReady(st2)) continue;
       const sup = bx ? supportUnder(st2, bx, fam) : supportBelow(st2, r.p[0], r.p[2], r.p[1] + 0.02, fam);
@@ -145,9 +145,7 @@ function body(w, actor) {
 }
 function facingOf(w, actor) { for (const p of w.present?.() ?? []) if (p && p.id === actor && Number.isFinite(p.yaw)) return p.yaw; return null; }
 /** A held thing's world rotation now: as it was taken, turned about up by how far its holder has turned since. */
-function heldQ(w, h) { const y = facingOf(w, h.by); const q = h.pose?.q;
-  if (!Number.isFinite(h.facing) || y === null || !Array.isArray(q)) return q;
-  return qMul(qFromYaw(y - h.facing), q).map((n) => noNeg0(Math.round(n * 1e6) / 1e6)); }
+function heldQ(w, h) { return heldQNow(h, facingOf(w, h.by)); }
 function gripOf(w, actor, id) {
   const h = w.presence.holds[id];
   if (!w.state().entities[id]) { if (h) { delete w.presence.holds[id]; w.savePresence(); } refuse("gone", h?.by === actor || !h ? `${id} isn't here any more (it was deleted)` : `${id} was deleted`, "your hand is empty now"); }

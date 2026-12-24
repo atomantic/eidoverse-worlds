@@ -10,7 +10,7 @@
 //       (`cascade`), and who set up a handler skips it, live and read back from disk; only a recorded follow-up is
 //       restored as one by undo (holes L2); the fold takes `cascade` only well formed
 //   M   the occupant exemption is the seat's assembly as it was when the occupant sat (a handler added since unseats them)
-//   E   a station's leaveBy "script" keeps the occupant's escape (sockbody, the agent's detach {escape})
+//   E   a station's leaveBy "script" keeps the occupant's escape (sockbody, the agent's vacate {escape})
 //   A   the auditor re-runs an arrival with a stand-in; on a mismatch with the log, with a second: a part both agree on is flagged
 //   U   an agent hears `vacated` (its seat cleared, standing where the authority let it go); only for the seat it is on
 //   T   leaving a seat restarts the authority's track of the body at the seat (no too-fast after being carried), for a
@@ -21,6 +21,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { ENGINE, scratch, linkInto, readLF } from "../gate/common.ts";
+import { runMutants, mutantTree, selfRunner } from "../gate/mutants.ts";
 import { readLogBytes, appendDurable, putBlobFile } from "../../server/durable.ts";
 import { custodyAt, modLogAt } from "../../server/custody.ts";
 import { labClock, pinned } from "../gate/clock.ts";
@@ -47,34 +48,10 @@ const MUTANTS: [string, string, string, string, string[]][] = [
   ["an unlogged grab records who", "shared/protocol/authority/scriptrun.js", "const anon = ANON_EVENTS.has(ev.on) || (GRIP_EVENTS.has(ev.on) && ev.seq === undefined);", "const anon = ANON_EVENTS.has(ev.on);", ["L3"]],
   ["CONTROL (no-op: must stay green)", "shared/protocol/authority/gate.js", "export function seniorOwnerOf(w) { const st = w.state(); let best = null, at = Infinity;", "export function  seniorOwnerOf(w) { const st = w.state(); let best = null, at = Infinity;", []],
 ];
-async function runSelf(tree: string, only: string[] | null) {
-  const args = ["bun", path.join(ENGINE, "test/protocol/r9-check.ts"), "--tree", tree, ...(only ? ["--only", only.join(",")] : [])];
-  const r = Bun.spawnSync(args, { cwd: ENGINE, env: { ...process.env, BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" } });
-  return { code: r.exitCode, out: r.stdout.toString() + r.stderr.toString() };
-}
-// a mutant tree: shared/ copied, mcpl/ copied without its node_modules (linked back to the real one)
-function copyTree(tag: string) { const d = scratch(tag);
-  fs.cpSync(path.join(ENGINE, "shared"), path.join(d, "shared"), { recursive: true });
-  fs.cpSync(path.join(ENGINE, "mcpl"), path.join(d, "mcpl"), { recursive: true, filter: (src) => !src.includes(`${path.sep}node_modules`) });
-  try { linkInto(path.join(ENGINE, "mcpl", "node_modules"), path.join(d, "mcpl", "node_modules")); } catch { /* no node_modules: the import says so */ }
-  // everything else the copied files import from the checkout (server/, client/, node_modules…) is the checkout's own
-  for (const k of fs.readdirSync(ENGINE)) if (!["shared", "mcpl", ".git"].includes(k) && !fs.existsSync(path.join(d, k))) try { linkInto(path.join(ENGINE, k), path.join(d, k)); } catch { /* best effort */ }
-  return d; }
-if (argv.includes("--mutants")) {
-  let bad = 0, ran = 0;
-  for (const [name, file, find, repl, cases] of MUTANTS) {
-    ran++; const d = copyTree("r9mut"); const f = path.join(d, file); const src = readLF(f);
-    if (src.split(find).length !== 2) { bad++; console.log(`FAIL mutant '${name}': its text isn't found exactly once in ${file} (the fix moved?)`); continue; }
-    fs.writeFileSync(f, src.replace(find, repl));
-    const r = await runSelf(d, cases.length ? cases : null);
-    const redIds = [...r.out.matchAll(/^\s*FAIL (\S+)/gm)].map((m) => m[1]);
-    const good = cases.length ? r.code !== 0 && cases.every((c) => redIds.includes(c)) : r.code === 0;
-    if (!good) bad++;
-    console.log(`${good ? "ok  " : "FAIL"} mutant '${name}' → ${cases.length ? `red: ${redIds.join(",") || "(none)"} (want ${cases.join(",")})` : `exit ${r.code} (want 0)`}`);
-    if (!good) console.log(r.out.split("\n").slice(-12).join("\n"));
-  }
-  console.log(`[r9-check --mutants] ${ran} mutations run, ${bad} wrong (each must turn its rows red; the control must stay green)`); process.exit(bad ? 1 : 0);
-}
+if (argv.includes("--mutants")) await runMutants("r9-check", MUTANTS, {
+  tree: () => mutantTree("r9mut", { copy: ["shared", "mcpl"], linkRest: true }),
+  run: selfRunner("test/protocol/r9-check.ts"),
+});
 
 const TREE = path.resolve(opt("tree") ?? ENGINE) + "/";
 const D = await import(TREE + "shared/protocol/authority.js");
@@ -123,12 +100,15 @@ const inboxOf = (s: any, who: string) => JSON.stringify(s.w().presence.inbox?.[w
 
 // the q6 world: builder bob's lever with a set and a reset handler on olive's things; bob demoted
 function lever(s: any) {
-  s.call("olive", "create-world", { title: s.name }); roles(s, { bob: "builder", vic: "member" });
+  s.call("olive", "create-world", { title: s.name }); roles(s, { bob: "builder", vic: "basic" });
   s.call("olive", "create", { id: "x", model: "crate", place: { at: [6, 0] } });
   s.call("olive", "create", { id: "statue", model: "crate", place: { at: [9, 0] }, components: { home: { pos: [20, 0, 0] } } });
   const c = s.call("bob", "create", { id: "lever", model: "crate", components: { reactions: {
     lit: { kind: "set", component: "t/lit", value: { on: true } }, go: { kind: "reset", targets: ["statue", "x"] } } }, place: { at: [0, 0] } });
-  roles(s, { bob: "member" }); s.call("vic", "move", { to: [0, 0, -1] });
+  roles(s, { bob: "basic" }); s.call("vic", "move", { to: [0, 0, -1] });
+  // these rows read whose handler was refused from the reason vic is told; why a handler can't run is inspection (PROTOCOL
+  // §7a: without it, one line), so basic inspects here. Inspect gives no build: bob's demotion is as it was
+  s.call("olive", "set", { id: "@world", component: "role-defs", value: { basic: { can: { inspect: true } } } });
   return c;
 }
 
@@ -150,13 +130,13 @@ const cases: Case[] = [
       const ops = ch?.body?.ops ?? []; const fu = ch?.body?.cascade ?? [];
       return { d: show(d), op: ch?.op, fu, marked: fu.map((k: number) => `${ops[k]?.id}.${ops[k]?.comp}`), own: ops.filter((_: any, k: number) => !fu.includes(k)).map((o: any) => `${o.op} ${o.id}`), g: show(g) }; },
     good: (o) => o.d === "ok" && o.op === "batch" && JSON.stringify(o.marked) === '["lever.reactions"]' && o.own.includes("delete x") && /set up by bob/.test(o.g) },
-  { id: "H3", what: "the other way: owner olive's door {open: toggle, sweep: reset [builder vic's ball, her statue]}; vic deletes his ball, then is demoted; the door's handlers stay olive's (a visitor still opens it), inspect says the clear was a follow-up", run(s) {
-      s.call("olive", "create-world", { title: s.name }); roles(s, { vic: "builder", wes: "member" });
+  { id: "H3", what: "the other way: owner olive's door {open: toggle, sweep: reset [builder vic's ball, her statue]}; vic deletes his ball, then is demoted; the door's handlers stay olive's (a basic-role participant still opens it), inspect says the clear was a follow-up", run(s) {
+      s.call("olive", "create-world", { title: s.name }); roles(s, { vic: "builder", wes: "basic" });
       const b = s.call("vic", "create", { id: "ball", model: "crate", place: { at: [5, 0] } });
       s.call("olive", "create", { id: "statue", model: "crate", place: { at: [9, 0] } });
       const k = s.call("olive", "create", { id: "door", model: "crate", components: { openable: { open: false }, reactions: {
         open: { kind: "toggle", component: "openable", field: "open" }, sweep: { kind: "reset", targets: ["ball", "statue"] } } }, place: { at: [0, 0] } });
-      const d = s.call("vic", "delete", { id: "ball" }); roles(s, { vic: "member" });
+      const d = s.call("vic", "delete", { id: "ball" }); roles(s, { vic: "basic" });
       s.call("wes", "move", { to: [0, 0, -1] }); const u = s.call("wes", "use", { id: "door", action: "open" });
       const t = s.call("olive", "inspect", { id: "door" })?.touched?.reactions;
       return { b: show(b), k: show(k), d: show(d), u: show(u), open: comp(s, "door", "openable")?.open, author: lastUse(s)?.body?.capability?.author, t }; },
@@ -185,7 +165,7 @@ const cases: Case[] = [
     good: (o) => o.none === "ok" && o.good === "ok" && ["empty", "desc", "dup", "out", "neg", "frac", "str"].every((k) => o[k] === "batch-cascade") && JSON.stringify(o.set) === "[1,2]" },
   // ---------------- M: the seat's own motion, as it was when you sat ----------------
   { id: "M1", what: "(q1) vic sits on olive's chair; builder bob adds a `fly` reaction to it, then uses it: it flies, and vic is unseated (told), not carried", run(s) {
-      s.call("olive", "create-world", { title: s.name }); roles(s, { bob: "builder", vic: "member" });
+      s.call("olive", "create-world", { title: s.name }); roles(s, { bob: "builder", vic: "basic" });
       mkSeat(s, "olive", { id: "chair", model: "chair", place: { at: [4, 0] } });
       s.call("vic", "move", { to: [4, 0, -0.6] }); const sit = s.call("vic", "use", { id: "chair", action: "sit" });
       const add = s.call("bob", "set", { id: "chair", component: "reactions", value: { fly: { kind: "set", component: "transform", value: { pos: [4, 40, 0], q: [0, 0, 0, 1], scale: [1, 1, 1] } } } });
@@ -194,7 +174,7 @@ const cases: Case[] = [
       return { sit: show(sit), add: show(add), after, go: show(go), pos: comp(s, "chair", "transform")?.pos, seated: seated(s, "vic"), note: JSON.stringify(go.notes ?? []).includes("vacated"), inbox: inboxOf(s, "vic").includes("vacated") }; },
     good: (o) => o.sit === "ok" && o.add === "ok" && o.after && o.go === "ok" && o.pos?.[1] === 40 && !o.seated && o.note && o.inbox },
   { id: "M2", what: "…the motion variant: a `spin` handler added after the sit, used: vic unseated; and a motion set up BEFORE the sit (the carousel) still carries", run(s) {
-      s.call("olive", "create-world", { title: s.name }); roles(s, { bob: "builder", vic: "member", wes: "member" });
+      s.call("olive", "create-world", { title: s.name }); roles(s, { bob: "builder", vic: "basic", wes: "basic" });
       mkSeat(s, "olive", { id: "chair", model: "chair", place: { at: [4, 0] } });
       s.call("vic", "move", { to: [4, 0, -0.6] }); s.call("vic", "use", { id: "chair", action: "sit" });
       s.call("bob", "set", { id: "chair", component: "reactions", value: { spin: { kind: "set", component: "motion", value: { type: "spin", axis: [0, 1, 0], speed: 500 } } } });
@@ -211,11 +191,11 @@ const cases: Case[] = [
       return { move: SK.mayLeave(b, "move"), jump: SK.mayLeave(b, "jump"), menu: SK.mayLeave(b, "menu"), escape: SK.mayLeave(b, "escape"), script: SK.mayLeave(b, "script"),
         any: SK.mayLeave(SK.bodyOf({ action: "sit" }), "escape"), hold: SK.ESCAPE_HOLD_S, words: SK.describeBody?.("a", b) ?? "" }; },
     good: (o) => !o.move && !o.jump && !o.menu && o.escape && o.script && o.any && o.hold > 0 && o.hold <= 2 && /hold X/.test(o.words) },
-  { id: "E2", what: "an agent on a script seat: detach is refused and names the escape; detach {escape: true} gets it up", async run() {
+  { id: "E2", what: "an agent on a script seat: vacate is refused and names the escape; vacate {escape: true} gets it up", async run() {
       const TL = await import(TREE + "mcpl/tools.ts"); const body = SK.bodyOf({ action: "sit", leaveBy: "script" });
       let seat: any = { to: "s1" };
       const ag: any = { get myOccupancy() { return seat; }, mayVacate: (k: string) => SK.mayLeave(body, k), socketName: () => "the cage (a)", setOccupant: (x: any) => { seat = x; } };
-      const det = TL.HANDLERS?.detach;
+      const det = TL.HANDLERS?.vacate;
       if (!det) return { noHandler: Object.keys(TL) };
       const a = await det(ag, {}); const still = !!seat; const b = await det(ag, { escape: true });
       return { a: a?.content?.[0]?.text, aErr: !!a?.isError, still, b: b?.content?.[0]?.text, off: seat === null }; },
@@ -247,8 +227,8 @@ const cases: Case[] = [
       return { mine: f?.({ type: "vacated", socket: "s1" }, { to: "s1" }), other: f?.({ type: "vacated", socket: "s1" }, { to: "s2" }), none: f?.({ type: "vacated", socket: "s1" }, null), noSeat: f?.({ type: "vacated" }, { to: "s1" }) }; },
     good: (o) => o.mine === true && o.other === false && o.none === false && o.noSeat === false },
   // ---------------- T: the track after a seat ----------------
-  { id: "T1", what: "(scars M2) a world with a spawn: visitor vic rides olive's ferry 15 m (a motion set up before he sat), then steps off it: the step is measured from the seat, not refused too-fast from where he boarded", run(s) {
-      s.call("olive", "create-world", { title: s.name }); roles(s, { vic: "member" });
+  { id: "T1", what: "(scars M2) a world with a spawn: vic (basic role) rides olive's ferry 15 m (a motion set up before he sat), then steps off it: the step is measured from the seat, not refused too-fast from where he boarded", run(s) {
+      s.call("olive", "create-world", { title: s.name }); roles(s, { vic: "basic" });
       s.call("olive", "set", { id: "@world", component: "spawn", value: { pos: [4, 0, -0.6] } });
       mkSeat(s, "olive", { id: "ferry", model: "chair", components: { reactions: { cross: { kind: "set", component: "transform", value: { pos: [4, 0, 15], q: [0, 0, 0, 1], scale: [1, 1, 1] } } } }, place: { at: [4, 0] } });
       s.call("vic", "move", { to: [4, 0, -0.6] }); const sit = s.call("vic", "use", { id: "ferry", action: "sit" });
@@ -258,7 +238,7 @@ const cases: Case[] = [
       return { sit: show(sit), go: show(go), rode, step: show(step), seated: seated(s, "vic") }; },
     good: (o) => o.sit === "ok" && o.go === "ok" && o.rode && o.step === "ok" && !o.seated },
   { id: "T2", what: "…and an unseat lets them go at the seat, told where (`at`): bob moves the chair vic sits on 20 m; vic's track is the seat's old pose and his next step from there is fine", run(s) {
-      s.call("olive", "create-world", { title: s.name }); roles(s, { bob: "builder", vic: "member" });
+      s.call("olive", "create-world", { title: s.name }); roles(s, { bob: "builder", vic: "basic" });
       mkSeat(s, "olive", { id: "chair", model: "chair", place: { at: [4, 0] } });
       s.call("vic", "move", { to: [4, 0, -0.6] }); s.call("vic", "use", { id: "chair", action: "sit" });
       const mv = s.call("bob", "set", { id: "chair", component: "transform", value: { pos: [24, 0, 0], q: [0, 0, 0, 1], scale: [1, 1, 1] } });
@@ -274,8 +254,8 @@ const cases: Case[] = [
     good: (o) => o.length === 5 && o.every(([, x]: [string, string]) => /^refused unknown-verb/.test(x)) },
   { id: "L3", what: "(claims O2) an unlogged grab's activation records no identity (no trigger, no event.by; the script still hears `by`)", run(s) {
       const WHO = "u-vicvicvicvicvicvicvi";
-      s.call("olive", "create-world", { title: s.name }); roles(s, { [WHO]: "member" });
-      s.call("olive", "create", { id: "cup", model: "crate", components: { grabbable: { who: "member" } }, place: { at: [0, 0] } });
+      s.call("olive", "create-world", { title: s.name }); roles(s, { [WHO]: "basic" });
+      s.call("olive", "create", { id: "cup", model: "crate", components: { grabbable: { who: "basic" } }, place: { at: [0, 0] } });
       const u = s.call("olive", "upload", { text: 'world.on("grab", (e) => { world.set("self", "t/g", { heard: typeof e.by === "string" && e.by.length > 0 }); });' });
       const ins = s.call("olive", "set", { id: "cup", component: "script:watch", value: { src: u.src, scope: { ids: "self", comps: ["t/g"] }, on: ["grab"] } });
       s.call(WHO, "move", { to: [0, 0, 0.6] }); const g = s.call(WHO, "grab", { id: "cup" });

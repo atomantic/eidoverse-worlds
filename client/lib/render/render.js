@@ -1,5 +1,5 @@
 import { THREE, renderer, scene, camera } from '../core.js';
-import { CONFIG, bus, tee } from '../base.js';
+import { CONFIG, bus, tee, report } from '../base.js';
 import { DrawBatches } from './draw_batches.js';
 import { warm, warmDepth, P_AMBIENT } from './warmqueue.js';
 import { gpuBegin, gpuEnd } from '../debug/gputime.js';
@@ -39,7 +39,7 @@ if (typeof renderer.render === 'function') { const orig = renderer.render.bind(r
   renderer.render = (sc, cam) => {
     // a lost GPU (gpulost.js) draws nothing, by any pass: each render into a dead device throws and leaks a render context
     if (globalThis.__gpuLost?.fired) return;
-    renderCensus.perFrame++;
+    if (renderer.xr?.isPresenting) renderCensus.perFrame++;   // renderCensusTick runs only in XR: desktop renders would pile up
     if (renderer.xr?.isPresenting && cam !== mainPassCam) {
       const rt = renderer.getRenderTarget();
       renderCensus.foreign = { cam: cam?.type, name: cam?.name || null, fov: cam?.fov ?? null, parent: !!cam?.parent, target: rt ? (rt.isXRRenderTarget ? 'xr' : 'rt') : 'canvas', xrEnabled: renderer.xr.enabled, t: +performance.now().toFixed(0) };
@@ -50,7 +50,10 @@ if (typeof renderer.compileAsync === 'function') { const origCompile = renderer.
   renderer.compileAsync = (...args) => (globalThis.__gpuLost?.fired ? Promise.resolve() : origCompile(...args)); }
 export function renderCensusTick() { renderCensus.frames++; if (renderCensus.perFrame > renderCensus.maxPerFrame) renderCensus.maxPerFrame = renderCensus.perFrame; renderCensus.perFrame = 0; }
 export const renderCensusPeek = () => renderCensus.foreign;
-export function renderCensusTake() { const o = { max: renderCensus.maxPerFrame, foreign: renderCensus.foreign }; renderCensus.maxPerFrame = 0; renderCensus.foreign = null; return o; }
+/** a session starts from zero: no half-frame or foreign camera carried over from the last one */
+export function renderCensusReset() { renderCensus.perFrame = 0; renderCensus.maxPerFrame = 0; renderCensus.foreign = null; }
+// folds the frame not yet ticked: at session end no updateXR follows, so its renders sit in perFrame
+export function renderCensusTake() { const o = { max: Math.max(renderCensus.maxPerFrame, renderCensus.perFrame), foreign: renderCensus.foreign }; renderCensusReset(); return o; }
 
 let curtain = null, curtainOn = false; const _yAxis = new THREE.Vector3(0, 1, 0);
 export function setXRCurtain(on) {
@@ -85,6 +88,9 @@ export const xrCurtainOn = () => curtainOn;
 /** Render the world from another camera the way the main pass does (draw batches included): the desktop mirror. */
 export const renderWorldFrom = (cam) => batches.render(renderer, scene, cam);
 let healed = 0;
+let beforeWorld = null;
+/** One pass to run just before each frame of the world (the selection outline's mask), or null. */
+export const setBeforeWorld = (fn) => { beforeWorld = fn; };
 let worldHold = false;
 export function setWorldHold(on) { worldHold = !!on; }
 export function renderWorld() {
@@ -103,6 +109,7 @@ export function renderWorld() {
     renderer.render(curtain, camera);
     return;
   }
+  try { beforeWorld?.(); } catch (e) { beforeWorld = null; report('before-world pass', e); }
   const before = { ...renderer.info.render };
   if (renderer.xr?.isPresenting) renderer.xr.updateCamera(camera);
   gpuBegin();

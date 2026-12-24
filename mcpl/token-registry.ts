@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 
 export type TokenAuth = {
   id: string; name: string; world?: string; avatar?: string;
@@ -9,6 +9,10 @@ export type TokenAuth = {
   /** `false` narrows founding away. Absent: no narrowing, though no agent founds through the door today (a join
    *  never founds; founding is tools/world.ts found). */
   create?: boolean;
+  /** Operator default for talk-at facing wake (`false` disables implicit facing wake; agent can override via `activity`). */
+  talkAt?: boolean;
+  /** Operator default for wake-on-say (`true` wakes on any heard say; default `false`; agent can override via `activity`). */
+  wakeOnSay?: boolean;
 };
 
 type Log = Pick<Console, "error" | "warn">;
@@ -32,21 +36,13 @@ function readObject(path: string): Record<string, TokenAuth> {
  * grant authority. Missing or malformed live registries authorize nobody.
  */
 export function readTokenRegistry(tokensPath: string, examplePath: string, log: Log = console): Record<string, TokenAuth> {
-  if (!existsSync(tokensPath)) {
-    log.error(`[mcpl] token registry missing: ${tokensPath}; legacy token auth disabled`);
-    return {};
-  }
-
+  // "missing" only when it is: a directory the process can't search (EACCES) also fails existsSync
   let live: Record<string, TokenAuth>;
   try {
     live = readObject(tokensPath);
   } catch (error) {
-    log.error(`[mcpl] token registry unreadable: ${(error as Error).message}; legacy token auth disabled`);
-    return {};
-  }
-
-  if (!existsSync(examplePath)) {
-    log.error(`[mcpl] example token registry missing: ${examplePath}; refusing legacy token auth`);
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") log.error(`[mcpl] token registry missing: ${tokensPath}; legacy token auth disabled`);
+    else log.error(`[mcpl] token registry unreadable: ${(error as Error).message}; legacy token auth disabled`);
     return {};
   }
 
@@ -54,7 +50,8 @@ export function readTokenRegistry(tokensPath: string, examplePath: string, log: 
   try {
     exampleKeys = new Set(Object.keys(readObject(examplePath)));
   } catch (error) {
-    log.error(`[mcpl] example token registry unreadable: ${(error as Error).message}; refusing legacy token auth`);
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") log.error(`[mcpl] example token registry missing: ${examplePath}; refusing legacy token auth`);
+    else log.error(`[mcpl] example token registry unreadable: ${(error as Error).message}; refusing legacy token auth`);
     return {};
   }
 
@@ -85,6 +82,8 @@ export function readTokenRegistry(tokensPath: string, examplePath: string, log: 
         ? auth.worlds.filter((world): world is string => typeof world === "string")
         : undefined,
       create: typeof auth.create === "boolean" ? auth.create : undefined,
+      talkAt: typeof auth.talkAt === "boolean" ? auth.talkAt : undefined,
+      wakeOnSay: typeof auth.wakeOnSay === "boolean" ? auth.wakeOnSay : undefined,
     };
   }
   return accepted;

@@ -18,7 +18,7 @@ Movement is analog and camera-relative. Both sticks have a 0.18 radial dead
 zone with the remaining range rescaled to full travel. Right-stick look uses
 2.4 radians/second horizontally and 1.9 vertically, independent of frame rate.
 Use and cancel fire on press edges. Prompts follow the active input device.
-Walking gets up from a ragdoll or dismounts a seat, at the same 0.08 threshold
+Walking gets up from a ragdoll or dismounts a seat at the same 0.08 threshold
 the walk controller uses, so a stick resting outside the dead zone does not tip
 you off a swing. Getting up is an edge, not a level: after a knock-down or a
 grab the input must pass through neutral before it counts, so being shoved
@@ -35,21 +35,20 @@ session, not on every switch back from the mouse.
 ## Escape is a chain; B / Circle is not
 
 Escape is shared with the editor, so one press does one thing. The build layer
-gets it first and dismisses the most transient state it has — an armed seat
-placement, then a ghost, then a seat selection, then a selection, then edit
-mode itself. Only a press with none of those left reaches `cancel`, which
-stands you up, leaves photo mode, and drops pointer lock. Deselecting an
-object while you are sitting no longer also stands you up.
+gets it first and dismisses the most transient state it has — an armed drag,
+an escape hook (gizmo / grip editor), the structure tool, an armed socket
+placement, a ghost, a socket selection, a thing selection, then edit mode
+itself. Only a press with none of those left reaches `cancel`, which leaves
+photo mode first and stands you up on the next press. Deselecting an object
+while seated does not also stand you up.
 
-B / Circle has no such chain: it reaches `cancel` directly from the pad poll
-and never enters the keyboard path, so it stands you up even mid-edit. That is
-deliberate — the editor is a mouse surface, and a pad is not holding it.
+B / Circle has no editor chain: it reaches `cancel` directly from the pad poll
+and never enters the keyboard path, so it stands you up even mid-edit.
 
 Escape under pointer lock is the browser's, not ours. Chromium consumes it to
 exit the lock and never delivers the key to the page, so mouselook + Escape
 frees the cursor and does not cancel a posture; press it again once unlocked,
-or use B / Circle. This is browser behavior with no supported override, and
-the client does not try to work around it.
+or use B / Circle.
 
 ## Using things
 
@@ -57,14 +56,13 @@ X / Square is the same act as E: it uses the nearest thing in reach that offers
 an action, through the world's use prompt (`client/lib/ui/useprompt.js`), which
 also shows the hint-bar line and follows the active input device (`E`,
 `X / □`). It sends the existing `use {id, action}` verb, so rights, reactions
-and scripts still own the effects, and nothing here adds a verb or a component.
-A climb route takes E first (it marks the press `worldHandled`), and the use
-prompt stands aside for a press that was claimed. Both stand aside while
-building, limp, or in a headset.
+and scripts still own the effects. A climb route takes E first (marking the
+press `worldHandled`), and the use prompt stands aside for a claimed press.
 
-B / Circle and an unclaimed Escape stand you up from a seat the way the
-explicit get-up does, so a seat that lets you go only when the world does still
-answers with its hint, and holding X is still the way out.
+B / Circle and an unclaimed Escape stand you up from a seat through
+`dismountMe('menu')`. On a script-only seat, pressing `B / ○` twice (or
+pressing `X` again / holding `X` on keyboard) forces a get-up, and the seat
+hint follows the active device.
 
 ## Browser requirements and verification
 
@@ -77,20 +75,9 @@ API access leaves keyboard and touch operational.
 - [Gamepad API](https://developer.mozilla.org/en-US/docs/Web/API/Gamepad_API/Using_the_Gamepad_API)
 - [Gamepad Permissions Policy](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Permissions-Policy/gamepad)
 
-Run `bun run test input input-dom limp-input escape-priority colliders` (the
-gate runs each suite as its own process). They cover normalization, edge triggering,
-discovery/reconnection neutral guards, focus suppression, disconnect clearing,
-denied API fallback, the movement threshold and neutral latch that guard knock-downs and
-seats, the Escape chain, the once-per-session pad legend, and E and X / □
-sharing one use (real controller.js, build.js and useprompt.js, on the real
-bus), plus the collider suite.
-
-Physical Windows/Edge acceptance on 2026-09-07 exposed an
-`Xbox 360 Controller (XInput STANDARD GAMEPAD)`. The operator verified movement,
-look, jump, use, chat suppression, and stopping on unplug on the source
-implementation, including an iframe session. This upstream adaptation retains
-the same input modules and mapping; use is routed through the world's use prompt.
-An Edge smoke test of this upstream adaptation drove the real controller and
-avatar with simulated standard-pad input: movement, camera rotation, jump,
-disconnect clearing, and exactly one server-logged `use` across 120 held polls
-passed, with no page JavaScript errors.
+Run `bun run test input escape-priority colliders`. They cover normalization,
+edge triggering, discovery/reconnection neutral guards, focus suppression,
+disconnect clearing, denied API fallback, the movement threshold and neutral
+latch guarding knock-downs and seats, device-aware script-only seat hints,
+the Escape chain, the once-per-session pad legend, and E / X / □ sharing one
+use path.

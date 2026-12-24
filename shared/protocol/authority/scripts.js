@@ -1,12 +1,12 @@
 import { isEntityId, isComponent, jcs, utf8Len, REDACTED } from "../fold.js";
 import { COMPONENTS, registered, baseOf } from "../componentspec.js";
 import * as SR from "../scriptrules.js";
-import { instanceProblem, effectFor, effectBlobName, effectProblem, EFFECT_KIND, ESSENTIAL_NAMES, isEssential } from "../../particle_effects.js";
+import { instanceProblem, effectFor, effectBlobName, effectProblem, EFFECT_KIND, ESSENTIAL_NAMES, isEssential, unchangedStoredAt } from "../../particle_effects.js";
 import { UP } from "./ctx.js";
 import { refuse, said } from "./refuse.js";
-import { VOLATILE, cascadeOf, isE, opsQuiet } from "./storage.js";
+import { VOLATILE, cascadeOf, copiedPrevOf, isE, opsQuiet } from "./storage.js";
 import { descendants } from "./math.js";
-import { backward, creatorOf, entryBy, isScriptActor, may, roleOf } from "./rights.js";
+import { backward, creatorOf, entryBy, isScriptActor, may, roleOf, wcOf, youHold } from "./rights.js";
 import * as Roles from "../roles.js";
 const guess = (...a) => UP.guess(...a);
 const lacks = (...a) => UP.lacks(...a);
@@ -37,7 +37,8 @@ const sampleOf = (p) => (p.endsWith(":*") ? p.slice(0, -1) + "x" : p);
 function scriptRights(w, st, cap, op, at, made) {
   if (op.op === "create") { if (!cap.create) refuse("scope", `${cap.key} doesn't declare create: true`, "its scope is data: what it may touch is fixed at install"); (cap.made ??= new Set()).add(op.id); }
   else { const mine = cap.ids.includes(op.id) || cap.made?.has(op.id);
-    if (!mine || (op.comp !== undefined && !inComps(cap.comps, op.comp)) || (op.comp === undefined && !cap.made?.has(op.id)))
+    const root = op.comp === "object-root" && cap.made?.has(op.id);   // the root on what it makes (scriptrules stampRoots)
+    if (!mine || (op.comp !== undefined && !root && !inComps(cap.comps, op.comp)) || (op.comp === undefined && !cap.made?.has(op.id)))
       refuse("scope", `${cap.key} on ${cap.id} may change only ${cap.comps.join("/") || "nothing"} of ${cap.ids.join(", ") || "nothing"}, not ${op.op} ${at}`, "a script acts only inside the scope it declared at install"); }
   const r = roleOf(st, cap.sponsor); const need = lacks(w, st, cap.sponsor, op, new Set([...(made ?? []), ...(cap.made ?? [])]), { viaCap: true });
   if (need) refuse("rights", `${cap.key}'s sponsor ${said(cap.sponsor)} can't change ${at} any more (${r} now; it needs ${needWords(need)})`, "dormant: a behaviour has its sponsor's rights now, never more (§8). An owner may adopt it: adopt {id, script}");
@@ -47,19 +48,20 @@ function scriptRights(w, st, cap, op, at, made) {
 // applied. The first protocol's flat bag is read in older values (PROTOCOL §4: a stored value is read forever) and never
 // taken in a write: its spelling would be a second way to say one thing. A held thing's fx carries a particles value too.
 function particlesCheck(w, op) {
-  const one = (v, at) => { if (!v || typeof v !== "object" || Array.isArray(v)) return;
+  const prev = copiedPrevOf(op) ?? null;
+  const one = (v, at, prevV) => { if (!v || typeof v !== "object" || Array.isArray(v)) return;
     const b = isEssential(v.effect) ? null : effectBlobName(v.effect); let doc = null;
     if (b) { try { doc = w.getBlob(b); } catch { }
       if (doc && (doc.kind !== EFFECT_KIND || effectProblem(doc))) refuse("shape", `${at}.effect: ${b} isn't a particle effect this protocol runs (${doc.kind !== EFFECT_KIND ? "not a particle-effect document" : effectProblem(doc)})`, "upload {effect: {kind: 'particle-effect', v: 1, emitters: [...]}} stores one and says why it can't"); }
     else doc = effectFor(v.effect);
-    const bad = instanceProblem(v, doc);
+    const bad = instanceProblem(v, doc, { allowAt: unchangedStoredAt(v, prevV) });
     if (bad) refuse(b && !doc ? "not-found" : /^params\.[\w-]+ is (a number|\[x, y, z\])/.test(bad) || /out of bounds/.test(bad) ? "bounds" : "shape", `${at}: ${bad}`, `PROTOCOL §4 (effects are documents): {effect: '${ESSENTIAL_NAMES[0]}'} or an uploaded effect's address; schema {component: 'particles'} lists the Essentials and their params`,
       b && !doc ? undefined : { didYouMean: typeof v.effect === "string" && !b ? guess(v.effect, ESSENTIAL_NAMES) : [] }); };
-  if (baseOf(op.comp) === "particles") one(op.value, `${op.id}.${op.comp}`);
-  if (baseOf(op.comp) === "grabbable" && op.value?.fx?.particles) one(op.value.fx.particles, `${op.id}.${op.comp}.fx.particles`);
+  if (baseOf(op.comp) === "particles") one(op.value, `${op.id}.${op.comp}`, prev);
+  if (baseOf(op.comp) === "grabbable" && op.value?.fx?.particles) one(op.value.fx.particles, `${op.id}.${op.comp}.fx.particles`, prev?.fx?.particles);
 }
 function uploadEffect(w, actor, a) {
-  if (!may(w.state(), actor, "build")) refuse("rights", `storing a particle effect needs build; you are ${roleOf(w.state(), actor)}`, "ask the world's owner", { needs: "build" });
+  if (!may(w.state(), actor, "build")) refuse("rights", `storing a particle effect needs build; ${youHold(w.state(), actor)}`, "ask the world's owner", { needs: "build" });
   { const now = w.now(), U = ((w.presence.uploads ??= {})[actor] ??= []).filter((t) => now - t < 60000); w.presence.uploads[actor] = U;
     if (U.length >= SR.LIMITS.uploads) refuse("rate", `${said(actor)} has uploaded ${U.length} documents in the last minute; at most ${SR.LIMITS.uploads}`, "slow down");
     U.push(now); w.presenceDirty = true; }
@@ -72,7 +74,7 @@ function uploadEffect(w, actor, a) {
 function installCheck(w, st, s, who, op) {
   const { actor, cap } = who; const installer = cap?.kind === "script" ? cap.sponsor : cap?.kind === "reaction" ? cap.author : actor;
   const role = roleOf(st, installer), cfg = scriptsCfg(st), v = op.value, at = `${op.id}.${op.comp}`;
-  if (!may(st, installer, "scripts")) refuse("rights", `installing a script here needs the scripts permission; ${said(installer)} is ${role}`, "the role's scripts permission says who may (the owner sets it in role-defs)", { needs: "scripts" });
+  if (!may(st, installer, "scripts")) refuse("rights", `installing a script here needs the scripts permission; ${said(installer)} holds ${Roles.roleWords(wcOf(st), role)}`, "the role's scripts permission says who may (the owner sets it in role-defs)", { needs: "scripts" });
   if (typeof v.src !== "string" || !/^sha256:[0-9a-f]{64}$/.test(v.src)) refuse("shape", `${at}.src must be a blob name sha256:<64 hex>`, "upload {text} stores the source and returns its name");
   let blob = null; try { blob = w.getBlob(v.src); } catch { }
   if (!blob) refuse("not-found", `${at}.src: no blob ${v.src} here`, "upload {text} first");
@@ -92,7 +94,7 @@ function installCheck(w, st, s, who, op) {
     // at install, rather than at every activation
     if (!registered(n) && !n.includes("/")) refuse("schema", `${at}.scope.comps: '${n}' isn't a registered component; bare names belong to the registry (PROTOCOL §4)`, `a component of your own carries a namespace: 'example.org/${n}'`, { didYouMean: [`example.org/${n}`] }); }
   for (const id of scopeIds(s, op.id, sc.ids)) for (const c of sc.comps) { const need = lacks(w, st, installer, { op: "set", id, comp: sampleOf(c) }, new Set(s.entities[id] && !st.entities[id] ? [id] : []), { viaCap: true });
-    if (need) refuse("rights", `${at}'s scope reaches ${id}.${c}, which needs ${needWords(need)}; ${said(installer)} is ${role}`, "a script can never do more than its installer could do directly: narrow the scope, or ask an owner to install or adopt it"); }
+    if (need) refuse("rights", `${at}'s scope reaches ${id}.${c}, which needs ${needWords(need)}; ${said(installer)} holds ${Roles.roleWords(wcOf(st), role)}`, "a script can never do more than its installer could do directly: narrow the scope, or ask an owner to install or adopt it"); }
   const on = v.on ?? [];
   if (!Array.isArray(on) || on.some((e) => typeof e !== "string" || !(SCRIPT_EVENTS.includes(e) || (e.startsWith("changed:") && isComponent(e.slice(8))))))
     refuse("shape", `${at}.on lists ${SCRIPT_EVENTS.join(", ")} and changed:<comp>`, "timers come from every (they deliver tick, and wake after sleeping)");

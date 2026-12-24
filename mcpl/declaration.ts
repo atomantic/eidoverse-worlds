@@ -42,6 +42,7 @@ export const EIDO = {
   worldChange: "eidoverse:world-change",
   particles: "eidoverse:particles",
   ground: "eidoverse:ground",
+  visionFrame: "eidoverse:vision-frame",
 } as const;
 
 /** §16.3 core closure, as the producer's own obligation. Hosts MUST expand these
@@ -70,12 +71,15 @@ export function tags(...list: (string | false | null | undefined)[]): string[] {
   return [...out];
 }
 
-/** The tags a world's say and act are delivered with (net-server.ts's onEvent): a say is ambient, or addressed when it
- *  mentions this body; an act is ambient and eidoverse:act; each with the sender's facet (senderFacet). */
-export function speechTags(kind: "say" | "act", declares: string | null | undefined, mention = false): string[] {
+/** The tags a world's say and act are delivered with (net-server.ts's onEvent): a say is ambient, addressed by
+ *  explicit mention (`chat:mention` + `chat:addressed`), or addressed by talk-at (`chat:addressed` without
+ *  `chat:mention`); an act is ambient and eidoverse:act; each with the sender's facet (senderFacet). */
+export function speechTags(kind: "say" | "act", declares: string | null | undefined, mention = false, addressed = false): string[] {
   const from = senderFacet(declares);
   if (kind === "act") return tags(CHAT.ambient, EIDO.act, from);
-  return mention ? tags(CHAT.mention, CHAT.addressed, from) : tags(CHAT.ambient, from);
+  if (mention) return tags(CHAT.mention, CHAT.addressed, from);
+  if (addressed) return tags(CHAT.addressed, from);
+  return tags(CHAT.ambient, from);
 }
 
 /** The complete, closed set of legal `uses` values (SPEC §6.2 / Appendix B.2).
@@ -99,10 +103,12 @@ export const VALID_USES: ReadonlySet<string> = new Set([
   "channels.streaming",
   "channels.acknowledge",
   "channels.typing",
+  "toolInput.streaming",
 ]);
 
 export const CAP = {
   tools: "tools",
+  toolInputStreaming: "toolInput.streaming",
   channelsRegister: "channels.register",
   channelsLifecycle: "channels.lifecycle",
   channelsPublish: "channels.publish",
@@ -188,6 +194,10 @@ const TAG_ONTOLOGY = {
       facet: "lifecycle",
       stability: "stable",
     },
+    [EIDO.visionFrame]: {
+      desc: "A discrete vision frame pushed in `stream` mode (width, height, fps in metadata; image block in content). Arrives alongside chat:ambient.",
+      facet: "lifecycle",
+    },
   },
   suggestedTreatment: SUGGESTED_TREATMENT,
   // Deprecated alias, accepted by hosts written against RFC-001 revision 1
@@ -231,6 +241,11 @@ export const FEATURE_SETS: Record<string, FeatureSetDecl> = {
       "Relays the host's typing signal (channels/typing) into the world as dots above the body's head while the agent works on a turn, until it speaks. Cosmetic: its loss costs the dots, nothing else.",
     uses: [CAP.channelsTyping],
   },
+  "eidoverse.tool-streaming": {
+    description:
+      "Streams the `say` tool's `text` argument as the model writes it (MCPL RFC-017: tools/input/chunk and tools/input/abort) into an ephemeral head bubble, replaced cleanly when the paired `tools/call` commits. Speculative and never logged until the call commits; its loss drops live bubbles while ordinary `say` continues unaffected.",
+    uses: [CAP.toolInputStreaming],
+  },
 };
 
 /** Fail at boot, not on the wire: a `uses` value outside §6.2 gets the whole set disabled (§6.4.1 `invalid_uses`). */
@@ -243,12 +258,15 @@ for (const [name, fs] of Object.entries(FEATURE_SETS)) {
 
 /**
  * The manifest this door advertises under `capabilities.experimental.mcpl`. `channels` is spelled out leaf by leaf
- * (§5.1): `true` would claim `acknowledge` and `streaming`, which this door doesn't implement. The `revision`
+ * (§5.1): `true` would claim `acknowledge`, which this door doesn't implement. The `revision`
  * (§17.2) is added by manifest.ts; the surface is static, so it never changes mid-connection.
  */
 export const MCPL_ADVERTISEMENT = {
   version: "0.5",
   pushEvents: false,
+  toolInput: {
+    streaming: true,
+  },
   channels: {
     register: true,
     lifecycle: true,

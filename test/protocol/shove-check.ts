@@ -13,7 +13,8 @@
 import "../harness/fixture-ids.ts";   // fixtures seed the ids they read (R 10-17: writers never choose ids)
 import fs from "node:fs";
 import path from "node:path";
-import { ENGINE, scratch, copyTree, archiveTo, linkInto, readLF } from "../gate/common.ts";
+import { ENGINE, scratch, archiveTo, linkInto } from "../gate/common.ts";
+import { runMutants, mutantTree, selfRunner } from "../gate/mutants.ts";
 import { readLogBytes, appendDurable, putBlobFile } from "../../server/durable.ts";
 import { custodyAt, modLogAt } from "../../server/custody.ts";
 import { labClock, pinned } from "../gate/clock.ts";
@@ -39,57 +40,32 @@ const MUTANTS: [string, string, string | [string, string][], string, string[]][]
   ["occupied: a seat is left by walking off", "protocol/authority/bodyverbs.js", [["if (w.presence.occupants?.[actor]) clearOccupant(w, actor); }", "}"], ["else delete w.presence.bodies[actor].size; leftOccupied(w, st, actor, to);", "else delete w.presence.bodies[actor].size;"]], "", ["S12", "S21"]],
   ["occupied: one body per socket", "protocol/authority/use.js", "{ const t = taken(pick); if (t) refuse(\"occupied\"", "{ const t = null; if (t) refuse(\"occupied\"", ["S22"]],
   ["occupied: the free socket is picked", "protocol/authority/use.js", "ok.find((x) => !taken(x)) ?? ok[0]", "ok[0]", ["S22"]],
-  ["occupied: snap passes over a sat-in socket", "protocol/authority/manipulate.js", "if (sat?.who) { out.notes.push(", "if (false) { out.notes.push(", ["S23"]],
+  ["occupied: snap passes over a sat-in socket", "protocol/authority/manipulate.js", "if (sat?.who) return { code: \"occupied\"", "if (false) return { code: \"occupied\"", ["S23"]],
   ["occupied: a thing in a socket", "protocol/authority/occupants.js", "const thing = Object.keys(st.entities).find((k) => st.entities[k].c.parent?.to === sock); return thing ? { thing } : null; }", "return null; }", ["S24"]],
   ["occupied: a switched-off socket is no seat", "protocol/authority/occupants.js", "isSocketC(st.entities[s.to]?.c) && !offChain(st, s.to) ? s : null; }", "isSocketC(st.entities[s.to]?.c) ? s : null; }", ["S22"]],
   ["occupied: standing on it", "protocol/authority/occupants.js", "boxes.some((x) => feetOn(x, b.at))) return { who, how: \"is standing on\" };", "false) return { who, how: \"is standing on\" };", ["S13"]],
   ["occupied: the kick asks too", "protocol/authority/bodyverbs.js", "    occupiedRefuse(w, st, a.id, actor, \"punted\");\n", "", ["S12", "S13"]],
   ["occupied: the grab asks too", "protocol/authority/bodyverbs.js", "    occupiedRefuse(w, st, a.id, actor, \"picked up\");\n", "", ["S12"]],
   ["in-the-way", "protocol/authority/manipulate.js", "&& sweptCovers(b, a.v, bd.at))", "&& false)", ["S15"]],
-  ["reach to the oriented box", "protocol/authority/manipulate.js", "const ob = obbs(st, a.id);", "const ob = [];", ["S16"]],
+  ["reach to the oriented box", "protocol/authority/manipulate.js", "const ob = objectObbs(st, a.id);", "const ob = [];", ["S16"]],
   ["by mass", "protocol/authority/manipulate.js", "if (vh > cap + 1e-3 ||", "if (vh > SHOVE.maxV + 1e-3 ||", ["S17"]],
-  ["refused shoves unrecorded", "protocol/authority.js", "if (verb === \"punt\" && args?.contact === true) {", "if (false) {", ["S18"]],
-  ["not through a wall", "protocol/authority/manipulate.js", "if (hit) refuse(\"out-of-reach\", `${hit} is between you", "if (false) refuse(\"out-of-reach\", `${hit} is between you", ["S19"]],
+  ["refused shoves cost rate", "protocol/authority.js", " || (verb === \"punt\" && args?.contact === true)", "", ["S18"]],
+  ["not through a wall", "protocol/authority/manipulate.js", "if (hit) refuse(\"out-of-reach\", `${idSaid(hit)} is between you", "if (false) refuse(\"out-of-reach\", `${idSaid(hit)} is between you", ["S19"]],
   // G4-173: S0, S1, S11, S14, S20 and S25 each have a mutant too
   ["the kick is no shove", "protocol/authority/bodyverbs.js", "if (a.contact !== undefined) shoveGate(w, st, me, a, flying, actor);\n    else if", "if (true) shoveGate(w, st, me, a, flying, actor);\n    else if", ["S0"]],
   ["the act says shove", "protocol/authority/bodyverbs.js", "w.append(actOf(w, actor, \"punt\", a,", "w.append(actOf(w, actor, \"punt\", { ...a, contact: undefined },", ["S1"]],
   ["held: nobody's hand", "protocol/authority/bodyverbs.js", "w.presence.holds[a.id]; if (held) refuse(\"held\"", "w.presence.holds[a.id]; if (false) refuse(\"held\"", ["S11"]],
-  ["a body is not found", "protocol/authority/bodyverbs.js", "const e = st.entities[a.id];\n    if (!e) refuse(\"not-found\", `no '${a.id}'`, \"look lists what's here\", { didYouMean: guess(a.id, Object.keys(st.entities)) });\n    notAThing(st, a.id, \"punted\")", "const e = st.entities[a.id];\n    if (false) refuse(\"not-found\", `no '${a.id}'`, \"look lists what's here\", { didYouMean: guess(a.id, Object.keys(st.entities)) });\n    notAThing(st, a.id, \"punted\")", ["S14"]],
+  ["a body is not found", "protocol/authority/bodyverbs.js", "const e = st.entities[a.id];\n    if (!e) refuse(\"not-found\", `no '${a.id}'`, \"look lists what's here\", { didYouMean: guessThing(a.id, st) });\n    notAThing(st, a.id, \"punted\")", "const e = st.entities[a.id];\n    if (false) refuse(\"not-found\", `no '${a.id}'`, \"look lists what's here\", { didYouMean: guessThing(a.id, st) });\n    notAThing(st, a.id, \"punted\")", ["S14"]],
   ["a socket is not a thing", "protocol/authority/bodyverbs.js", "notAThing(st, a.id, \"punted\"); offRefuse(st, a.id, \"punted\");", "offRefuse(st, a.id, \"punted\");", ["S20"]],
   ["the wall at the body's own size", "protocol/authority/manipulate.js", "const s = lawOf(me.size).scale;", "const s = 1;", ["S25"]],
   ["CONTROL (no-op: must stay green)", "protocol/physconst.js", "export const REACH = 1.5;", "export const  REACH = 1.5;", []],
 ];
-async function runSelf(tree: string, only: string[] | null) {
-  const args = ["bun", path.join(ENGINE, "test/protocol/shove-check.ts"), "--tree", tree, ...(only ? ["--only", only.join(",")] : [])];
-  const r = Bun.spawnSync(args, { cwd: ENGINE, env: { ...process.env, BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" } });
-  return { code: r.exitCode, out: r.stdout.toString() + r.stderr.toString() };
-}
-function mutantTree(tag: string) {
-  const d = scratch(tag);
-  for (const sub of ["shared", "server"]) copyTree(path.join(ENGINE, sub), path.join(d, sub));
-  linkInto(fs.realpathSync(path.join(ENGINE, "node_modules")), path.join(d, "node_modules"));
-  return d;
-}
-if (argv.includes("--mutants")) {
-  let bad = 0, ran = 0;
-  const only = opt("only")?.split(",") ?? null;
-  for (const [name, file, find, repl, cases] of MUTANTS) {
-    if (only && !cases.some((c) => only.includes(c)) && !(only.includes("CONTROL") && !cases.length)) continue;
-    ran++; const d = mutantTree("smut"); const f = path.join(d, "shared", file); let src = readLF(f);
-    const pairs: [string, string][] = Array.isArray(find) ? find : [[find, repl]];   // a gate in two places is reverted in both
-    if (pairs.some(([a]) => src.split(a).length !== 2)) { bad++; console.log(`FAIL mutant '${name}': its text isn't found exactly once in ${file} (the gate moved?)`); continue; }
-    for (const [a, b] of pairs) src = src.replace(a, () => b);
-    fs.writeFileSync(f, src);
-    const r = await runSelf(d, cases.length ? cases : null);
-    const redIds = [...r.out.matchAll(/^FAIL (\S+)/gm)].map((m) => m[1]);
-    const good = cases.length ? r.code !== 0 && cases.every((c) => redIds.includes(c)) : r.code === 0;
-    if (!good) bad++;
-    console.log(`${good ? "ok  " : "FAIL"} mutant '${name}' → ${cases.length ? `red: ${redIds.join(",") || "(none)"} (want ${cases.join(",")})` : `exit ${r.code} (want 0)`}`);
-    if (!good) console.log(r.out.split("\n").slice(-12).join("\n"));
-  }
-  if (only && !ran) { console.log(`FAIL --only ${only.join(",")} selected no mutant`); process.exit(2); }
-  console.log(`[shove-check --mutants] ${ran} mutations run, ${bad} wrong (each must turn its cases red; the control must stay green)`); process.exit(bad ? 1 : 0);
-}
+const runSelf = selfRunner("test/protocol/shove-check.ts");
+if (argv.includes("--mutants")) await runMutants("shove-check", MUTANTS, {
+  base: "shared",
+  tree: () => mutantTree("smut", { copy: ["shared", "server"] }),
+  run: runSelf,
+});
 if (argv.includes("--control")) {
   const d = scratch("sctl"); const r0 = archiveTo(ENGINE, BASE, ["shared", "server"], d);
   if (r0.exitCode !== 0) { console.log(`FAIL can't extract ${BASE}: ${r0.stderr}`); process.exit(1); }
@@ -108,6 +84,7 @@ const D = await import(TREE + "shared/protocol/authority.js");
 // fixture-ids.ts opened the fixture seam on ENGINE's authority; a --tree run (mutants, control) imports another instance
 D.fixtureIds?.(true);
 const F = await import(TREE + "shared/protocol/fold.js");
+const G = await import(TREE + "shared/protocol/authority/gate.js");
 const SL = await import(TREE + "shared/protocol/simlayer.js");
 const ONLY = opt("only")?.split(",") ?? null;
 const root = scratch("shove");
@@ -133,10 +110,10 @@ function session() {
 const code = (r: any) => r?.refused?.code;
 const show = (r: any) => (r?.crashed ? `CRASH ${r.crashed}` : r?.ok ? "ok" : `refused ${r?.refused?.code}: ${String(r?.refused?.reason).slice(0, 120)}`);
 const launches = (s: any) => s.entries().filter((e: any) => e.kind === "physics" && e.verb === "launch").length;
-// owner olive, builder bob, visitor vic; a world running eidosim; a crate (0.6 m) at the origin anyone may punt
-function cast(s: any, phys: any = { kind: "dynamic", who: "member" }) {
+// owner olive, builder bob, vic (basic role); a world running eidosim; a crate (0.6 m) at the origin anyone may punt
+function cast(s: any, phys: any = { kind: "dynamic", who: "basic" }) {
   s.call("olive", "create-world", { title: s.name });
-  for (const [who, role] of [["bob", "builder"], ["vic", "member"]]) s.call("olive", "set", { id: "@world", component: `roles:${who}`, value: { role } });
+  for (const [who, role] of [["bob", "builder"], ["vic", "basic"]]) s.call("olive", "set", { id: "@world", component: `roles:${who}`, value: { role } });
   s.call("olive", "set", { id: "@world", component: "physics-engine", value: { engine: process.env.PHYS_ENGINE ?? "eidosim@1.0.0" } });
   s.call("olive", "create", { id: "crate", model: "crate", components: { physics: phys }, place: { at: [0, 0] } });
 }
@@ -170,7 +147,7 @@ const cases: Case[] = [
       return { r: code(r), launches: launches(s) }; },
     good: (o) => o.r === "wrong-way" && o.launches === 0 },
   { id: "S5", what: "what is under the feet (a dynamic rug) is refused beneath", run(s) { cast(s);
-      s.call("olive", "create", { id: "rug", model: "rug", components: { physics: { kind: "dynamic", who: "member" } }, place: { at: [3, 0] } });
+      s.call("olive", "create", { id: "rug", model: "rug", components: { physics: { kind: "dynamic", who: "basic" } }, place: { at: [3, 0] } });
       s.call("vic", "move", { to: [3, 0, 0.2] }); const r = s.call("vic", "punt", { id: "rug", v: [0, 0, 1.5], contact: true });
       return { r: code(r), launches: launches(s) }; },
     good: (o) => o.r === "beneath" && o.launches === 0 },
@@ -179,16 +156,16 @@ const cases: Case[] = [
       const r = s.call("vic", "punt", { id: "crate", v: [0, 0.2, 1.5], contact: true }, 10);
       return { r: code(r), launches: launches(s) }; },
     good: (o) => o.r === "in-flight" && o.launches === 1 },
-  { id: "S7", what: "physics.who builder: a visitor's shove is refused rights, a builder's goes", run(s) { cast(s, { kind: "dynamic", who: "builder" });
+  { id: "S7", what: "physics.who builder: a basic-role participant's shove is refused rights, a builder's goes", run(s) { cast(s, { kind: "dynamic", who: "builder" });
       s.call("vic", "move", { to: AGAINST }); const r = s.call("vic", "punt", { id: "crate", v: [0, 0.2, 1.5], contact: true });
       s.call("vic", "move", { to: [4, 0, 4] }, 1000); s.call("bob", "move", { to: AGAINST }); const b = s.call("bob", "punt", { id: "crate", v: [0, 0.2, 1.5], contact: true });
       return { r: code(r), b: show(b) }; },
     good: (o) => o.r === "rights" && o.b === "ok" },
-  { id: "S8", what: "a locked crate is refused locked", run(s) { cast(s);
+  { id: "S8", what: "a locked crate is refused (to a basic reader, the one line: a lock is inspection, roles-check IN18)", run(s) { cast(s);
       s.call("olive", "set", { id: "crate", component: "lock", value: true });
       s.call("vic", "move", { to: AGAINST }); const r = s.call("vic", "punt", { id: "crate", v: [0, 0.2, 1.5], contact: true });
       return { r: code(r), launches: launches(s) }; },
-    good: (o) => o.r === "locked" && o.launches === 0 },
+    good: (o) => o.r === "rights" && o.launches === 0 },
   { id: "S9", what: "a shove's shape: power instead of v, or v pointing down, is refused shape", run(s) { cast(s);
       s.call("vic", "move", { to: AGAINST });
       const p = s.call("vic", "punt", { id: "crate", power: 2, contact: true }); const d = s.call("vic", "punt", { id: "crate", v: [0, -0.5, 1.5], contact: true });
@@ -196,22 +173,22 @@ const cases: Case[] = [
       return { p: code(p), d: code(d), up: code(up), launches: launches(s) }; },
     good: (o) => o.p === "shape" && o.d === "shape" && o.up === "shape" && o.launches === 0 },
   { id: "S10", what: "a long crate is shoved from its end though its origin is past a kick's reach (measured to the box)", run(s) { cast(s);
-      s.call("olive", "create", { id: "big", model: "crate", components: { physics: { kind: "dynamic", who: "member", mass: 1080 }, transform: { pos: [6, 0, 0], scale: [8, 1, 1] } } });
+      s.call("olive", "create", { id: "big", model: "crate", components: { physics: { kind: "dynamic", who: "basic", mass: 1080 }, transform: { pos: [6, 0, 0], scale: [8, 1, 1] } } });
       s.call("vic", "move", { to: [8.75, 0, 0] });
       const k = s.call("vic", "punt", { id: "big", power: 2 }); const r = s.call("vic", "punt", { id: "big", v: [-0.4, 0.1, 0], contact: true });
       return { kick: code(k), r: show(r) }; },
     good: (o) => o.kick === "out-of-reach" && o.r === "ok" },
   { id: "S11", what: "something in a hand is refused held", run(s) { cast(s);
-      s.call("olive", "create", { id: "ball", model: "ball", components: { physics: { kind: "dynamic", who: "member" } }, place: { at: [3, 3] } });
+      s.call("olive", "create", { id: "ball", model: "ball", components: { physics: { kind: "dynamic", who: "basic" } }, place: { at: [3, 3] } });
       s.call("bob", "move", { to: [3, 0, 2.6] }); s.call("bob", "grab", { id: "ball" });
       s.call("vic", "move", { to: [3.2, 0, 2.6] }); const r = s.call("vic", "punt", { id: "ball", v: [0, 0.1, 1], contact: true });
       return { r: code(r) }; },
     good: (o) => o.r === "held" },
   { id: "S12", what: "bob sits on a chair (use sit): vic's shove, kick and grab are refused occupied, and so is a shove of the cart under it; once bob walks off the stool, vic's shove of the cart goes", run(s) { cast(s);
-      const seat = { physics: { kind: "dynamic", who: "member" }, grabbable: {} };
+      const seat = { physics: { kind: "dynamic", who: "basic" }, grabbable: {} };
       const seatOf = (host) => s.call("olive", "create", { id: `${host}-seat`, components: { parent: { to: host }, transform: { pos: [0, 0.45, 0] }, socket: { name: "seat" }, station: { action: "sit" } } });
       s.call("olive", "create", { id: "chair", model: "chair", components: seat, place: { at: [4, 0] } }); seatOf("chair");
-      s.call("olive", "create", { id: "cart", model: "crate", components: { physics: { kind: "dynamic", who: "member" } }, place: { at: [8, 0] } });
+      s.call("olive", "create", { id: "cart", model: "crate", components: { physics: { kind: "dynamic", who: "basic" } }, place: { at: [8, 0] } });
       s.call("olive", "create", { id: "stool", model: "chair", components: seat, place: { on: "cart" } }); seatOf("stool");
       s.call("bob", "move", { to: [4, 0, -0.6] }); const sit = s.call("bob", "use", { id: "chair", action: "sit" });
       s.call("vic", "move", { to: [4, 0, -0.62] });
@@ -222,7 +199,7 @@ const cases: Case[] = [
       return { sit: !!sit.ok, sit2: !!sit2.ok, sh: code(sh), kick: code(kick), grab: code(grab), cart: code(cart), after: show(after), launches: launches(s) }; },
     good: (o) => o.sit && o.sit2 && o.sh === "occupied" && o.kick === "occupied" && o.grab === "occupied" && o.cart === "occupied" && o.after === "ok" && o.launches === 1 },
   { id: "S13", what: "bob stands on a dynamic deck: vic's shove and kick are refused occupied; once bob steps off, vic's shove goes", run(s) { cast(s);
-      s.call("olive", "create", { id: "deck", model: "crate", components: { physics: { kind: "dynamic", who: "member" }, transform: { pos: [8, 0, 0], scale: [3, 0.5, 3] } } });
+      s.call("olive", "create", { id: "deck", model: "crate", components: { physics: { kind: "dynamic", who: "basic" }, transform: { pos: [8, 0, 0], scale: [3, 0.5, 3] } } });
       s.call("bob", "move", { to: [8, 0.3, 0], teleport: true }); s.call("vic", "move", { to: [8, 0, -1.22] });
       const sh = s.call("vic", "punt", { id: "deck", v: [0, 0.1, 0.5], contact: true }), kick = s.call("vic", "punt", { id: "deck", power: 2 });
       s.call("bob", "move", { to: [8, 0, 3], teleport: true }, 4000); const after = s.call("vic", "punt", { id: "deck", v: [0, 0.1, 0.5], contact: true });
@@ -240,40 +217,40 @@ const cases: Case[] = [
       return { at: code(at), side: show(side) }; },
     good: (o) => o.at === "in-the-way" && o.side === "ok" },
   { id: "S16", what: "a plank turned 45°: from its axis-aligned box's empty corner the shove is out-of-reach; against its long face it goes", run(s) { cast(s);
-      const h = Math.SQRT1_2; s.call("olive", "create", { id: "plank", model: "crate", components: { physics: { kind: "dynamic", who: "member" }, transform: { pos: [10, 0, 0], q: [0, Math.sin(Math.PI / 8), 0, Math.cos(Math.PI / 8)], scale: [8, 1, 0.5] } } });
+      const h = Math.SQRT1_2; s.call("olive", "create", { id: "plank", model: "crate", components: { physics: { kind: "dynamic", who: "basic" }, transform: { pos: [10, 0, 0], q: [0, Math.sin(Math.PI / 8), 0, Math.cos(Math.PI / 8)], scale: [8, 1, 0.5] } } });
       s.call("vic", "move", { to: [12.05, 0, 2.05] }); const corner = s.call("vic", "punt", { id: "plank", v: [-0.28, 0.05, -0.28], contact: true });
       s.call("vic", "move", { to: [10 + 0.45 * h, 0, 0.45 * h], teleport: true }, 4000); const face = s.call("vic", "punt", { id: "plank", v: [-0.4 * h, 0.05, -0.4 * h], contact: true });
       return { corner: code(corner), face: show(face) }; },
     good: (o) => o.corner === "out-of-reach" && o.face === "ok" },
   { id: "S17", what: "by mass (BODY_MASS 70 kg, elastic): a ball (11 kg) takes 3 m/s, the 216 kg crate is refused at 2.5 m/s and takes 1.9, physics.mass 1000 kg is refused at 1 m/s", run(s) { cast(s);
-      s.call("olive", "create", { id: "ball", model: "ball", components: { physics: { kind: "dynamic", who: "member" } }, place: { at: [3, 0] } });
-      s.call("olive", "create", { id: "anvil", model: "crate", components: { physics: { kind: "dynamic", who: "member", mass: 1000 } }, place: { at: [6, 0] } });
+      s.call("olive", "create", { id: "ball", model: "ball", components: { physics: { kind: "dynamic", who: "basic" } }, place: { at: [3, 0] } });
+      s.call("olive", "create", { id: "anvil", model: "crate", components: { physics: { kind: "dynamic", who: "basic", mass: 1000 } }, place: { at: [6, 0] } });
       s.call("vic", "move", { to: AGAINST }); const c25 = s.call("vic", "punt", { id: "crate", v: [0, 0.3, 2.5], contact: true }), c19 = s.call("vic", "punt", { id: "crate", v: [0, 0.3, 1.9], contact: true });
       s.call("vic", "move", { to: [3, 0, -0.44], teleport: true }, 4000); const b3 = s.call("vic", "punt", { id: "ball", v: [0, 0.3, 3], contact: true });
       s.call("vic", "move", { to: [6, 0, -0.62], teleport: true }, 4000); const a1 = s.call("vic", "punt", { id: "anvil", v: [0, 0.1, 1], contact: true });
       return { c25: code(c25), c19: show(c19), b3: show(b3), a1: code(a1) }; },
     good: (o) => o.c25 === "too-fast" && o.c19 === "ok" && o.b3 === "ok" && o.a1 === "too-fast" },
-  { id: "S18", what: "a refused shove is never written to the log; the next refusal that is written (a kick) counts it as unrecorded", run(s) { cast(s, { kind: "dynamic", who: "builder" });
-      s.call("vic", "move", { to: AGAINST }); const n0 = s.entries().length;
-      for (let i = 0; i < 5; i++) s.call("vic", "punt", { id: "crate", v: [0, 0.2, 1.5], contact: true }, 500);
-      const n1 = s.entries().length; s.call("vic", "punt", { id: "crate", power: 2 }); const n2 = s.entries().length;
-      return { shoves: n1 - n0, kick: n2 - n1, unrecorded: s.entries().at(-1)?.body?.unrecorded ?? null }; },
-    good: (o) => o.shoves === 0 && o.kick === 1 && o.unrecorded === 5 },
+  { id: "S18", what: "a refused shove is never written to the log, and costs no rate (a body pushing against things sends many): with 3 acts a window, after five refused shoves a kick still lands", run(s) { cast(s);
+      s.call("vic", "move", { to: AGAINST }); s.call("vic", "move", { to: AGAINST }, 11000); s.w().rate = { ...G.RATE_DEFAULT, n: 3 }; const n0 = s.entries().length;
+      const shoves = []; for (let i = 0; i < 5; i++) shoves.push(code(s.call("vic", "punt", { id: "crate", v: [0, 0.3, 9], contact: true }, 500)));
+      const n1 = s.entries().length; const kick = s.call("vic", "punt", { id: "crate", power: 2 });
+      return { shoves: [...new Set(shoves)], wrote: n1 - n0, kick: show(kick) }; },
+    good: (o) => o.shoves.length === 1 && o.shoves[0] === "too-fast" && o.wrote === 0 && o.kick === "ok" },
   { id: "S19", what: "not through a wall: a wide crate behind a wall is out of a shove's reach though its near face is within it", run(s) { cast(s);
       s.call("olive", "create", { id: "wall", model: "crate", components: { lock: true, transform: { pos: [5, 0, 0], scale: [0.5, 4, 8] } } });
-      s.call("olive", "create", { id: "big", model: "crate", components: { physics: { kind: "dynamic", who: "member" }, transform: { pos: [6.65, 0, 0], scale: [5, 1, 5] } } });
+      s.call("olive", "create", { id: "big", model: "crate", components: { physics: { kind: "dynamic", who: "basic" }, transform: { pos: [6.65, 0, 0], scale: [5, 1, 5] } } });
       s.call("vic", "move", { to: [4.4, 0, 0] }); const r = s.call("vic", "punt", { id: "big", v: [0.08, 0.01, 0], contact: true });
       return { r: code(r), reason: r?.refused?.reason }; },
     good: (o) => o.r === "out-of-reach" && /wall/.test(o.reason ?? "") },
   { id: "S20", what: "a socket is part of its host, never a thing: a shove or kick of a chair's seat socket is not-a-thing, naming its host, and the log gains no launch", run(s) { cast(s);
-      s.call("olive", "create", { id: "chair", model: "crate", components: { physics: { kind: "dynamic", who: "member" } }, place: { at: [4, 0] } });
+      s.call("olive", "create", { id: "chair", model: "crate", components: { physics: { kind: "dynamic", who: "basic" } }, place: { at: [4, 0] } });
       s.call("olive", "create", { id: "chair-seat", components: { parent: { to: "chair" }, transform: { pos: [0, 0.45, 0] }, socket: { name: "seat" }, station: { action: "sit" } } });
       s.call("vic", "move", { to: [4, 0, -0.6] });
       const sh = s.call("vic", "punt", { id: "chair-seat", v: [0, 0.2, 1.5], contact: true }), kick = s.call("vic", "punt", { id: "chair-seat", power: 3 });
       return { sh: code(sh), kick: code(kick), why: sh?.refused?.reason, launches: launches(s) }; },
     good: (o) => o.sh === "not-a-thing" && o.kick === "not-a-thing" && /chair/.test(o.why ?? "") && o.launches === 0 },
   { id: "S21", what: "S12 on socket children: bob sits on the chair's seat child, and the authority records his seat as {to: <the socket>}; vic's shove, kick and grab of the chair are refused occupied; once bob walks off, the shove goes", run(s) { cast(s);
-      s.call("olive", "create", { id: "chair", model: "crate", components: { physics: { kind: "dynamic", who: "member" }, grabbable: {} }, place: { at: [4, 0] } });
+      s.call("olive", "create", { id: "chair", model: "crate", components: { physics: { kind: "dynamic", who: "basic" }, grabbable: {} }, place: { at: [4, 0] } });
       s.call("olive", "create", { id: "chair-seat", components: { parent: { to: "chair" }, transform: { pos: [0, 0.45, 0] }, socket: { name: "seat" }, station: { action: "sit" } } });
       s.call("bob", "move", { to: [4, 0, -0.6] }); const sit = s.call("bob", "use", { id: "chair", action: "sit" }); const rec = JSON.stringify(s.w().presence.occupants?.bob ?? null);
       s.call("vic", "move", { to: [4, 0, -0.62] });
@@ -282,7 +259,7 @@ const cases: Case[] = [
       return { sit: sit.attach?.to, rec, sh: code(sh), kick: code(kick), grab: code(grab), after: show(after) }; },
     good: (o) => o.sit === "chair-seat" && JSON.parse(o.rec).to === "chair-seat" && Number.isInteger(JSON.parse(o.rec).since) && o.sh === "occupied" && o.kick === "occupied" && o.grab === "occupied" && o.after === "ok" },
   { id: "S22", what: "one body per socket: with bob in the sofa's left seat, vic's use takes the free right seat, ann's is refused occupied naming who sits there; a switched-off seat is no seat (bob's is let go)", run(s) { cast(s);
-      s.call("olive", "set", { id: "@world", component: "roles:ann", value: { role: "member" } });
+      s.call("olive", "set", { id: "@world", component: "roles:ann", value: { role: "basic" } });
       s.call("olive", "create", { id: "sofa", model: "crate", place: { at: [6, 0] } });
       s.call("olive", "create", { id: "sofa-l", components: { parent: { to: "sofa" }, transform: { pos: [-0.4, 0.5, 0] }, socket: { name: "left" }, station: { action: "sit" } } });
       s.call("olive", "create", { id: "sofa-r", components: { parent: { to: "sofa" }, transform: { pos: [0.4, 0.5, 0] }, socket: { name: "right" }, station: { action: "sit" } } });
@@ -295,7 +272,7 @@ const cases: Case[] = [
   { id: "S23", what: "snap passes over a socket someone sits in: a key let go by a hook bob sits on is set down, and the reply says who sits there", run(s) { cast(s);
       s.call("olive", "create", { id: "post", model: "crate", place: { at: [0, 4] } });
       s.call("olive", "create", { id: "post-hook", components: { parent: { to: "post" }, transform: { pos: [0, 0.8, 0] }, socket: { name: "hook", accepts: ["key"], radius: 0.3 }, station: { action: "sit" } } });
-      s.call("olive", "create", { id: "key", model: "book", components: { grabbable: { who: "member", fits: ["key"] } }, place: { at: [1, 4] } });
+      s.call("olive", "create", { id: "key", model: "book", components: { grabbable: { who: "basic", fits: ["key"] } }, place: { at: [1, 4] } });
       s.call("bob", "move", { to: [0, 0, 3.3] }); const sit = s.call("bob", "use", { id: "post" });
       s.call("vic", "move", { to: [0.8, 0, 4.6] }); s.call("vic", "grab", { id: "key" }); const d = s.call("vic", "drop", { id: "key", pos: [0.05, 0.8, 4.05] });
       return { sit: sit.attach?.to, d: show(d), parent: s.w().state().entities.key.c.parent ?? null, why: d.notes?.find((n: any) => n.passedOver)?.why }; },
@@ -303,7 +280,7 @@ const cases: Case[] = [
   { id: "S24", what: "a thing in a socket occupies it: with a key snapped onto the hook, bob's use of that seat is refused occupied, naming the key", run(s) { cast(s);
       s.call("olive", "create", { id: "post", model: "crate", place: { at: [0, 4] } });
       s.call("olive", "create", { id: "post-hook", components: { parent: { to: "post" }, transform: { pos: [0, 0.8, 0] }, socket: { name: "hook", accepts: ["key"], radius: 0.3 }, station: { action: "sit" } } });
-      s.call("olive", "create", { id: "key", model: "book", components: { grabbable: { who: "member", fits: ["key"] } }, place: { at: [1, 4] } });
+      s.call("olive", "create", { id: "key", model: "book", components: { grabbable: { who: "basic", fits: ["key"] } }, place: { at: [1, 4] } });
       s.call("vic", "move", { to: [0.8, 0, 4.6] }); s.call("vic", "grab", { id: "key" }); const d = s.call("vic", "drop", { id: "key", pos: [0.05, 0.8, 4.05] });
       s.call("bob", "move", { to: [0, 0, 3.3] }); const sit = s.call("bob", "use", { id: "post" });
       return { snapped: d.settled?.in, sit: code(sit), thing: sit.refused?.thing }; },

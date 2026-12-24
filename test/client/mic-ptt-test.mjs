@@ -17,6 +17,7 @@ import { fileURLToPath } from "node:url";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { mock } from "bun:test";
 import { until } from "../gate/wait.ts";
+import { installSkewClock, stubAudioContext } from "../harness/audio-mock.ts";
 GlobalRegistrator.register({ url: "http://localhost/?world=t&name=p" });
 
 // The bus is the REAL one (base.js), deliberately: micstate subscribes to
@@ -33,19 +34,9 @@ mock.module(fileURLToPath(new URL('../../client/lib/net.js', import.meta.url)), 
 // — fine for its questions, blinding for these: an unbuilt gate reports
 // openness 0 forever and every assertion below would vacuously pass).
 // The analyser reports a level WE set, so the level side of the machine can
-// be driven: `room` is the RMS the "microphone" hears right now.
-let room = 0, sourceThrows = false;   // sourceThrows: the graph's build fails part-way (a device Web Audio can't read)
-let reads = 0;   // the onset machine reads the level once per 20 ms tick, so this counts its ticks
-mock.module(fileURLToPath(new URL('../../client/lib/audio/audioctx.js', import.meta.url)), () => ({
-  audioContext: () => ({
-    currentTime: 0, sampleRate: 48000, state: 'running',
-    createAnalyser: () => ({ fftSize: 0, getFloatTimeDomainData(buf) { reads++; buf.fill(room); }, connect() {}, disconnect() {} }),
-    createMediaStreamSource: () => { if (sourceThrows) throw new Error('no source'); return { connect() {}, disconnect() {} }; },
-    createGain: () => ({ gain: { value: 0, setTargetAtTime(v) { this.value = v; } }, connect() {}, disconnect() {} }),
-    createMediaStreamDestination: () => ({ stream: { getTracks: () => [], getAudioTracks: () => [] } }),
-    createDelay: () => ({ delayTime: { value: 0, setTargetAtTime() {} }, connect() {}, disconnect() {} }),
-  }),
-}));
+// be driven: `audio.room` is the RMS the "microphone" hears right now.
+const { state: audio, audioContext } = stubAudioContext();
+mock.module(fileURLToPath(new URL('../../client/lib/audio/audioctx.js', import.meta.url)), () => ({ audioContext }));
 
 localStorage.clear();
 const vc = await import('../../client/lib/audio/voiceconsent.js');
@@ -62,13 +53,9 @@ const t = (n, cond) => { cond ? ok++ : bad++; console.log(`${cond ? 'ok  ' : 'FA
 // never happened shows here even when the intent says it should have
 const gate = (v) => mg.gateOpenness() === v && mg.gateGainNow() === v;
 
-// the onset gate times its onset age, hang and rate limit on performance.now (micgate.js makeOnsetGate), so both
-// clocks move together, each starting 60 s behind its real reading
-const realNow = Date.now, base = realNow() - 60_000;
-const realPerf = performance.now.bind(performance), perfBase = realPerf() - 60_000;
-let skew = 0;
-Date.now = () => base + skew;
-performance.now = () => perfBase + skew;
+// The onset gate times its hang and its noise-floor blocks on performance.now (micgate.js makeOnsetGate). Both clocks
+// move together, and each starts 60 s behind its real reading.
+const clock = installSkewClock({ frozenBack: 60_000, syncDate: true });
 try {
   ms.gateFor(stream);   // lane up, device live — the state every case below assumes
 
@@ -78,20 +65,15 @@ try {
   ms.setPttHeld(false);
 
   // ── PTT: the key IS the gate ───────────────────────────────────────────────
-  // The announce assertions ride the FIRST press: the 🎙 shares its 1500ms
-  // rate-limit with the onset watcher through _lastOnset, so any earlier press
-  // in this file would eat the window and make "did it announce" untestable.
+  // micstate never sends the 🎙 (voicemouths.js is its one writer: voicemouths-cue), so `typed` stays 0 throughout.
   vc.setPttMode(true);
   t('PTT armed: gate starts closed', gate(0));
   typed = 0;
   ms.setPttHeld(true);
   t('PTT: press opens', gate(1));
-  t('press announces the 🎙 gesture', typed === 1);
+  t('a press sends no 🎙 from micstate', typed === 0);
   ms.setPttHeld(false);
   t('PTT: release closes', gate(0));
-  ms.setPttHeld(true);   // re-press inside the 1500ms window
-  t('rapid re-press does not spam the announce', typed === 1);
-  ms.setPttHeld(false);
 
   // ── mute outranks the key, exactly as it outranks speech ───────────────────
   ms.toggleMute(true);
@@ -127,33 +109,32 @@ try {
   // ── the level side keeps running under PTT but must drive NOTHING ──────────
   // The onset machine (micgate.js makeOnsetGate) is ONE machine for both
   // regimes: the meter and noise floor learn either way, and the level's own
-  // verdict — open the gate, fire the 🎙 — is what a held key replaces. Speech
-  // next to an un-pressed key is exactly what the person who chose PTT does
-  // not want the room to get; if the level's 🎙 fired, the pill over their
-  // head would claim the room heard something it did not.
+  // verdict (open the gate) is what a held key replaces. Speech next to an
+  // un-pressed key is exactly what the person who chose PTT does not want the
+  // room to get.
   //
-  const ticks = (n, what) => { const from = reads; return until(`waiting for ${n} onset ticks: ${what}`, () => reads >= from + n); };
+  const ticks = (n, what) => { const from = audio.reads; return until(`waiting for ${n} onset ticks: ${what}`, () => audio.reads >= from + n); };
   const speak = async () => {
-    room = 0.5;
-    skew += 1600;
+    audio.room = 0.5;
+    clock.advance(1600);
     await ticks(10, 'The machine learns the room for 8 ticks, and then judges the level on the next tick.');
   };
   const hush = async () => {
-    room = 0;
+    audio.room = 0;
     await ticks(1, 'A silent tick runs, and it clears the onset state.');
     await until('Silence closes the gate, because micgate reads a level of 0 as muted.', () => gate(0));
   };
   // Re-arm the lane so the machine restarts its learn window on a quiet room.
-  ms.gateRelease(); room = 0; ms.gateFor(stream);
+  ms.gateRelease(); audio.room = 0; ms.gateFor(stream);
   vc.setPttMode(true);
   typed = 0;
   await speak();
-  skew += 100;
+  clock.advance(100);
   await ticks(2, 'The machine judges the level again when the opening is 100 ms old.');
   { const i = ms.micGateInfo();
     t('Setup: under push-to-talk, the machine has judged the speech. Its noise floor now equals the level it hears, and that level is over the threshold.', i.noise === i.level && i.level >= i.on); }
   t('PTT: speech without the key does not open the gate', gate(0));
-  t('PTT: speech without the key does not fire the 🎙', typed === 0);
+  t('PTT: speech without the key sends no 🎙', typed === 0);
   t('PTT: info().speaking agrees with the audio (closed)', ms.micGateInfo().speaking === false);
   await hush();
   // The same room, the same machine, the level regime: proves the level side
@@ -163,36 +144,23 @@ try {
   typed = 0;
   await speak();
   t('VA: the same speech opens the gate', gate(1));
-  skew += 59;
-  await ticks(2, 'The gate has now been open for 59 ms.');
-  t('At 59 ms after the gate opens, the 🎙 has not been sent yet.', gate(1) && typed === 0);
-  skew += 1;
-  await ticks(2, 'The gate has now been open for 60 ms.');
-  t('In voice activation, the 🎙 is sent once the gate has been open for 60 ms.', typed === 1);
-  const firedAt = Date.now();
   t('VA: info().speaking agrees with the audio (open)', ms.micGateInfo().speaking === true);
-  room = 0.01;
+  audio.room = 0.01;
   await ticks(2, 'A level under the threshold arrives.');
-  skew += 700;
-  await ticks(2, 'The clock is now 700 ms past the last loud tick.');
-  t('In voice activation, a level under the threshold keeps the gate open for the whole 700 ms hang.', gate(1));
-  skew += 1;
-  await ticks(2, 'The clock is now 701 ms past the last loud tick.');
+  clock.advance(300);
+  await ticks(2, 'The clock is now 300 ms past the last loud tick.');
+  t('In voice activation, a level under the threshold keeps the gate open for the whole 300 ms hang.', gate(1));
+  clock.advance(1);
+  await ticks(2, 'The clock is now 301 ms past the last loud tick.');
   t('In voice activation, the gate closes 1 ms after the hang ends.', gate(0));
   await hush();
-  typed = 0;
-  room = 0.5;
-  await ticks(2, 'The gate opens again while the rate limit is still running.');
-  skew += firedAt + 1500 - Date.now();
-  await ticks(2, 'The clock is now exactly 1.5 s after the last 🎙.');
-  t('At exactly 1.5 s after the last 🎙, the open gate still sends no new 🎙.', gate(1) && typed === 0);
-  skew += 1;
-  await ticks(2, 'The clock is now 1 ms past the rate limit.');
-  t('In voice activation, the 🎙 is sent 1 ms after the rate limit ends.', typed === 1);
+  audio.room = 0.5;
+  await ticks(2, 'The gate opens a second time.');
+  t('In voice activation, the gate opens a second time, and micstate has not sent a 🎙 for either opening.', gate(1) && typed === 0);
   await hush();
   t('In voice activation, silence closes the gate at once, because micgate reads a level of 0 as muted.', gate(0));
-} finally { Date.now = realNow; performance.now = realPerf; }
-t('After the test restores both real clocks, the onset machine has no time stamps in the future.', base + skew < Date.now() && perfBase + skew < performance.now());
+} finally { clock.restore(); }
+t('After the test restores both real clocks, the onset machine has no time stamps in the future.', clock.dateNow() < Date.now() && clock.perfNow() < performance.now());
 
 // ── the stuck-key class: a key-up and a window blur both drop the hold ─────
 // EXECUTED against the real mictoggle.js (#260 house I247: these were regexes over its source): its window listeners are
@@ -238,11 +206,11 @@ vc.setPttMode(false);
 
 // ── the graph fails part-way and the person allowed ungated voice: PTT still closes the raw track ──
 { const raw = { kind: 'audio', enabled: true, stop() {} }, rs = { getTracks: () => [raw], getAudioTracks: () => [raw] };
-  sourceThrows = true; mg.allowUngated(true);
+  audio.sourceThrows = true; mg.allowUngated(true);
   const out = mg.gateStream(rs, () => 0);
   const closed = mg.driveRawTracks(false);
   t('a graph that throws part-way, ungated allowed: the raw stream is the lane and PTT released disables its track', out === rs && closed === true && raw.enabled === false);
-  sourceThrows = false; mg.allowUngated(false); mg.release(); }
+  audio.sourceThrows = false; mg.allowUngated(false); mg.release(); }
 
 console.log(`\n${ok} ok, ${bad} failed`);
 process.exit(bad ? 1 : 0);

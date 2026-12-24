@@ -1,36 +1,24 @@
 # How this fork is branched
 
-Three kinds of branch, so that "what have we changed?" and "what do we owe
-upstream?" are different questions with different answers.
-
 | Branch | What it is | Syncing |
 |---|---|---|
-| `main` | A clean mirror of `upstream/main`. Nothing of ours is ever committed here. | Fast-forward only. It can never conflict. |
-| `fix/*`, `codex/*` | One branch per upstream PR. Cut from `main`, offered to anima-research. | Rebase on `main` when upstream moves. |
-| `contrib/pending-upstream` | `main` + every open PR branch merged. The integration point for work we HAVE offered upstream but that has not landed. | Rebuilt from `main` + the still-open PRs after each sync. |
-| `portos` | `contrib/pending-upstream` + the PortOS override commits. **This is what deploys.** | Rebase the override commits onto the freshly rebuilt `contrib/pending-upstream`. |
+| `main` | A clean mirror of `upstream/main`. Nothing of ours is ever committed here. | Fast-forward only. |
+| `fix/*`, `codex/*` | One branch per upstream PR, while it is open. Cut from `main`. | Rebase on `main`; delete when the PR merges or closes. |
+| `portos` | `upstream/main` plus the PortOS additions. **This is what deploys.** | Merge `main` into it. |
 
-`main` deliberately does not deploy. `deploy/deploy-vps.sh` tracks
-`origin/portos` (override with `DEPLOY_BRANCH=`).
+`main` deliberately does not deploy. `deploy/deploy-vps.sh` tracks `origin/portos` (override with `DEPLOY_BRANCH=`), where
+upstream's copy of the script tracks its `deploy` tag.
+
+There is no `contrib/pending-upstream` integration branch any more: as of 2026-12-23 no PR of ours is open upstream. Recreate
+one only if several open PRs need to run together on `portos`.
 
 ## Seeing what is different
 
 ```sh
-# What we have offered upstream and are waiting on (5 open PRs: #165, #166, #171, #334, #335):
-git log --oneline main..contrib/pending-upstream --merges
-git diff main...contrib/pending-upstream
-
-# The deliberate divergence — everything we are NOT sending upstream:
-git log --oneline contrib/pending-upstream..portos
-git diff contrib/pending-upstream..portos
-
-# What upstream has that we have not taken yet:
-git fetch upstream && git log --oneline main..upstream/main
+git diff main portos          # the whole answer to "what is PortOS-specific here"
+git log --first-parent --oneline portos ^main
+git fetch upstream && git log --oneline main..upstream/main   # what we have not taken yet
 ```
-
-The second of those is the important one. It is the whole answer to "what is
-PortOS-specific here", it is one commit per feature, and every commit on it is
-independently revertable.
 
 ## What lives on `portos`, and why it isn't upstream or in PortOS
 
@@ -50,11 +38,12 @@ which, and the "next step" column is the debt.
 | `guest entry` | `?guest=1` makes a join anonymous (ignores the browser's sign-in, agent tokens, TRUST_NAMES), and admits it only where the owner set `@world` `portos/guests {admit: true}`. | **Revisit** | The anonymous-entry half is generic (a visitor choosing to arrive without their account) and is only ever a *reduction* in authority. The opt-in half overlaps upstream's own `access` and `default-role.guests`. | Propose `?guest=1` upstream as "enter anonymously"; replace `portos/guests` with upstream's access settings; then this row is empty. |
 | `version: largeWorldColliders` | `/version` reports `largeWorldColliders: 1`; PortOS places landscape assets only where it does. | **Keep, with the bridge** | The capability name is PortOS's; the engine half (colliders for horizon-scale meshes) is upstream PR #334. | Fold into the bridge commit on a quiet sync. |
 | managed visitors (3 commits) | A loopback-only, bearer-gated broker for PortOS-managed nonhumanoid (`fly-v1`) visitors: scoped leases, bounded deadlines, a separate presence packet, no log writes. | **Keep (experimental)** | Deliberately *not* world-agent rights or aid1 identities, so it can't ride MCPL; it serves one external system (fly-garden via PortOS). Disabled unless its two env vars are set. | If it matures past an experiment, propose "managed visitors" upstream as an operator feature. |
+| managed world recovery and identity (#21, #23, #24, #26) | World-scoped PortOS resident credentials, a maintenance lease over the worlds root, owner-verified recovery of legacy worlds, and adoption of an unbound imported owner. | **Keep** | Operator paths for PortOS-managed installs. | — |
 
 Gone from here, and why (2026-11-15):
 
 - **residency** (`portos/residency`, its planter, `GET /residency`, a `look()` line): dropped, not moved. Nothing in PortOS plants a marker or reads `/residency` (its proxy only forwarded the path), so moving it would have moved dead code. A world that holds a `portos/residency` record keeps it: the engine stores and shows a namespaced component without reading it. The code is `9150fe22` (and the pre-port backup branch) if PortOS ever wants household markers; it would live in PortOS as an ordinary client (authority requests, `world_history`).
-- **landscapes** and **client-boot-check**: offered upstream as #334 and #335 (the boot check rewritten as the gate suite `client-parse`, on Bun's parser), so they arrive through `contrib/pending-upstream`.
+- **landscapes** and **client-boot-check**: offered upstream as #334 and #335 (the boot check rewritten as the gate suite `client-parse`, on Bun's parser), and both have since merged, so they arrive through `main`.
 - **probe-harness** `launchBrowser({args})`: dropped. Nothing passed `args`.
 
 The `models` loading-phase fix that used to live here is part of PR #166 now. The
@@ -67,22 +56,12 @@ this protocol's shapes; each commit's body says what changed. Names PortOS write
 ```sh
 git fetch upstream
 git checkout main && git merge --ff-only upstream/main && git push origin main
-
-# Rebuild the contribution stack from whatever is still open:
-git checkout -B contrib/pending-upstream main
-for b in fix/explicit-ground-sit fix/object-loading codex/upstream-gamepad fix/landscape-colliders test/client-parse; do
-  git merge --no-edit -m "Merge contribution branch $b (open upstream PR)" "origin/$b"
-done
-
-# Replay the overrides on top:
-git rebase --onto contrib/pending-upstream <old-contrib-sha> portos
+git checkout portos && git merge main
+bun test/gate/run.ts          # the full gate; browser suites need EIDOVERSE_DIR
+git push origin portos
 ```
 
-Drop a branch from that loop as soon as its PR merges — the commits arrive
-through `main` instead, and re-merging them only manufactures conflicts.
-
-`git config rerere.enabled true` is worth setting: the same handful of
-conflicts (client/main.js system registration, server/config.ts exports, and the
-suite rows in test/gate/suites.ts) recur on every sync, and rerere replays them.
-docs/contributing/GATE-MANIFEST.md is generated: on a conflict take either side and regenerate it
-(`bun test/gate/run.ts --manifest` replaces its generated block; `--check-manifest` confirms).
+A file no PortOS commit touches should end a sync identical to upstream's: take theirs on conflict, and check with
+`git diff main portos --stat`. Watch auto-merged client files for a listener or `registerSystem` call that now appears
+twice. Gate suites are discovered by file name under `test/` (`// gate:` header for options), so a PortOS suite lives there
+and there is no list to merge.

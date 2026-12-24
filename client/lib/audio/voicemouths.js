@@ -25,23 +25,23 @@ const allPeerLevels = () => {
 };
 
 const VOICE_GATE = 0.045;
-let _micGlyphOn = false, _micGlyphAt = 0, _micTail = 0;
 
-export function updateVoiceMouths(now) {
+// the 🎙 others see is roomHears(), told by micstate.js as it changes ('audio:room-hears'), so a press shorter than any
+// poll shows too. Remotes drop a 'mic' 4 s after the last one (nameplate.js), so while it shows it is re-sent every
+// 1.5 s on its own timer, not the frame loop: rAF stops in a hidden tab while the mic keeps sending. 'off' takes it
+// down at once.
+let _resend = null;
+function setSpeakCue(show) {
+  clearInterval(_resend); _resend = null;
+  const send = () => { sendTyping(null, show ? 'mic' : 'off'); getMe()?.setTyping(show ? 'mic' : null); };
+  send();
+  if (show) _resend = setInterval(send, 1500);
+}
+bus.on('audio:room-hears', setSpeakCue);
+
+export function updateVoiceMouths() {
   const me = getMe();
-  if (me) {
-    const live = micIsOn() && !isMuted();
-    me.voiceLevel = live ? myLevel() : null;
-    const speaking = live && me.voiceLevel > VOICE_GATE;
-    if (speaking) _micTail = now + 900;
-    const show = now < _micTail;
-    if (show !== _micGlyphOn || (show && now - _micGlyphAt > 1500)) {
-      _micGlyphOn = show; _micGlyphAt = now;
-      sendTyping(null, show ? 'mic' : null);
-      me.setTyping(show ? 'mic' : null);
-    }
-    if (speaking) me.speakUntil = now + 400;
-  }
+  if (me) me.voiceLevel = micIsOn() && !isMuted() ? myLevel() : null;
   const levels = allPeerLevels();
   for (const [id, r] of remotes) {
     const lv = levels.get(id);
@@ -50,10 +50,12 @@ export function updateVoiceMouths(now) {
   }
 }
 
-function performSpeech({ actor, text }) {
+function performSpeech({ actor, text, utt = null, state = null }) {
   const av = actor === CONFIG.name ? getMe() : remotes.get(actor)?.avatar;
-  av?.say(text);
-  if (actor !== CONFIG.name) noteSpeaking(actor, Math.min(12000, 3000 + text.length * 30));
+  av?.say(text, state != null ? { utt, state } : undefined);
+  if (actor !== CONFIG.name && state !== 'aborted') {
+    noteSpeaking(actor, state === 'streaming' ? 1500 : Math.min(12000, 3000 + String(text ?? '').length * 30));
+  }
 }
 bus.on('caption', performSpeech);
 bus.on('speech', performSpeech);

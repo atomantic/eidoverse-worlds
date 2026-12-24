@@ -1,9 +1,15 @@
 import { bus } from '../base.js';
+import { CONTACT_POINTS, canonicalPoint } from '../../../shared/contact.js';
+import { REACH_NOTE_MS } from '../../../shared/protocol/consent.js';
 import { deriveLandmarks, landmarkWorld } from '../avatar/landmarks.js';
 import {
-  REACH_LIMBS, TOUCH_GAP, normalizeReachBag, normalizeReachTarget, sameReach,
-  reachTargetsWho, diffReach,
+  REACH_LIMBS, defaultReachLimb,
+  isReachLimbName, TOUCH_GAP, normalizeReachBag, normalizeReachTarget, sameReach,
+  reachTargetsWho, diffReach, classifyIncomingReach,
 } from '../../../shared/reachwire.js';
+
+const LIMB_WORD = { leftHand: 'left hand', rightHand: 'right hand', leftFoot: 'left foot', rightFoot: 'right foot' };
+export const limbLabel = (limb) => (Object.hasOwn(LIMB_WORD, limb) ? LIMB_WORD[limb] : String(limb));
 
 let hooks = {
   me: () => null,
@@ -15,7 +21,8 @@ export function initReachNet(h) { hooks = { ...hooks, ...h }; }
 function contactFrameOf(avatar, point, standoff = 0.02) {
   if (!avatar) return null;
   avatar.__marks ??= deriveLandmarks(avatar);
-  const e = avatar.__marks.get(point);
+  const name = canonicalPoint(point, avatar.__marks);
+  const e = name ? avatar.__marks.get(name) : null;
   const hit = e && landmarkWorld(e, standoff);
   return hit ? { pos: hit.pos.toArray(), normal: hit.normal.toArray() } : null;
 }
@@ -47,7 +54,9 @@ export function applyRemoteReach(r, sample) {
   const bag = normalizeReachBag(sample?.reach);
   const prev = r.lastReach ?? null;
   if (bag === prev) return;
-  for (const limb of REACH_LIMBS) {
+  const limbs = new Set([...Object.keys(bag ?? {}), ...Object.keys(prev ?? {})]);
+  for (const limb of limbs) {
+    if (!isReachLimbName(limb)) continue;
     const d = bag?.[limb] ?? null, p = prev?.[limb] ?? null;
     if (d && (!p || !sameReach(p, d))) {
       r.avatar?.setReach(limb, resolveEntryFn(r.id, d), { relation: d.t, palm: d.palm });
@@ -77,6 +86,95 @@ export function noteReachEvents(r, pose) {
 
 
 let myBag = null;
+const refusedTouch = new Map();
+
+/** Record a server-pushed refusal/revocation for `who` (client-local observation only; never leaks gate vs block). */
+export function noteReachRefused(who, cls = 'touch', at = Date.now()) {
+  if (who) refusedTouch.set(who, { cls, at });
+}
+export function clearReachRefused(who = null) {
+  if (who) refusedTouch.delete(who);
+  else refusedTouch.clear();
+}
+export function reachRefusedFor(who) {
+  return who ? (refusedTouch.get(who) ?? null) : null;
+}
+bus.on('participant-teardown', (id) => clearReachRefused(id));
+bus.on('world-reset', () => clearReachRefused(null));
+
+/** Active reach chains advertised by my current body (from bodyTags.chains, falling back to REACH_LIMBS on untagged/capsule VRMs). */
+export function myReachLimbs() {
+  const me = hooks.me();
+  if (!me) return [];
+  const bt = me.bodyTags;
+  const chains = bt?.ok ? (bt.chains ?? {}) : null;
+  return chains ? Object.keys(chains) : [...REACH_LIMBS];
+}
+export function myDefaultReachLimb() {
+  const me = hooks.me();
+  if (!me) return null;
+  const bt = me.bodyTags;
+  const chains = bt?.ok ? (bt.chains ?? {}) : null;
+  return defaultReachLimb(chains);
+}
+/** Contact point specs advertised by `who`'s loaded body (null when `who` has no loaded avatar). */
+export function contactSpecsOf(who) {
+  const av = hooks.avatarOf(who);
+  if (!av) return null;
+  return av.vrm?.userData?.contactSpecs ?? CONTACT_POINTS;
+}
+/** My active outgoing reaches currently aimed at `targetId`. */
+export function myReachesAt(targetId) {
+  if (!myBag || !targetId) return [];
+  const out = [];
+  for (const [limb, entry] of Object.entries(myBag)) {
+    if (!reachTargetsWho(entry, targetId)) continue;
+    out.push({ limb, point: entry.t?.point ?? null, reached: !!entry.reached });
+  }
+  return out;
+}
+
+const REFUSE_CLEAR_AFTER_MS = REACH_NOTE_MS + 1000;
+
+/** Shared execution path for `/touch` and the right-click person menu: starts reaching and reports gap feedback. */
+export function reachToward(limb, who, point, logChatFn = null, opts = null) {
+  const err = setMyReach(limb, { who, point });
+  if (err) { logChatFn?.('*', err); return err; }
+  const entry = myBag?.[limb];
+  const myId = hooks.myId();
+  const whose = who === myId ? 'your own' : `${who}'s`;
+  const lw = limbLabel(limb);
+  logChatFn?.('*', `you reach for ${whose} ${point} (${lw})…`);
+  const nowFn = opts?.now ?? Date.now;
+  const sched = opts?.schedule ?? setTimeout;
+  const check = () => {
+    if (!entry || myBag?.[limb] !== entry) return;
+    const prevRef = refusedTouch.get(who);
+    if (prevRef) {
+      const wait = REFUSE_CLEAR_AFTER_MS - (nowFn() - prevRef.at);
+      if (wait > 0) { sched(check, wait + 50); return; }
+      clearReachRefused(who);
+    }
+    const s = hooks.me()?.reachStatus?.()?.[limb];
+    if (!s || !Number.isFinite(s.gap)) return;
+    if (s.gap <= TOUCH_GAP) {
+      logChatFn?.('*', `…your ${lw} reaches ${whose} ${point} (endpoint gap ${Math.round(s.gap * 1000)}mm) — tracking continues until /letgo`);
+    } else {
+      logChatFn?.('*', `…${s.gap.toFixed(2)}m short${s.bound?.length ? ` (${s.bound.join(', ')})` : ''} — your ${lw} stays reaching; step closer and it will land`);
+    }
+  };
+  sched(check, 600);
+  return null;
+}
+
+/** Release path for the right-click person menu. */
+export function releaseReachAt(who, logChatFn = null) {
+  const dropped = clearMyReachesAt(who);
+  if (!dropped.length) return [];
+  if (dropped.length === 1) logChatFn?.('*', `you lower your ${limbLabel(dropped[0])}`);
+  else logChatFn?.('*', `you let go of ${who}`);
+  return dropped;
+}
 
 /**
  * Reach with my own body. `spec` shapes (generous: this is the EW console surface):
@@ -110,6 +208,40 @@ export function clearMyReach(limb = null) {
     const { [limb]: _, ...rest } = myBag;
     myBag = Object.keys(rest).length ? rest : null;
   }
+}
+
+/** Drop my own outgoing reach(es) aimed at `targetId` (optionally only `limb`), leaving other reaches intact.
+ *  Returns the list of dropped limb keys. */
+export function clearMyReachesAt(targetId, limb = null) {
+  if (!myBag) return [];
+  const dropped = [];
+  for (const [l, entry] of Object.entries(myBag)) {
+    if (limb && l !== limb) continue;
+    const hit = targetId ? reachTargetsWho(entry, targetId) : true;
+    const bare = !entry?.t?.who && !entry?.t?.space;
+    if (hit || (limb && bare)) { clearMyReach(l); dropped.push(l); }
+  }
+  return dropped;
+}
+
+/** Active incoming reaches currently aimed at `myId` across `remotes`, distinguishing contact vs out-of-range vs tracking. */
+export function incomingReaches(myId, remoteMap) {
+  if (!myId || !remoteMap) return [];
+  const out = [];
+  for (const [id, r] of remoteMap) {
+    if (id === myId) continue;
+    const bag = r?.lastReach ?? normalizeReachBag(r?.lastPose?.reach);
+    if (!bag) continue;
+    const solved = r?.avatar?.reachStatus?.() ?? {};
+    for (const limb of Object.keys(bag)) {
+      if (!isReachLimbName(limb)) continue;
+      const entry = bag[limb];
+      if (!entry || !reachTargetsWho(entry, myId)) continue;
+      const { contact, state } = classifyIncomingReach(solved[limb], entry);
+      out.push({ from: id, limb, point: entry.t?.point ?? null, contact, state });
+    }
+  }
+  return out;
 }
 
 /** What sendPose carries this packet: the bag, with `reached` set from my solver's last frame; undefined when I

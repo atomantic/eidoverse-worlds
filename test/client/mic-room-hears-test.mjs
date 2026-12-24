@@ -16,6 +16,7 @@ import { mock } from "bun:test";
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { pause, tryUntil } from '../gate/wait.ts';
+import { fakeClock, withFakeClock } from '../harness/fake-clock.ts';
 GlobalRegistrator.register({ url: "http://localhost/?world=t&name=p" });
 
 const lib = (p) => fileURLToPath(new URL(`../../client/lib/${p}`, import.meta.url));
@@ -228,12 +229,12 @@ t('muted: its tooltip says none of your voice goes out', /muted — none of your
 t('muted carries no synth waves (only a synth voice that is going out does, mic on or off)', !waves(), state());
 ms.toggleMute(false);
 await tryUntil('unmuted, gold again', () => gold() && !slashed());
-bus.emit('your-rights', { role: 'member', muted: { channels: ['voice'], until: null } });
+bus.emit('your-rights', { role: 'basic', muted: { channels: ['voice'], until: null } });
 await pause(`a moderator's voice mute (the SFU drops us at ingress): ${POLLS}`, 400);
 t("moderator voice mute: not gold, though the lane is open (the server drops it)", !gold() && !barGold(), state());
 t('...the glyph shows the mute and the tooltip names the moderator',
   slashed() && /moderator/.test(document.querySelector('#micbtn').title), state());
-bus.emit('your-rights', { role: 'member' });
+bus.emit('your-rights', { role: 'basic' });
 t('the moderator lifts it: gold again', !!(await tryUntil('gold after the lift', () => gold() && barGold())), state());
 ms.setPttHeld(false);
 await tryUntil('key up: the gold goes out', () => !gold());
@@ -245,41 +246,45 @@ t('in VR, muted while silent: the indicator repaints with the slash (key "muted"
 const tip = () => document.querySelector('#micbtn').title;
 t('muted, speech-to-text off: the tooltip says none of your voice goes out', /none of your voice goes out/.test(tip()) && !/caption/.test(tip()), tip());
 sttAv = true; vc.setSttConsent(true);
-sttAv = false;   // speech-to-text stops being available, with no event: only the words change, and the poll still repaints them
-t('muted, speech-to-text gone with no event: the tooltip is repainted to say none of your voice goes out',
-  !!(await tryUntil('the words follow', () => /none of your voice goes out/.test(tip()) && !/caption/.test(tip()), { ms: 2000 })), tip());
-sttAv = true;
-t('muted, speech-to-text on: the tooltip says captions still post, not that none of it goes out',
-  !!(await tryUntil('the tooltip names captions', () => /captions still post/.test(tip()) && !/none of your voice/.test(tip()))), tip());
+// your own mute stops speech-to-text too (stt.js micIsLive; stt-mute-test runs it), so the tooltip names no captions
+t('muted, speech-to-text on: the tooltip says none of your voice goes out, captions included',
+  !!(await tryUntil('the tooltip drops the captions clause', () => /none of your voice goes out/.test(tip()) && !/caption/.test(tip()))), tip());
 vc.setPttMode(true);
-// stt.js keyAllows(): the held key (V, or A/X on a VR controller: both are setPttHeld) or the drain of a release
-t('muted, speech-to-text on, push-to-talk: the tooltip says captions post while the key is held and as a release drains (stt.js keyAllows; captions themselves are stt-ptt\'s)',
-  !!(await tryUntil('the tooltip names the key and the drain', () => /captions still post while you hold the push-to-talk key, and just after/.test(tip()))), tip());
+t('muted, speech-to-text on, push-to-talk: no captions clause either (the key does not reopen captions under a mute)',
+  !!(await tryUntil('the tooltip names no key and no captions', () => /none of your voice goes out/.test(tip()) && !/caption|push-to-talk/.test(tip()))), tip());
 
 vc.setPttMode(false);
-net.myRights = { role: 'member', muted: { channels: ['voice', 'chat'], until: null } }; bus.emit('your-rights', net.myRights);
+net.myRights = { role: 'basic', muted: { channels: ['voice', 'chat'], until: null } }; bus.emit('your-rights', net.myRights);
 t('muted by a moderator in voice and chat, speech-to-text on: the tooltip says none of your voice goes out (say is refused; the refusal itself is the server\'s, not run here)',
   !!(await tryUntil('the tooltip drops the captions clause', () => /none of your voice goes out/.test(tip()) && !/caption/.test(tip()))), tip());
-// the mic off and muted: turning it on starts consented speech-to-text (stt.js syncSTT), so the tooltip can't promise
-// that nothing reaches the room
-net.myRights = { role: 'member' }; bus.emit('your-rights', net.myRights);
+// the mic off and self-muted: turning it on would not start speech-to-text while the mute holds (stt.js syncSTT reads
+// it), so nothing reaches the room
+net.myRights = { role: 'basic' }; bus.emit('your-rights', net.myRights);
 await sfu.sfuMic(false);
-t('mic off and self-muted, speech-to-text on: turning the mic on won\'t let the room hear your voice, but captions would post',
-  !!(await tryUntil('mic off, self-muted tooltip', () => /^mic off, and muted — turning the mic on won't let the room hear your voice, but your speech-to-text captions would post\n/.test(tip()))), tip());
+t('mic off and self-muted, speech-to-text on: turning the mic on won\'t reach the room (no captions under your own mute)',
+  !!(await tryUntil('mic off, self-muted tooltip', () => /^mic off, and muted — turning the mic on won't reach the room\n/.test(tip()))), tip());
 vc.setPttMode(true);
-t('...and under push-to-talk, the clause names the key and the drain',
-  !!(await tryUntil('mic off, self-muted, PTT tooltip', () => /captions would post while you hold the push-to-talk key, and just after\n/.test(tip()))), tip());
+t('...and under push-to-talk, the same: no captions clause, no key',
+  !!(await tryUntil('mic off, self-muted, PTT tooltip', () => /^mic off, and muted — turning the mic on won't reach the room\n/.test(tip()))), tip());
 vc.setPttMode(false);
 ms.toggleMute(false);
-net.myRights = { role: 'member', muted: { channels: ['voice', 'chat'], until: null } }; bus.emit('your-rights', net.myRights);
+net.myRights = { role: 'basic', muted: { channels: ['voice', 'chat'], until: null } }; bus.emit('your-rights', net.myRights);
 t('mic off under a moderator\'s voice and chat mute, speech-to-text on: turning the mic on won\'t reach the room (no captions either)',
   !!(await tryUntil('mic off, chat-muted tooltip', () => /^mic off — and a moderator has muted your voice here: turning the mic on won't reach the room\n/.test(tip()))), tip());
-net.myRights = { role: 'member', muted: { channels: ['voice'], until: null } }; bus.emit('your-rights', net.myRights);
+net.myRights = { role: 'basic', muted: { channels: ['voice'], until: null } }; bus.emit('your-rights', net.myRights);
 t('mic off under a moderator\'s voice mute, speech-to-text on: turning the mic on won\'t let the room hear it, but captions would post',
   !!(await tryUntil('mic off, voice-muted tooltip', () => /^mic off — and a moderator has muted your voice here: turning the mic on won't let the room hear it, but your speech-to-text captions would post\n/.test(tip()))), tip());
+// Under your own mute, the tooltip never names captions, whether speech-to-text is on or not. So this row checks the
+// repaint under a moderator's voice mute instead. There, the tooltip's captions clause still depends on speech-to-text.
+sttAv = false;   // speech-to-text stops being available, with no event: only the words change, and the poll still repaints them
+t('With the mic off under a moderator\'s voice mute, speech-to-text stops being available without an event, and the tooltip is repainted to say the mic won\'t reach the room.',
+  !!(await tryUntil('the words follow', () => /^mic off — and a moderator has muted your voice here: turning the mic on won't reach the room\n/.test(tip()), { ms: 2000 })), tip());
+sttAv = true;
+t('When speech-to-text is available again, still without an event, the tooltip is repainted to say captions would post.',
+  !!(await tryUntil('the words follow back', () => /captions would post/.test(tip()), { ms: 2000 })), tip());
 t('the mic tooltip says mic and hearing on/off are visible to everyone in this world, on and off (docs/reference/POSE-WIRE.md)',
   /mic and hearing on\/off are visible to everyone in this world/.test(micTitle) && /mic and hearing on\/off are visible to everyone in this world/.test(tip()), `on="${micTitle}" off="${tip()}"`);
-net.myRights = { role: 'member' }; bus.emit('your-rights', net.myRights);
+net.myRights = { role: 'basic' }; bus.emit('your-rights', net.myRights);
 document.querySelector('#micbtn').click();
 const clickedOn = !!(await tryUntil('a click on the HUD mic turns it on', () => !slashed() && !/^mic off/.test(tip())));
 document.querySelector('#micbtn').click();
@@ -292,10 +297,10 @@ vc.setSttConsent(false); sttAv = false;
 ms.toggleMute(false);
 t('...and unmuted, the slash goes from the indicator', !!(await tryUntil('the indicator repaints unmuted',
   () => mt.micIndicatorState() === 'on' && xrShows() && !xrLast().includes('x1="7" y1="4"'))), xrState());
-bus.emit('your-rights', { role: 'member', muted: { channels: ['voice'], until: null } });
+bus.emit('your-rights', { role: 'basic', muted: { channels: ['voice'], until: null } });
 t("in VR, a moderator's mute while silent: the indicator shows it", !!(await tryUntil('the indicator repaints for the moderator',
   () => mt.micIndicatorState() === 'muted' && xrShows() && xrLast().includes('x1="7" y1="4"'))), xrState());
-bus.emit('your-rights', { role: 'member' });
+bus.emit('your-rights', { role: 'basic' });
 t('...and lifted, the stale slash goes', !!(await tryUntil('the indicator repaints after the lift',
   () => mt.micIndicatorState() === 'on' && xrShows() && !xrLast().includes('x1="7" y1="4"'))), xrState());
 vc.setPttMode(false);
@@ -318,7 +323,7 @@ t('in VR, a synth voice going out with the mic off: its own key ("hot-off"), and
 t('...and every glyph the indicator drew is well-formed XML (it loads as an image in the headset)',
   xrPaints.length > 0 && xrPaints.every(xmlAttrsOk), xrPaints.filter((x) => !xmlAttrsOk(x)).map((x) => x.match(/<[^>]*data-[^>]*>/)?.[0]).join(' | '));
 room = 0;   // the analyser hears nothing (a stalled headless clock) while the generator keeps sending speech
-await pause(`the analyser silent past the 700 ms hang while the provider still writes speech: ${POLLS}`, 1000);
+await pause(`the analyser silent past the synth hang while the provider still writes speech: ${POLLS}`, 1000);
 t('analyser silent, provider writing speech: still gold (the provider\'s record, not the analyser)', gold() && barGold(), state());
 playing = false;
 t('the provider falls silent: the gold goes out after the hang', !!(await tryUntil('silent synth leaves gold', () => !gold() && !barGold())), state());
@@ -474,7 +479,7 @@ globalThis.__builds.audio(fresh);
 const newLvl = fresh.querySelector('[data-lvl]');
 await pause('the old row\'s frame loop sees it detached', 300);
 // sentinels only a live listener would overwrite: the bar's colour (mic, mute, micfloor) and the row's dimming (ptt)
-const oldRow = oldLvl.closest('.sp-row'), newRow = newLvl?.closest('.sp-row');
+const oldRow = oldLvl.closest('.row'), newRow = newLvl?.closest('.row');
 for (const el of [oldLvl, newLvl]) el.style.background = 'rgb(1, 2, 3)';
 for (const el of [oldRow, newRow]) el.style.opacity = '0.33';
 ms.toggleMute(true); ms.toggleMute(false); bus.emit('audio:mic', true); bus.emit('audio:micfloor');
@@ -498,7 +503,7 @@ const lvlNow = newLvl;   // the rows below read the rebuilt panel's bar
 const barGoldNow = () => GOLD.test(lvlNow.style.background);
 
 // ── 9. round five: the gain's real envelope, a mute with the mic off, the synth fallback, the clocks, the menus ─────
-// a gated lane under push-to-talk: the release is a cut, not a 120 ms fade
+// a gated lane under push-to-talk: the release is a cut, not the voice-activation fade
 await sfu.sfuMic(true); negotiated(pc);
 ms.setPttHeld(true);
 t('setup: gold under the key', !!(await tryUntil('gold under the key', () => gold() && barGoldNow())), state());
@@ -508,9 +513,9 @@ gainLog.length = 0;
 const gainRel = releaseKey(() => ms.setPttHeld(false));
 const relLog = gainLog.slice();
 const relSet = relLog.find((g) => g[0] === 'set'), last = relLog.at(-1) || [];
-t('PTT release cuts the gain one lookahead later: held at its level until +50 ms, then a ramp to 0 that ends at +55 ms; not the voice-activation fade (setTargetAtTime τ 120 ms)',
+t('PTT release cuts the gain one lookahead later: held at its level until +50 ms, then a ramp to 0 that ends at +55 ms; not the voice-activation fade (setTargetAtTime τ 30 ms)',
   !!relSet && relSet[1] > 0.9 && near(relSet[2], LOOK_S) && last[0] === 'ramp' && last[1] === 0 && near(last[2], LOOK_S + CUT_S)
-  && !relLog.some((g) => g[0] === 'target' && g[1] === 0 && g[2] >= 0.1), JSON.stringify(relLog));
+  && !relLog.some((g) => g[0] === 'target' && g[1] === 0 && g[2] > 0.01), JSON.stringify(relLog));
 t('...and gold holds in the same turn: the room is still getting the end of the word', gainRel.atOnce.hears === true && gainRel.atOnce.gold === true,
   `${JSON.stringify(gainRel.atOnce)} ${state()}`);
 const gainClosed = await gainRel.closed();
@@ -572,22 +577,24 @@ ms.setPttHeld(true);
 await tryUntil('gold under the key again', () => gold());
 ms.setPttHeld(false);
 await tryUntil('key up: the gold goes out', () => !gold());
-// voice activation: after the hang the gain fades over ~0.83 s (to -60 dB), and sound in the fade is sent: gold holds
+// voice activation: after the hang the gain fades over ~0.21 s (to -60 dB), and sound in the fade is sent: gold holds
 vc.setPttMode(false);
 room = 0.3;
 t('setup: voice activation, speaking: gold', !!(await tryUntil('gold by level', () => gold())), state());
 gainLog.length = 0;
 room = 1e-4;   // under the line, not muted (0 reads as muted)
 // anchored on the event, not a fixed pause (a loaded host stretches timers): the hang has ended when the gate schedules
-// its release fade
+// its release fade (a target of 0 at the release tau, longer than the attack's 8 ms). This polls every 1 ms. With the
+// default back-off, polls are 100 ms apart by the time the 300 ms hang ends, so the measured fade could start up to
+// 100 ms late, and the row has only 57 ms to spare.
 const fadeBegan = await tryUntil('the hang ends and the release fade is scheduled',
-  () => gainLog.some((g) => g[0] === 'target' && g[1] === 0 && g[2] >= 0.1) && performance.now(), { ms: 3000 });
+  () => gainLog.some((g) => g[0] === 'target' && g[1] === 0 && g[2] > 0.01) && performance.now(), { ms: 3000, step: 1 });
 const sendingAtFade = ms.roomHears();
 t('voice activation: as the release fade begins (the hang over), the lane still counts as sending (sound is still going out)',
   !!fadeBegan && sendingAtFade === true, `fade=${!!fadeBegan} roomHears=${sendingAtFade} gain=${JSON.stringify(gainLog.slice(-2))}`);
-const closedAt = await tryUntil('the fade closes', () => !gold() && ms.roomHears() === false && performance.now(), { ms: 4000 });
-t('...and gold ends only once the gain has closed (-60 dB, ~0.83 s into the fade: at least 0.6 s after it began)',
-  !!closedAt && !!fadeBegan && closedAt - fadeBegan >= 600, `closed ${closedAt && fadeBegan ? Math.round(closedAt - fadeBegan) : '?'} ms into the fade`);
+const closedAt = await tryUntil('the fade closes', () => !gold() && ms.roomHears() === false && performance.now(), { ms: 4000, step: 5 });
+t('...and gold ends only once the gain has closed (-60 dB, ~0.21 s into the fade: at least 0.15 s after it began)',
+  !!closedAt && !!fadeBegan && closedAt - fadeBegan >= 150, `closed ${closedAt && fadeBegan ? Math.round(closedAt - fadeBegan) : '?'} ms into the fade`);
 // arming push-to-talk is a deliberate close (a cut), and under push-to-talk a cut carries a release's tail; but arming while
 // silent has no word in the lookahead to let out: the gain is already shut, so the cut is not a tail and nothing is gold
 await pause('well past the fade: the gain is shut', 300);
@@ -616,7 +623,7 @@ room = 0;
 // a moderator's mute with the mic off: the tooltip names it (V can't make the voice reach the room)
 await sfu.sfuMic(false);
 await tryUntil('mic off', () => !mt.micLive());
-bus.emit('your-rights', { role: 'member', muted: { channels: ['voice'], until: null } });
+bus.emit('your-rights', { role: 'basic', muted: { channels: ['voice'], until: null } });
 t('mic off under a moderator mute: the tooltip names the moderator, not "V to talk"',
   !!(await tryUntil('the tooltip names the moderator', () => /moderator/.test(document.querySelector('#micbtn').title)
     && !/V to talk|arm push-to-talk/.test(document.querySelector('#micbtn').title))), state());
@@ -624,7 +631,7 @@ t('mic off under a moderator mute: the tooltip names the moderator, not "V to ta
 await sfu.sfuMic(true); negotiated(pc);
 await tryUntil('mic on, moderator-muted', () => mt.micLive() && slashed());
 t('the menu mic icon shows the moderator mute (slashed), as the HUD does', /x1="7" y1="4"/.test(mt.micGlyph(16)), mt.micGlyph(16));
-bus.emit('your-rights', { role: 'member' });
+bus.emit('your-rights', { role: 'basic' });
 vc.setPttMode(true); ms.setPttHeld(true);
 await tryUntil('gold again', () => gold());
 t('...and gold while the voice is going out', mt.micGlyph(16).includes('drop-shadow'), mt.micGlyph(16));
@@ -673,23 +680,21 @@ t('synth voice speaking, the level unreadable: still gold (micGateInfo does not 
 t('...and the unreadable level is told to the console, once (it is read at tick and frame rate)', levelWarns === 1, `${levelWarns} warnings in 0.4 s`);
 analyserThrows = false;
 // a synth frame stamped in the same millisecond as an unmute is the old side's
-const realPerf = performance.now.bind(performance), realDate = Date.now;
-const P = realPerf(), D = realDate();
 playing = false;
-performance.now = () => P; Date.now = () => D;
-heardAt = STAMP();   // the provider's last sound, stamped this very millisecond
-ms.toggleMute(true); ms.toggleMute(false);   // the boundary lands in the same millisecond
-const sameMs = ms.micGateInfo().speaking;
-performance.now = realPerf; Date.now = realDate;
+const sameMs = withFakeClock({ perf: true, date: true }, () => {
+  heardAt = STAMP();   // the provider's last sound, stamped this very millisecond
+  ms.toggleMute(true); ms.toggleMute(false);   // the boundary lands in the same millisecond
+  return ms.micGateInfo().speaking;
+});
 t('a sound stamped in the same millisecond as an unmute does not count after it', sameMs === false, `speaking=${sameMs}`);
 // the wall clock stepping back does not hold the synth hang open
 playing = true;
 await tryUntil('the synth lane gold again', () => gold());
 playing = false;
-Date.now = () => realDate() - 10000;   // the wall clock steps back 10 s, and runs on from there
-const endsAnyway = await tryUntil('the synth hang ends after a wall-clock step', () => !gold(), { ms: 3000 });
-const stepInfo = `${JSON.stringify(ms.micGateInfo())} heardAt=${heardAt} now=${Date.now()}`;
-Date.now = realDate;
+const { endsAnyway, stepInfo } = await withFakeClock({ date: (real) => real() - 10000 }, async () => {   // the wall clock steps back 10 s, and runs on from there
+  const endsAnyway = await tryUntil('the synth hang ends after a wall-clock step', () => !gold(), { ms: 3000 });
+  return { endsAnyway, stepInfo: `${JSON.stringify(ms.micGateInfo())} heardAt=${heardAt} now=${Date.now()}` };
+});
 t('a wall-clock step back does not hold the synth hang open (its times are performance.now)', !!endsAnyway, `${state()} ${stepInfo}`);
 synthOn = false; gumFails = false;
 // the meter stops sampling while its panel is hidden, and survives a throw
@@ -913,7 +918,7 @@ await tryUntil('gold back under the key', () => gold());
 // the pending tail the moment the context leaves 'running', from the gain's own value
 await pause('the key held past the attack, so the release has an open gain to hold', 60);
 // the rows from here to the resume are one turn inside the 55 ms tail: hold the clock, so a preempted process can't run the tail out under them
-{ const heldAt = realPerf(); performance.now = () => heldAt; }
+const heldTail = fakeClock();
 const tailRel = releaseKey(() => ms.setPttHeld(false));
 const tailHeld = tailRel.atOnce.hears;   // the tail is going out: the context still runs
 if (gateGain) gateGain._v = 0.97;        // where the audio clock holds the gain through the lookahead
@@ -936,7 +941,7 @@ ctxState = 'running';
 gainLog.length = 0;
 for (const fn of ctxListeners) fn();
 const tailRes = ms.roomHears(), tailResLog = gainLog.slice();
-performance.now = realPerf;
+heldTail.restore();
 t('...and on resume, still inside the 55 ms on the wall clock, no tail is reported going out and nothing reopens the gain: only the cut\'s 5 ms ramp is left',
   tailRes === false && tailResLog.length === 0, `resumed=${tailRes} ${JSON.stringify(tailResLog)} ${state()}`);
 const tailEnd = await tailRel.closed();
@@ -945,7 +950,7 @@ t('...and the watch on that tail still ends (audio:ptt-tail-end, not late), so t
 ms.setPttHeld(true);
 await tryUntil('gold back under the key', () => gold());
 // push-to-talk turned off inside a release's tail: the cut stays a cut (driven again as a plain close it became voice
-// activation's fade, ~830 ms of whatever the room said next)
+// activation's fade, of whatever the room said next)
 await pause('the key held past the attack', 60);
 room = 1e-4;   // under the line: voice activation, once it decides, says closed
 gainLog.length = 0;
@@ -961,7 +966,7 @@ t('push-to-talk turned off inside the release tail: the cut is not rescheduled a
 room = 0.3;
 t('setup: the gate open by level (for the suspend)', !!(await tryUntil('the gate open by level', () => gold())), state());
 gainLog.length = 0; room = 1e-4;
-t('setup: the release fade begins', !!(await tryUntil('the fade is scheduled', () => gainLog.some((g) => g[0] === 'target' && g[1] === 0 && g[2] >= 0.1), { ms: 3000 })));
+t('setup: the release fade begins', !!(await tryUntil('the fade is scheduled', () => gainLog.some((g) => g[0] === 'target' && g[1] === 0 && g[2] > 0.01), { ms: 3000 })));
 ctxState = 'suspended';
 await pause('suspended past the whole fade on the wall clock', 1000);
 // where the audio clock left the gain (the reviewer's measurement); set here because this stub's automation lands at
@@ -979,12 +984,12 @@ synthOn = true; gumFails = false;
 await sfu.sfuMic(false); negotiated(pc);   // mic off with a provider: the synth lane
 playing = true;
 t('setup: the synth voice going out with the mic off (gold, waves)', !!(await tryUntil('synth gold', () => gold() && waves())), state());
-bus.emit('your-rights', { role: 'member', muted: { channels: ['voice'], until: null } });
+bus.emit('your-rights', { role: 'basic', muted: { channels: ['voice'], until: null } });
 playing = false;   // the word the server is now dropping ends here
 t('a synth voice, the mic off, muted by a moderator: not gold, and the tooltip names the moderator, not "V to talk"',
   !!(await tryUntil('the tooltip names the moderator', () => !gold() && /moderator has muted/.test(document.querySelector('#micbtn').title)
     && !/V to talk|arm push-to-talk/.test(document.querySelector('#micbtn').title))), state());
-bus.emit('your-rights', { role: 'member' });   // lifted inside the 700 ms hang
+bus.emit('your-rights', { role: 'basic' });   // lifted inside the 700 ms hang
 const goldAfterLift = ms.roomHears();
 t('the mute lifted inside the synth hang: the word the server dropped does not turn gold after it', goldAfterLift === false, `roomHears=${goldAfterLift}`);
 synthOn = false;
@@ -1008,24 +1013,35 @@ room = 0;
 // (23) voice activation's hang runs on a monotonic clock: the wall clock stepping back does not hold the mic open
 room = 0.3;
 t('setup: the gate open by level', !!(await tryUntil('the gate open by level', () => gold())), state());
-{ const wall = Date.now; Date.now = () => wall() - 30000;   // the wall clock steps back 30 s, and runs on from there
+await withFakeClock({ date: (real) => real() - 30000 }, async () => {   // the wall clock steps back 30 s, and runs on from there
   room = 1e-4;
   const shut = await tryUntil('the hang and the fade end', () => ms.roomHears() === false, { ms: 4000 });
-  Date.now = wall;
-  t('a wall-clock step back of 30 s inside the hang: the gate still closes on time (it does not send quiet sound for 30 s more)', !!shut, state()); }
+  t('a wall-clock step back of 30 s inside the hang: the gate still closes on time (it does not send quiet sound for 30 s more)', !!shut, state());
+});
 // (9) one announcement, every indicator: while the bar shows, what its frame sees first is told, and the glyph, the menus
 // and the VR indicator all show it by the end of that turn; the VR indicator keeps no clock of its own
+// The bar and the HUD glyph each check whether the room hears you. The bar checks on every frame, and the glyph checks
+// every 125 ms. Whichever notices a change first announces it: the bar with mic:hears, the glyph with mic:indicator. The
+// other one updates in the same turn (mictoggle.js paint, audiopanel.js look). On a slow runner the glyph can notice
+// first, so this row accepts an announcement from either one. It waits until both the open and the close have been
+// announced.
 { const told = [];
-  const offHears = bus.on('mic:hears', (hot) => told.push({ hot, hud: gold(), bar: barGoldNow() }));
-  const offInd = bus.on('mic:indicator', () => afterTurn('announce'));
+  const offHears = bus.on('mic:hears', (hot) => told.push({ by: 'bar', hot, hud: gold(), bar: barGoldNow() }));
+  // mictoggle.js paint() announces before it draws the HUD glyph, so the glyph's side is read at the end of the turn
+  const offInd = bus.on('mic:indicator', (k) => {
+    queueMicrotask(() => told.push({ by: 'glyph', hot: k.startsWith('hot'), hud: gold(), bar: barGoldNow() }));
+    afterTurn('announce');
+  });
+  const openAt = () => told.findIndex((x) => x.hot);
   watchTurns = true; turns.length = 0;
   room = 0.3;
-  await tryUntil('gold by level, in VR too', () => gold() && xrGold() && xrShows());
+  const opened = await tryUntil('the open is announced, and VR shows it', () => openAt() >= 0 && gold() && xrGold() && xrShows());
   room = 1e-4;
-  await tryUntil('dark again, in VR too', () => !gold() && !xrGold() && xrShows(), { ms: 4000 });
+  const closed = await tryUntil('the close is announced after the open, and VR shows it',
+    () => openAt() >= 0 && told.slice(openAt()).some((x) => !x.hot) && !gold() && !xrGold() && xrShows(), { ms: 4000 });
   watchTurns = false; offHears(); offInd();
-  t('the bar tells what its frame sees (mic:hears), and the glyph is painted with it in that turn: an open and a close, the two agreeing each time',
-    told.some((x) => x.hot) && told.some((x) => !x.hot) && told.every((x) => x.hud === x.hot && x.bar === x.hot), JSON.stringify(told));
+  t('The open and the close are both announced, and each time the glyph and the bar show the same state by the end of that turn.',
+    !!opened && !!closed && told.every((x) => x.hud === x.hot && x.bar === x.hot), JSON.stringify(told));
   t('the HUD glyph and the VR indicator change in one turn: after every turn that painted either, both show the same gold',
     turns.some((x) => x.who === 'vr') && turns.some((x) => x.who === 'announce') && turns.every((x) => x.hud === x.vr), JSON.stringify(turns)); }
 room = 0;
@@ -1033,13 +1049,14 @@ room = 0;
 vc.setPttMode(true); ms.setPttHeld(true);
 await tryUntil('gold under the key', () => gold());
 await pause('the key held past the attack', 60);
-{ const heldAt = realPerf(); performance.now = () => heldAt;   // one turn inside the tail, on a held clock
-  const rel = releaseKey(() => ms.setPttHeld(false));
-  if (gateGain) gateGain._v = 0.96;   // where the audio clock holds the gain through the lookahead
-  gainLog.length = 0;
-  for (const fn of ctxListeners) fn();   // the context says its state changed, and it reads 'running'
-  const log = gainLog.slice(), set = log.find((g) => g[0] === 'set'), hears = ms.roomHears();
-  performance.now = realPerf;
+{ const { rel, log, set, hears } = withFakeClock({ perf: true }, () => {   // one turn inside the tail, on a held clock
+    const rel = releaseKey(() => ms.setPttHeld(false));
+    if (gateGain) gateGain._v = 0.96;   // where the audio clock holds the gain through the lookahead
+    gainLog.length = 0;
+    for (const fn of ctxListeners) fn();   // the context says its state changed, and it reads 'running'
+    const log = gainLog.slice(), set = log.find((g) => g[0] === 'set'), hears = ms.roomHears();
+    return { rel, log, set, hears };
+  });
   t('a statechange inside a release\'s tail that reads "running": the pending hold is cut at once from the gain\'s own value (0.96), and no tail is reported',
     rel.atOnce.hears === true && atOnceCut(log) && !!set && Math.abs(set[1] - 0.96) < 1e-9 && hears === false, `${JSON.stringify(log)} hears=${hears}`);
   await rel.closed(); }
@@ -1081,7 +1098,7 @@ vc.setPttMode(false);
 const hintOf = (re) => [...document.querySelectorAll('#sec-audio [title]')].map((e) => e.title).find((x) => re.test(x)) || '';
 const floorTip = () => document.querySelector('#sec-audio [data-meter]')?.title || '';
 const pttTip = () => hintOf(/^Transmit only while holding V/);
-const ungatedBox = [...document.querySelectorAll('#sec-audio .sp-row')].find((r) => /transmit UNGATED/.test(r.textContent))?.querySelector('input');
+const ungatedBox = [...document.querySelectorAll('#sec-audio .row')].find((r) => /Transmit ungated/i.test(r.textContent))?.querySelector('input');
 synthOn = true; await sfu.sfuMic(false);   // onto the synth lane, so the next mic-on builds a lane afresh
 noGate = true; synthOn = false;
 await sfu.sfuMic(true);                    // the gate cannot be built, and nothing was consented: refused
@@ -1090,7 +1107,7 @@ t('the gate cannot be built, nothing consented: the sensitivity hint says the ma
   && !/opens your mic/.test(floorTip()), floorTip());
 // the refused attempt turned the mic off, so the tick alone would send nothing (finding 6 of #383's review)
 t('...and that the tick is not all: the refused attempt left the mic off, and the hint says to turn it on again after ticking',
-  mt.micLive() === false && /until you tick ‘transmit UNGATED’ below and turn your mic back on\.$/.test(floorTip()), `micLive=${mt.micLive()} ${floorTip()}`);
+  mt.micLive() === false && /until you tick ‘Transmit ungated’ below and turn your mic back on\.$/.test(floorTip()), `micLive=${mt.micLive()} ${floorTip()}`);
 ungatedBox.checked = true; ungatedBox.dispatchEvent(new Event('change'));   // the person's own tick
 t('"transmit UNGATED" ticked: the hint changes in that turn, and no longer says sound under the marker is not sent',
   ms.ungatedAllowed() === true && /Ungated transmission is on, so the white marker is not used\. Your raw mic audio, room noise included, is sent whenever the mic is on\. With push-to-talk, it is sent only while you hold the key\./.test(floorTip())
@@ -1108,7 +1125,7 @@ t('...and the push-to-talk hint promises no 50 ms tail there: the raw track is s
 // back to a device that can build the gate: the words follow the lane, with no event of their own
 ungatedBox.checked = false; ungatedBox.dispatchEvent(new Event('change'));
 t('the tick taken back with the mic still on: the hint asks for the tick alone (the mic is on already)',
-  mt.micLive() === true && /Your mic will not transmit until you tick ‘transmit UNGATED’ below\.$/.test(floorTip()), `micLive=${mt.micLive()} ${floorTip()}`);
+  mt.micLive() === true && /Your mic will not transmit until you tick ‘Transmit ungated’ below\.$/.test(floorTip()), `micLive=${mt.micLive()} ${floorTip()}`);
 synthOn = true; await sfu.sfuMic(false); noGate = false; synthOn = false;
 await sfu.sfuMic(true); negotiated(pc);
 t('the gate built again: both hints are the gated lane\'s again (the marker keeps quiet sound in; a release has its 50 ms tail)',

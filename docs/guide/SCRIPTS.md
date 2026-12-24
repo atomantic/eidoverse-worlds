@@ -16,10 +16,10 @@ set {id: "bell1", component: "script:bell", value: {
   on: ["use"]                                             which events reach it (timers come from `every`)
 }}
 set {id: "bell1", component: "reactions", value: {ring: {kind: "script", script: "bell"}}}
-use {id: "bell1", action: "ring"}                         → the visitor's act, then the script's act + batch
+use {id: "bell1", action: "ring"}                         → the participant's act, then the script's act + batch
 scripts {id: "bell1"}                                     → status: active / asleep / dormant (why) / paused / …
 scripts {id: "bell1", script: "bell", test: {on: "use"}}  → a dry run: what it WOULD write; nothing is logged
-use {id: "bell1", action: "ring", dry: true}              → the same, as the visitor would trigger it
+use {id: "bell1", action: "ring", dry: true}              → the same, as a participant would trigger it
 ```
 
 ```js
@@ -70,7 +70,7 @@ checked there) and `examples/` (greeter, bellkeeper with `world.use`, lighthouse
 
 ## World-level scripts
 
-A script on `@world` is world-level: with `on: ["use"]` it hears every logged use in the world (a visitor's, a
+A script on `@world` is world-level: with `on: ["use"]` it hears every logged use in the world (a participant's, a
 reaction's, a script's `world.use`), after the thing's own reaction, with `id` naming the thing. It never hears a dry
 or refused use, a seat (presence), or a `world.use` made by any `@world` script, its own or another's (they share one
 actor, `script:@world`). Installing on `@world` is the owner's (every `@world` key
@@ -124,7 +124,7 @@ always the right one to keep.)
 | `world.create(components)` | propose a new thing (needs `scope.create`); returns the id it was minted (opaque: a script never chooses an id, and an id never carries a word; API 2) |
 | `world.param(id, name, number)` | write `params.<name>` on a thing (merged into what's there; needs `params` in the scope's comps): a signal something else reads (a seat pose blends by `param.<name>`) |
 | `world.say(text)` | a say entry (needs `scope.say`) |
-| `world.use(id, action, args?)` | set off another thing's reaction (the id must be in `scope.ids`; ≤ 4): after the batch lands it meets that thing's own gate as a visitor's use would, with the sponsor's rights; its script hears `use` with `by: "script:<thing>"`. The act records the call, the use is its own act, and the cascade depth bounds a loop |
+| `world.use(id, action, args?)` | set off another thing's reaction (the id must be in `scope.ids`; ≤ 4): after the batch lands it meets that thing's own gate as a participant's use would, with the sponsor's rights; its script hears `use` with `by: "script:<thing>"`. The act records the call, the use is its own act, and the cascade depth bounds a loop |
 | `world.shove(who)`, `world.pose(who, spec)` | effects on a person (needs `scope.bodies`, then their consent) |
 | `console.log(...parts)` | its console (`scripts {id}` shows the last lines; never logged). |
 
@@ -143,7 +143,7 @@ Events (`e`): every event has `on`.
   identity; a hold a world's load ends is `return` with its `return-held` or return-home act, or `drop` with no act and
   so none, recording no identity, as `grab`). `grab` and `release` reach every
   script whose scope covers the thing (`self` on the thing itself; `subtree` or ids for a game that watches its pieces);
-- `say`: `by`, `text`, `to?`, `seq`;
+- `say`: `by`, `text`, `to?`, `seq`. In worlds with proximity speech (`@world.speech.proximity: true`) or `audio-volume` zones, a script whose sponsor does not hold `readChat` hears what a listener at the script entity's `worldPose` would hear under the same distance and `audio-volume` law (and a world-level script on `@world` has no entity position, so it hears nothing in a proximity-ranged world unless sponsored by a `readChat` holder). When the speaker is inside a privacy booth (`audio-volume` with `inOut: 0`), only scripts whose sponsor holds `readChat` fire (even if the script entity sits inside the booth), and the recorded script act sets `private: true`, chains `cause` to `sponsorAt` (with matching recorded `depth`, while the live cascade-depth limit still counts the real chain), and omits `trigger`, `event.by`, `event.seq`, and `body.seq` so the act body never names the speaker or trigger seq (note that the act still sits in the log directly after the withheld say entry). `auditScripts` verifies `sponsor`, `depth`, `seed`, `src` at `seq - 1`, active `readChat` on the sponsor at `seq - 1` (excluding timed grants whose `until <= act.ts`; note live `WorldLog.may` checks `Date.now()` so a sub-millisecond boundary race at expiry is theoretically possible), and absence of trigger fields on these acts before reporting their re-run as `skipped` (note that a dishonest host could still label an act sponsored by an owner or `readChat` holder `private: true` to skip re-run; committing to the withheld event is a future follow-up);
 - `enter` / `leave`: `by`, live only: the act records no identity for an arrival or a departure (no `trigger` actor, no
   `event.by`), so the log never holds who came and went because a script listened. How an auditor re-runs one with
   stand-ins: "Auditing a script", below;
@@ -161,7 +161,7 @@ A socket's `station {leaveBy: "script"}` is a seat that lets its occupant go whe
 socket off or removing it, a ride ending. It turns off the occupant's casual exits (moving, jumping, one press of X), never
 all of them: holding X (or pressing and holding the stand tile) for about 1.5 s, pressing the get-up again (X, the tile, the
 menu) within 2 s of its refusal, or an agent's
-`detach {escape: true}` always stands them up, and no seat or script can take that away (PROTOCOL §5: a seat may make
+`vacate {escape: true}` always stands them up, and no seat or script can take that away (PROTOCOL §5: a seat may make
 leaving deliberate, never impossible). Build a ride that ends by letting go, not one that can't be left. The seat's own motion
 is the assembly as it was when they sat: a handler or script added to the seat's assembly after someone sat down vacates
 it when it moves the seat, as anyone's edit does.
@@ -189,7 +189,14 @@ long as it rides; that field is reserved today (a write is refused), so no held 
 ```
 A timer's or a presence event's act has `cause` = the entry that made its sponsor. Replay never runs code: the fold
 reads 814. An auditor may: `shared/protocol/scriptaudit.js` folds to the body's `seq`, re-runs the source with the recorded event,
-clock (the act's `ts`), `seed` and presence `reads`, and compares the writes. An act's `reads` say what was asked and
+clock (the act's `ts`), `seed`, presence `reads` and counted limits, and compares the writes. The counted limits are
+the act's api's frozen ones (`scriptrules.js` COUNTED_BY_API), never the auditor's own. No authority records limits on
+an act, so an act that carries a `limits` field, or whose `api` is anything but absent (api 1) or a whole number with a row there, is
+flagged `limits`. A re-run that fails is flagged `rerun`, whatever the failure (`fuel`, `memory`, `stack`, `calls`,
+`thrown`, `syntax`, `sandbox`, …) and whatever `engine` the act names, except that these are `skipped`: an act that read a
+name (below); and a stop by the auditor's own host (`time`, `unavailable`), which says nothing about the act. So an
+auditor on another build than the act's may see a `fuel`, `memory` or `stack` flag the act's own build wouldn't raise:
+a false flag to look at, never a forged act passed over. An act's `reads` say what was asked and
 how much came back (`{near: [{r, n}], count: [n], names: k}`; `nearby` is recorded under `near`), never who: so a re-run
 answers `world.near` and `world.nearby` with stand-ins (each `r` away) and `world.name` with `null`. When the writes and says still match, the act is verified; when they differ and the script
 read who was near or a name, the auditor lists it as `skipped` (it can't be re-run to that result), never as verified.
@@ -226,7 +233,7 @@ install a script is each role's `scripts` permission (`role-defs`). Everything e
 | | |
 |---|---|
 | fuel | 60 interrupt ticks per activation, about 18–40 ms of dense work (deterministic for one QuickJS build) |
-| wall-clock backstop | 300 ms per activation, host calls included; at 500 ms the authority kills the activation's sandbox process (where scripts run isolated: not on Windows, see Isolation) |
+| wall-clock backstop | 300 ms per activation (× the operator's `EIDO_METER_SCALE`, as the request clock is), host calls included; 200 ms later the authority kills the activation's sandbox process (where scripts run isolated: not on Windows, see Isolation). It guards the host and never judges the work: a run the host starved says `unavailable` and isn't counted against the script or its sponsor |
 | memory / native stack | 24 MB / 256 KB per activation |
 | reads per activation | 256; writes 256; says 4; body effects 4; uses 4 |
 | logged activations | 6 per minute per script (server) |

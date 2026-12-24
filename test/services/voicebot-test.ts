@@ -6,23 +6,24 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ROOT, foundWorlds, freePort, scratchState } from "../harness/harness.ts";
+import { ROOT, foundWorlds, scratchState, startServer } from "../harness/harness.ts";
 import { tryUntil, pause } from "../gate/wait.ts";
 import { suite } from "../gate/suite.ts";
 import { helloOf } from "../../shared/protocol/hello.js";
 
 const BOT = process.env.VOICEBOT ?? "services/voicebot/index.ts";   // another build, for a red-first control
 const W = mkdtempSync(join(tmpdir(), "ew-voicebot-"));
-foundWorlds(W, ["commons"]);
+// #67: spectators in proximity worlds need readChat (owner/moderator) to hear live speech
+foundWorlds(W, ["commons"], "voice");
 const voices = join(W, "voices.json"); writeFileSync(voices, JSON.stringify({ nobody: "REPLACE-me" }));
-const PORT = freePort(9740);
-const srv = Bun.spawn([process.execPath, "server/server.ts"], { cwd: ROOT,
-  env: { ...process.env, ...scratchState(), PORT: String(PORT), WORLDS_DIR: W, JOIN_TOKEN: "", SKIP_OPT_SWEEP: "1" }, stdout: "ignore", stderr: "ignore" });
+const srv = await startServer(
+  { ...process.env, ...scratchState(), WORLDS_DIR: W, JOIN_TOKEN: "", TRUST_NAMES: "1", SKIP_OPT_SWEEP: "1" },
+  W, { from: 9740, probe: "/worlds", ms: 15_000, cwd: ROOT },
+);
+const PORT = srv.port;
 let bot: Bun.Subprocess | null = null;
-const done = (code: number) => { try { bot?.kill(); } catch {} try { srv.kill(); } catch {} rmSync(W, { recursive: true, force: true }); process.exit(code); };
-// up = the door answers; with JOIN_TOKEN /worlds is 401 (public reads gated 10-14)
-const up = !!(await tryUntil("the scratch server answers", () => fetch(`http://127.0.0.1:${PORT}/worlds`).then((r) => r.status < 500, () => false), { ms: 12_000, step: 150 }));
-if (!up) { console.error("scratch server never came up"); done(2); }
+const done = (code: number) => { try { bot?.kill(); } catch {} try { srv.proc.kill(); } catch {} rmSync(W, { recursive: true, force: true }); process.exit(code); };
+if (srv.dead) { console.error("scratch server never came up"); done(2); }
 
 const join_ = (id: string) => new Promise<WebSocket>((res, rej) => {
   const ws = new WebSocket(`ws://127.0.0.1:${PORT}/ws`);
@@ -64,6 +65,6 @@ check("a speaker not in SPEAKERS is not voiced", !/"bob"/.test(out));
   let said = ""; (async () => { for await (const c of p.stdout) said += Buffer.from(c).toString(); })();
   await tryUntil("the refused bot stops", () => p.exitCode !== null, { ms: 5000 });
   const stopped = p.exitCode !== null; try { p.kill(); } catch {} fake.stop(true);
-  check("G3-091 a hello refusal is said and the bot stops with 78 (EX_CONFIG): one join, no redial", stopped && p.exitCode === 78 && joins === 1 && /update the client/.test(said) && /stopping reconnects/.test(said), `exited ${stopped} (${p.exitCode}), ${joins} joins: ${said.slice(-300)}`); }
+  check("G3-091 a hello refusal is said and the bot stops with 78 (EX_CONFIG): one join, no redial", stopped && p.exitCode === 78 && joins === 1 && /requires a newer version of the engine to run\. Update eidoverse-worlds\./.test(said) && /stopping reconnects/.test(said), `exited ${stopped} (${p.exitCode}), ${joins} joins: ${said.slice(-300)}`); }
 console.log(`\n${S.pass} passed, ${S.fail} failed`);
 done(S.fail ? 1 : 0);

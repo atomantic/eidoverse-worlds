@@ -15,13 +15,14 @@
 //       is taken, using it is refused not-pushable (R6); a use whose component was removed since says so and writes nothing
 //   M   motion: the authority takes spin/orbit/path's conventional fields; the evaluator honours an orbit's period; the
 //       importer translates rpm and keeps center/face/period/points instead of parking them in imported:motion
-//   H   help text: physics.who and grabbable.who default to member (visitor until R 10-21), and every place an agent reads says so
+//   H   help text: physics.who and grabbable.who default to basic (visitor until R 10-21, member until R 12-06), and every place an agent reads says so
 //   P   people: a refusal in a person's words (no code, no tool syntax, things by label); warnings by label
 // @ts-nocheck
 import "../harness/fixture-ids.ts";   // fixtures seed the ids they read (R 10-17: writers never choose ids)
 import fs from "node:fs";
 import path from "node:path";
-import { ENGINE, scratch, copyTree, linkInto, readLF } from "../gate/common.ts";
+import { ENGINE } from "../gate/common.ts";
+import { runMutants, mutantTree, selfRunner } from "../gate/mutants.ts";
 import { recordComponents } from "../../shared/protocol/view.js";
 import { suite } from "../gate/suite.ts";
 
@@ -35,20 +36,20 @@ const opt = (k: string) => { const i = argv.indexOf(`--${k}`); return i >= 0 ? a
 const MUTANTS: [string, string, string | [string, string, string?][], string, string[]][] = [
   ["a named openable toggles open", "shared/protocol/authority/sockets.js", "field: h.field ?? (comp === \"openable\" ? \"open\" : undefined)", "field: h.field ?? (h.component === undefined ? \"open\" : undefined)", ["R3b"]],
   // R3 sees a default of door only once door itself is taken again (its refusal names openable too)
-  ["toggle's default is openable", "shared/protocol/authority/sockets.js", [["const comp = h.component ?? \"openable\"; return", "const comp = h.component ?? \"door\"; return"], ["if (name === \"door\") refuse(", "if (false) refuse(", "shared/protocol/authority/checks.js"]], "", ["O3", "R3"]],
-  ["Add Component plans what it offers (every plan an error: R1 would check nothing)", "shared/editschema.js", "  const own = addOwnOps(ent, id, name, np.ops.length ? undefined : value);", "  const own = { ops: [], errors: [\"mutant\"] };", ["R1"]],
+  ["toggle's default is openable", "shared/protocol/authority/sockets.js", [["const comp = h.component ?? \"openable\"; return", "const comp = h.component ?? \"door\"; return"], ["if (name === \"door\") refuse(", "if (false) refuse(", "shared/protocol/schema-check.js"]], "", ["O3", "R3"]],
+  ["Add Component plans what it offers (every plan an error: R1 would check nothing)", "shared/editschema.js", "  const own = addOwnOps(ent, id, name, np.ops.length ? undefined : value, live);", "  const own = { ops: [], errors: [\"mutant\"] };", ["R1"]],
   ["openable: angle or slide", "shared/protocol/authority/checks.js", "if (v.angle !== undefined && v.slide !== undefined) refuse(", "if (false) refuse(", ["O2"]],
   // the write check and the catalogue's slide range both bound a slide
   ["openable: slide bounds", "shared/protocol/authority/checks.js", [["if (v.slide !== undefined && !nums(v.slide, 3, 10)) refuse(", "if (false) refuse("], [", slide: { min: -10, max: 10 } },", " },", "shared/protocol/componentspec.js"]], "", ["O2"]],
   ["openable: the catalogue's ranges", "shared/protocol/componentspec.js", "ranges: { angle: { min: -Math.PI, max: Math.PI }, time: { min: 0, max: 10 }, slide: { min: -10, max: 10 } },", "", ["O2"]],
-  ["`door` is called openable", "shared/protocol/authority/checks.js", "if (name === \"door\") refuse(", "if (false) refuse(", ["O1"]],
+  ["`door` is called openable", "shared/protocol/schema-check.js", "if (name === \"door\") refuse(", "if (false) refuse(", ["O1"]],
   ["look shows the openable", "shared/protocol/authority/reads.js", "...(e.c.openable && typeof e.c.openable === \"object\" ? { openable: e.c.openable } : {})", "...({})", ["O4"]],
   ["the importer renames door", "tools/import-v1/translate-v1.js", "c[encName(k === \"door\" && !e.comp.openable ? \"openable\" : k)]", "c[encName(k)]", ["O5"]],
   ["the importer renames a reaction's door", "tools/import-v1/translate-v1.js", "} else if (h && typeof h === \"object\" && h.component === \"door\") out[k] = { ...h, component: \"openable\" };", "}", ["O5"]],
   ["a turn keeps the hinge", "shared/motioneval.js", "const shift = qApply(q0, [pv[0] - rp[0], pv[1] - rp[1], pv[2] - rp[2]]);\n  return { pos: base.pos.map((v, i) => v + shift[i]), q: qMul(q0, q) };", "return { pos: [...base.pos], q: qMul(q0, q) };", ["O6"]],
   ["the tween eases from where it was", "shared/motioneval.js", "return tw.from + (tw.to - tw.from) * u * u * (3 - 2 * u);", "return tw.to;", ["O6"]],
   ["Add Openable brings its open action", "shared/editschema.js", "...(rx.open ? [] : [OP.set(id, 'reactions', { ...rx, open: { kind: 'toggle', unless: 'locked' } })])], errors: [] };", "], errors: [] };", ["O7"]],
-  ["the hinge button", "shared/editschema.js", "comps.set('pivot', { pos: [round(k === 'hingeL' ? box[0][0] : box[1][0], 4)", "comps.set('pivot', { pos: [round(0 && k === 'hingeL' ? box[0][0] : box[1][0], 4)", ["O7"]],
+  ["the hinge button", "shared/editschema.js", "const at = [round(k === 'hingeL' ? box[0][0] : box[1][0], 4)", "const at = [round(0 && k === 'hingeL' ? box[0][0] : box[1][0], 4)", ["O7"]],
   ["a handler's effect is checked at write", "shared/protocol/authority/checks.js", "handlerCheck(at, act, h); effectCheck(s, id, act, h); } }", "handlerCheck(at, act, h); } }", ["R2", "R3", "R4"]],
   ["…the value it would write", "shared/protocol/authority/checks.js", "else would(comp, field === undefined ? h.value : { ...c[comp], [field]: h.value });", "", ["R2"]],
   ["…a field needs its component", "shared/protocol/authority/checks.js", "if (field !== undefined && !isObj(c[comp])) refuse(\"no-target\"", "if (false) refuse(\"no-target\"", ["R3"]],
@@ -64,44 +65,17 @@ const MUTANTS: [string, string, string | [string, string, string?][], string, st
   ["the importer: rpm → degPerSec", "tools/import-v1/translate-v1.js", "k === \"motion\" ? newMotion(v) : k === \"captions\"", "k === \"motion\" ? v : k === \"captions\"", ["M4"]],
   ["the editor's rate drops the period", "shared/descriptors.js", "clears: ['rpm', 'period']", "clears: ['rpm']", ["M5"]],
   ["Add Path starts where it stands", "shared/editschema.js", "  return [p0, [p0[0], p0[1], round(p0[2] + 2, 4)]]; };", "  return [[0, 0, 0], [0, 0, 2]]; };", ["M5"]],
-  ["help: physics.who's default", "shared/protocol/componentspec.js", "when it has no grabbable; default member)", "when it has no grabbable; default builder)", ["H1"]],
-  ["help: punt's default", "shared/protocol/verbspec.js", "who may is physics.who (default member)", "who may is physics.who (default builder)", ["H1"]],
+  ["help: physics.who's default", "shared/protocol/componentspec.js", "when it has no grabbable; default basic)", "when it has no grabbable; default builder)", ["H1"]],
+  ["help: punt's default", "shared/protocol/verbspec.js", "who may is physics.who (default basic)", "who may is physics.who (default builder)", ["H1"]],
   ["an open door is out of the way", "shared/protocol/authority/physics.js", "except.has(id) || openNow(st, id)) continue;", "except.has(id)) continue;", ["O8"]],
   ["a person's refusal drops tool syntax", "shared/protocol/refusal.js", "const fix = plainFix(r.fix);", "const fix = r.fix ?? \"\";", ["P1"]],
   ["a person's refusal names things", "shared/protocol/refusal.js", "const n = nameOf(id); if (!n) return m;", "const n = null; if (!n) return m;", ["P1", "P2"]],
   ["CONTROL (no-op: must stay green)", "shared/protocol/refusal.js", "export function refusalText(what, reply) {", "export function  refusalText(what, reply) {", []],
 ];
-async function runSelf(tree: string, only: string[] | null) {
-  const r = Bun.spawnSync(["bun", path.join(ENGINE, "test/protocol/shiplist-check.ts"), "--tree", tree, ...(only ? ["--only", only.join(",")] : [])], { cwd: ENGINE, env: { ...process.env, BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" } });
-  return { code: r.exitCode, out: r.stdout.toString() + r.stderr.toString() };
-}
-const SUBS = ["shared", "server", "tools", "test", "defs", "client/lib"];
-function mutantTree(tag: string) {
-  const d = scratch(tag);
-  for (const sub of SUBS) if (fs.existsSync(path.join(ENGINE, sub))) copyTree(path.join(ENGINE, sub), path.join(d, sub));
-  for (const f of ["package.json", "tsconfig.json", "bunfig.toml", "AGENTS.md"]) if (fs.existsSync(path.join(ENGINE, f))) fs.copyFileSync(path.join(ENGINE, f), path.join(d, f));
-  linkInto(fs.realpathSync(path.join(ENGINE, "node_modules")), path.join(d, "node_modules"));
-  return d;
-}
-if (argv.includes("--mutants")) {
-  let bad = 0;
-  const only = opt("only")?.split(",") ?? null;
-  for (const [name, file, find, repl, cases] of MUTANTS) {
-    if (only && !cases.some((c) => only.includes(c)) && !(only.includes("CONTROL") && !cases.length)) continue;
-    const d = mutantTree("smut");
-    const edits: [string, string, string][] = (Array.isArray(find) ? find : [[find, repl]]).map(([a, b, g]) => [g ?? file, a, b]);
-    const miss = edits.find(([g, a]) => readLF(path.join(d, g)).split(a).length !== 2);
-    if (miss) { bad++; console.log(`FAIL mutant '${name}': its text isn't found exactly once in ${miss[0]} (the gate moved?)`); continue; }
-    for (const [g, a, b] of edits) { const f = path.join(d, g); fs.writeFileSync(f, readLF(f).replace(a, () => b)); }
-    const r = await runSelf(d, cases.length ? cases : null);
-    const red = [...r.out.matchAll(/^\s*FAIL (\S+)/gm)].map((m) => m[1]);
-    const good = cases.length ? r.code !== 0 && cases.every((c) => red.includes(c)) : r.code === 0;
-    if (!good) bad++;
-    console.log(`${good ? "ok  " : "FAIL"} mutant '${name}' → ${cases.length ? `red: ${[...new Set(red)].join(",") || "(none)"} (want ${cases.join(",")})` : `exit ${r.code} (want 0)`}`);
-  }
-  console.log(`\nshiplist mutants: ${MUTANTS.length - bad}/${MUTANTS.length} as they should be`);
-  process.exit(bad ? 1 : 0);
-}
+if (argv.includes("--mutants")) await runMutants("shiplist-check", MUTANTS, {
+  tree: () => mutantTree("smut", { copy: ["shared", "server", "tools", "test", "defs", "client/lib", "package.json", "tsconfig.json", "bunfig.toml", "AGENTS.md"] }),
+  run: selfRunner("test/protocol/shiplist-check.ts"),
+});
 
 // ---------------- the cases ----------------
 const T = opt("tree") ?? ENGINE;
@@ -110,6 +84,7 @@ const imp = (p: string) => import(path.join(T, p));   // a module the tree lacks
 const D = await imp("shared/protocol/authority.js"), CAT = await imp("shared/protocol/componentspec.js"), TS = await imp("shared/protocol/verbspec.js");
 const SD = await imp("test/harness/scratchworld.ts"), TV1 = await imp("tools/import-v1/translate-v1.js"), FOLD = await imp("shared/protocol/fold.js");
 const ME = await imp("shared/motioneval.js"), ES = await imp("shared/editschema.js"), RF = await imp("shared/protocol/refusal.js");
+const VID = await imp("shared/video.js");
 const S = suite("shiplist", { cap: 500 });
 const ok = (id: string, cond: any, what: string, detail?: any) => { if (S.runs(id)) S.ok(cond, `${id} ${what}`, detail); };
 async function C(id: string, what: string, fn: () => any) {
@@ -137,7 +112,7 @@ await C("O2", "the authority takes openable {open, locked, angle, axis, time} an
   const bad = [{ open: false, angle: 1, slide: [1, 0, 0] }, { open: false, time: 11 }, { open: false, angle: 4 }, { open: false, slide: [20, 0, 0] }, { open: "yes" }].map((v) => why(W.call("set", { id: "gate", component: "openable", value: v })));
   return [good.every((x) => x === "ok") && bad.every((x) => x !== "ok"), { good, bad }];
 });
-await C("O3", "a visitor's use opens it (toggle's default is openable.open) and closes it again", () => {
+await C("O3", "another participant's use opens it (toggle's default is openable.open) and closes it again", () => {
   const W = world(); W.call("create", { id: "gate", model: "door", components: { openable: { open: false, locked: false }, reactions: { open: { kind: "toggle", unless: "locked" } } }, place: { at: [0, 0] } });
   const u1 = W.call("use", { id: "gate" }, "vic"); const o1 = W.state().entities.gate.c.openable?.open;
   const u2 = W.call("use", { id: "gate" }, "vic"); const o2 = W.state().entities.gate.c.openable?.open;
@@ -169,7 +144,7 @@ await C("O6", "every client's pose: a quarter turn about a hinge keeps the hinge
   const ease = F(tw, 0) === 0 && F(tw, 500) === 0.5 && F(tw, 1000) === 1 && F(tw, 250) < 0.25 && F({ from: 0.5, to: 0, t0: 0, dur: 500 }, 250) === 0.25;
   return [hingeStill && turned && slid && ease, { hingeStill, turned, slid, sl, ease }];
 });
-await C("O7", "the editor: Add Component offers Openable; it writes the openable and its open action (the authority takes them, a visitor opens it); the card has its fields; a hinge button puts the pivot on an edge; removing it takes its action along", () => {
+await C("O7", "the editor: Add Component offers Openable; it writes the openable and its open action (the authority takes them, another participant opens it); the card has its fields; a hinge button puts the pivot on an edge; removing it takes its action along", () => {
   const ent = { model: "door", pos: [0, 0, 0] }; const sc = ES.inspectSchema(ent, "gate", {});
   const offered = (sc.sections?.add ?? []).some((a: any) => a.name === "Openable" && !a.blocked);
   const add = ES.addOps(ent, "gate", "Openable");
@@ -200,10 +175,11 @@ await C("O8", "a body walks through an open door, not a shut one (the authority'
 // ---- R: reactions ----
 await C("R1", "every entry Add Component offers (a modelled thing; a swinging one) and plans without a choice or an error is one the authority takes; the ones it can't plan are exactly the three added by a gesture and, on the swinging thing, all five motions (it already moves as a whole)", () => {
   const out: any[] = [], skipped: string[] = []; let tried = 0;
+  VID.admitVideoSources(["solstice"]);   // a Video is added by value: a source this server admits
   for (const [label, ent, value] of [["plain", { model: "crate", pos: [0, 0, 0] }, undefined], ["swing", { model: "crate", pos: [0, 0, 0], motion: { type: "pendulum", amp: 0, period: 3.5 } }, undefined]] as any) {
     const sc = ES.inspectSchema(ent, "thing", { box: [[-0.3, 0, -0.3], [0.3, 0.6, 0.3]], parts: ["lid"] });
     for (const a of sc.sections.add) { if (a.blocked) continue;
-      const v = a.name === "Annotation" ? "local/recipe" : a.name === "Label" ? "x" : value;
+      const v = a.name === "Annotation" ? "local/recipe" : a.name === "Label" ? "x" : a.name === "Video" ? "solstice" : value;
       const r0 = ES.addOps(ent, "thing", a.name, v); if (r0.choice || r0.errors.length) { skipped.push(`${label}/${a.name}`); continue; }
       if (!r0.ops?.length) { out.push(`${label}/${a.name}: planned no ops`); continue; }
       tried++; const W = world("r1"); const made = W.call("create", { id: "thing", model: "crate", components: Object.fromEntries(Object.entries(recordComponents(ent)).filter(([k]) => k !== "pos")), place: { at: [0, 0] } });
@@ -301,11 +277,11 @@ await C("M5", "the editor: a rate typed on an orbit drops its period (one speed)
 });
 
 // ---- H: help text ----
-await C("H1", "what agents read says physics.who and grabbable.who default to member (3b3ad8e2; visitor until R 10-21), never builder", () => {
+await C("H1", "what agents read says physics.who and grabbable.who default to basic (3b3ad8e2; visitor until R 10-21, member until R 12-06), never builder", () => {
   const agents = fs.readFileSync(path.join(T, "AGENTS.md"), "utf8"), i = agents.indexOf("`grabbable.who` says who may pick it up");   // the passage itself, not a phrase that may have gone
   const texts = [CAT.COMPONENTS.physics.help, CAT.COMPONENTS.grabbable.help, JSON.stringify(TS), i < 0 ? "" : agents.slice(i, i + 400)];
   const bad = texts.filter((t) => /default builder/.test(t)).map((t) => t.slice(0, 80));
-  return [!bad.length && texts.every((t) => t.length > 0) && texts.every((t) => /default member/.test(t)), { bad, lens: texts.map((t) => t.length), agents: texts[3].slice(0, 120) }];
+  return [!bad.length && texts.every((t) => t.length > 0) && texts.every((t) => /default basic/.test(t)), { bad, lens: texts.map((t) => t.length), agents: texts[3].slice(0, 120) }];
 }).catch(() => {});
 
 // ---- P: people ----
@@ -318,7 +294,7 @@ await C("P1", "a refusal for a person: what they tried and why, no refusal code,
   return [p.includes("“Front door”") && !/3485c78e|\(locked\)|\{|throughLock|§/.test(p) && /ask someone who can/i.test(plainTeach) && plainTeach.includes("“Desk lamp”") && agent.includes("(locked)") && agent.includes("throughLock"), { p, plainTeach, agent }];
 });
 await C("P1c", "a fix whose plain clauses come before its tool syntax keeps them for a person (the owner-only refusal's 'ask the world's owner' was dropped whole)", () => {
-  const r = { refused: { code: "rights", reason: "changing @world.about needs an owner; you are a builder", fix: "ask the world's owner; help shows your role and permissions; say {text, to: <owner>} reaches them" } };
+  const r = { refused: { code: "rights", reason: "changing @world.about needs an owner; you hold the builder role", fix: "ask the world's owner; help shows your role and permissions; say {text, to: <owner>} reaches them" } };
   const p = RF.plainRefusal("change about", r);
   return [/Ask the world's owner; help shows your role and permissions/.test(p) && !/[{}<]/.test(p), { p }];
 });
@@ -339,7 +315,7 @@ await C("P2", "a warning for a person names things by label (an agent's still by
 await C("P3", "the client shows a person the plain words and the authority's warnings (edit sends), and a moderator's warning on the XR quad in a headset", () => {
   const src = (f: string) => fs.readFileSync(path.join(T, f), "utf8");   // a missing file throws (the row FAILs, naming it)
   const editSrc = src("client/lib/edit/writes.js"), ppl = src("client/lib/ui/people.js"), xr = src("client/lib/xr/xrask.js");
-  return [/toast\(text, 'warn'/.test(editSrc) && /const text = plain\(what, r\)/.test(editSrc) && /showWarnings\(what, r\)/.test(editSrc) && /xrActive\(\)\s*\n?\s*\? chooseXR/.test(ppl) && /bus\.on\('edit-warned'/.test(xr),
+  return [/toast\(text, 'warn'/.test(editSrc) && /plain\(what, r\)/.test(editSrc) && /showWarnings\(what, r\)/.test(editSrc) && /xrActive\(\)\s*\n?\s*\? chooseXR/.test(ppl) && /bus\.on\('edit-warned'/.test(xr),
     "(the browser stages in test/protocol/shiplist-probe.ts watch these happen)"];
 });
 

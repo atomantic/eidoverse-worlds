@@ -1,19 +1,21 @@
 import { CONFIG, bus, report } from '../../base.js';
+import { isNewWorldName, isFoundWorldName } from '../../../../shared/worldname.js';
 import { SHOVE_REACH } from '../../../../shared/protocol/physconst.js';
-import { CUSTOM_ID, isOwner, effectiveOf } from '../../../../shared/protocol/roles.js';
+import { CUSTOM_ID, isOwner, effectiveOf, roleWords, roleName } from '../../../../shared/protocol/roles.js';
 import { DOORS, doorOf, doorWrites, durationMs, leftWords, notADoor } from '../../../../shared/protocol/access.js';
 import { actorName as actorLabel } from '../../../../shared/protocol/names.js';
 const worldComponents = () => replica.st?.entities?.['@world']?.c ?? {};
 import { captureFrame } from '../../render/capture.js';
 import { register, dispatch } from './registry.js';
 import { plain } from '../plainwords.js';
-import { entities, worldHasOwner, bagOf } from '../../world.js';
+import { entities, worldHasOwner, bagOf, avatarMounts } from '../../world.js';
 import { resolveThing, handleOf } from '../../../../shared/thingref.js';
 function thingNamed(word) {
   if (!word) return null;
-  const r = resolveThing(word, [...entities.keys()].map((id) => ({ id, label: bagOf(id)?.label })));
+  const visibleIds = [...entities.keys()].filter((id) => clientLevelFor(id) !== 'none');
+  const r = resolveThing(word, visibleIds.map((id) => ({ id, label: bagOf(id)?.label })));
   if (r.id) return { id: r.id };
-  if (r.ambiguous) return { err: `"${word}" names ${r.ambiguous.length} things — say which (its handle works): ${r.ambiguous.slice(0, 6).map((t) => `${typeof t.label === 'string' ? `"${t.label}" ` : ''}#${handleOf(t.id, entities.keys())}`).join(', ')}` };
+  if (r.ambiguous) return { err: `"${word}" names ${r.ambiguous.length} things — say which (its handle works): ${r.ambiguous.slice(0, 6).map((t) => `${typeof t.label === 'string' ? `"${t.label}" ` : ''}#${handleOf(t.id, visibleIds)}`).join(', ')}` };
   return null;
 }
 import {
@@ -21,21 +23,23 @@ import {
 } from '../../net.js';
 import { remotes } from '../../player/remotes.js';
 import { serverNow, serverUntil } from '../../serverclock.js';
-import { myState, setPosture, flightReport } from '../../player/controller.js';
+import { myState, flightReport, standUp, sitHere, flying, offGround, unstickMe, respawnAsked } from '../../player/controller.js';
 import { punt as puntThing, grab, put, drop, throwHeld } from '../../thingphysics.js';
 import { logChat } from '../chat.js';
 import { toggleHelp, flashHint } from '../ui.js';
 import { sceneAttach, sceneDetach } from '../../scenegraph.js';
 import { ANIM_ORDER, ANIM_CLIPS } from '../../avatar/avatar.js';
+import { LOCOMOTION_SLOTS } from '../../../../shared/clipdefs.js';
 import { setPushable, pushable } from '../../player/consent.js';
-import { trySitOn, sitOnGround } from '../../player/localbody.js';
+import { trySitOn, vacateSeat } from '../../player/localbody.js';
 import { getMe } from '../../player/mybody.js';
-import { setMyReach, clearMyReach } from '../../player/reachnet.js';
+import { clearMyReach, limbLabel, myReachLimbs, myDefaultReachLimb, contactSpecsOf, reachToward } from '../../player/reachnet.js';
 import { SIM_ID } from '../../../../shared/sim.js';
-import { send } from '../../edit/writes.js';
+import { keyLabel } from '../../../../shared/input.js';
+import { send, clientLevelFor } from '../../edit/writes.js';
 import * as OP from '../../../../shared/requests.js';
 import { canonicalPoint, CONTACT_POINTS } from '../../../../shared/contact.js';
-import { TOUCH_GAP } from '../../../../shared/reachwire.js';
+import { canonicalLimb } from '../../../../shared/reachwire.js';
 import { panelAlpha, setPanelAlpha } from '../stylepanel.js';
 import { readFrameIdentityName } from '../../../../shared/portosframe.js';   // fork-only: /name under a PortOS host
 import { portosSession, requestIdentityRename } from '../../portosframe.js';
@@ -84,8 +88,11 @@ register('role', (arg) => {
   if (!who || who === CONFIG.name) {
     const r = net.myRights;
     if (!r) return logChat('*', 'not in a world yet');
-    if (!worldHasOwner()) return logChat('*', `you: ${r.role}${extras((k) => !!r.permissions?.includes(k))} — this world has no owner, so everyone is capped at member`);
-    return logChat('*', `you: ${r.role}${extras((k) => !!r.permissions?.includes(k))}${!r.permissions?.includes('build') ? ' — you can look, talk and use things; an owner can make you a builder' : ''}`);
+    if (!worldHasOwner()) return logChat('*', `you: ${r.role}${extras((k) => !!r.permissions?.includes(k))} — this world has no owner, so everyone is capped at the basic role`);
+    const hasBuild = !!r.permissions?.includes('build'), hasInspect = !!r.permissions?.includes('inspect');
+    const hint = !hasBuild ? ' — you can look, talk and use things; an owner can make you a builder'
+      : !hasInspect ? ' — you have build without inspect, so builder mode is unavailable (PROTOCOL §7); an owner can add inspect' : '';
+    return logChat('*', `you: ${r.role}${extras((k) => !!r.permissions?.includes(k))}${hint}`);
   }
   lookupPerson(who).then((ppl) => {
     if (ppl === null) return logChat('*', `couldn't look up ${who} just now — try again`);
@@ -107,11 +114,11 @@ register('grant', (arg) => {
   const flag = (k) => { const f = parts.find((p) => p === `+${k}` || p === `-${k}`); return f === undefined ? undefined : f[0] === '+'; };
   const gen = flag('gen'), fly = flag('fly');
   if (!id || (!role && gen === undefined && fly === undefined && !dur && !forever)) {
-    return logChat('*', 'usage: /grant <name> <role> [+gen] [+fly] [for 2h|forever] — roles: member, builder, moderator, owner, or one this world defines; /grant * <role> for everyone who signed in');
+    return logChat('*', 'usage: /grant <name> <role> [+gen] [+fly] [for 2h|forever] — roles: basic, builder, moderator, owner, or one this world defines; /grant * <role> for everyone who signed in');
   }
   const can = gen !== undefined || fly !== undefined ? { ...(gen !== undefined ? { generate: gen } : {}), ...(fly !== undefined ? { fly } : {}) } : null;
   if (id === '*') {
-    if (isOwner({ role })) return logChat('*', 'everyone can\'t be an owner — /grant * builder or /grant * member');
+    if (isOwner({ role })) return logChat('*', 'everyone can\'t be an owner — /grant * builder or /grant * basic');
     if (dur || forever) return logChat('*', 'the world\'s default role never expires — /access invite-only|watch closes a world instead');
     const dr = worldComponents()['default-role'];
     const value = { ...(role ? { role } : {}), ...(can ? { can: { ...(dr?.can && typeof dr.can === 'object' ? dr.can : {}), ...can } } : {}) };
@@ -153,7 +160,7 @@ function showMembers() {
   const wc = worldComponents(), now = serverNow();
   const door = doorOf(wc);
   const rows = Object.entries(wc).filter(([k, v]) => k.startsWith('roles:') && v && typeof v === 'object')
-    .map(([k, v]) => `${actorLabel(k.slice(6))} — ${v.role}${Number.isSafeInteger(v.until) ? ` (${leftWords(v.until, now)})` : ''}`);
+    .map(([k, v]) => `${actorLabel(k.slice(6))} — ${roleName(wc, v.role)}${Number.isSafeInteger(v.until) ? ` (${leftWords(v.until, now)})` : ''}`);
   logChat('*', `who can come into "${CONFIG.world}": ${door === 'signed-in' ? 'anyone signed in' : DOORS[door]}${rows.length ? `\n${rows.join('\n')}` : '\nnobody is listed by name'}`);
 }
 
@@ -191,7 +198,17 @@ register('punt', (arg) => {
   puntThing(arg);
 });
 register('grab', (arg) => grab((arg || '').trim() || undefined));
-register('put', (arg) => put((arg || '').trim() || undefined));
+register('put', (arg) => {   // /put [held] · /put <held> on|in|onto|into <thing> [socket]; a label may be several words, or quoted
+  const unq = (x) => x.trim().replace(/^(["'])(.*)\1$/, '$2'), line = (arg || '').trim();
+  const into = /^(.+?)\s+(?:on|in|onto|into)\s+(.+)$/i.exec(line);
+  if (!into) { const w = unq(line); const t = thingNamed(w); if (t?.err) return logChat('*', t.err); return put(t?.id ?? (w || undefined)); }
+  const held = thingNamed(unq(into[1])); if (held?.err) return logChat('*', held.err);
+  const rest = into[2].trim(); let to = thingNamed(unq(rest)), socket = null;
+  if (!to && /\s/.test(rest)) { const i = rest.lastIndexOf(' '); to = thingNamed(unq(rest.slice(0, i))); socket = rest.slice(i + 1); }
+  if (to?.err) return logChat('*', to.err);
+  if (!to) return logChat('*', `nothing here called "${unq(rest)}"`);
+  put(held?.id ?? unq(into[1]), null, { to: to.id, socket });
+});
 register('drop', (arg) => drop((arg || '').trim() || undefined));
 register('throw', (arg) => throwHeld(arg));
 register('ban', (arg) => moderate('ban', arg));
@@ -240,7 +257,9 @@ register('gunban', (arg) => moderateServer('gunban', arg));
 register('gbans', () => sendMod('server-bans'));
 
 register('boom', async (arg) => {
-  const nums = (arg || '').trim().split(/\s+/).filter(Boolean).map(Number).filter(Number.isFinite);
+  const parts = (arg || '').trim().split(/\s+/).filter(Boolean);
+  const nums = parts.map(Number);
+  if (parts.length > 2 || nums.some((n) => !Number.isFinite(n))) return logChat('*', 'usage: /boom [power] [radius]');
   const r = await send({ verb: 'force', args: { at: [myState.pos.x, myState.pos.y, myState.pos.z], ...(nums[0] !== undefined ? { power: nums[0] } : {}), ...(nums[1] !== undefined ? { radius: nums[1] } : {}) } }, { what: 'a blast', record: false });
   if (r?.ok) logChat('*', `boom — ${r.punted?.length ?? 0} thing${r.punted?.length === 1 ? '' : 's'} sent flying, ${r.bodies?.shoved ?? 0} ${r.bodies?.shoved === 1 ? 'body' : 'bodies'} knocked over (${r.radius} m, ${r.power} m/s)`);
 });
@@ -287,15 +306,18 @@ function shovePerson(target, pow, word) {
   logChat('*', `you ${word} ${target}`);
 }
 
-const LIMB_WORD = { leftHand: 'left hand', rightHand: 'right hand', leftFoot: 'left foot', rightFoot: 'right foot' };
-const pointOf = (words) => {
+const pointOf = (words, available = CONTACT_POINTS) => {
   const joined = words.join(' ');
   if (!joined) return null;
-  if (/^head$/i.test(joined)) return 'head_top';
-  return canonicalPoint(joined);
+  if (/^head$/i.test(joined)) return canonicalPoint('head_top', available) ?? canonicalPoint(joined, available);
+  return canonicalPoint(joined, available);
 };
 
 register('touch', (arg) => {
+  if (!getMe()) return logChat('*', 'no body yet');
+  const advertised = myReachLimbs();
+  const defLimb = myDefaultReachLimb();
+  if (!defLimb) return logChat('*', 'this body has nothing to reach with');
   const parts = (arg || '').trim().split(/\s+/).filter(Boolean);
   let who = null, rest = parts;
   if (parts.length) {
@@ -307,53 +329,61 @@ register('touch', (arg) => {
       if (hit) { who = hit; rest = parts.slice(1); }
     }
   }
-  let limb = 'rightHand';
-  let words = rest;
-  const last = rest[rest.length - 1]?.toLowerCase();
-  if (last === 'left' || last === 'right') {
-    const before = rest.slice(0, -1);
-    if (before.length === 0 || pointOf(before)) {
-      limb = last === 'left' ? 'leftHand' : 'rightHand';
-      words = before;
-    }
-  }
-  const point = words.length ? pointOf(words) : 'shoulder_l';
-  if (!point) {
-    if (!who && parts.length) {
-      return logChat('*', `nobody here called "${parts[0]}" (and no contact point by that name) — /who lists people; points: ${Object.keys(CONTACT_POINTS).join(', ')}`);
-    }
-    return logChat('*', `no contact point called "${words.join(' ')}" — try: ${Object.keys(CONTACT_POINTS).join(', ')}`);
-  }
-  if (!who) {
+  let targetWho = who;
+  if (!targetWho) {
     let bestD = 6;
     for (const [id, r] of remotes) {
       if (!r.avatar) continue;
       const d = Math.hypot(r.avatar.root.position.x - myState.pos.x, r.avatar.root.position.z - myState.pos.z);
-      if (d < bestD) { bestD = d; who = id; }
+      if (d < bestD) { bestD = d; targetWho = id; }
     }
-    if (!who) return logChat('*', 'nobody nearby to touch — /touch <name> works from farther away');
   }
-  if (who !== CONFIG.name && !remotes.get(who)?.avatar) return logChat('*', `${who} isn't here (or still loading)`);
-  const err = setMyReach(limb, { who, point });
-  if (err) return logChat('*', err);
-  const whose = who === CONFIG.name ? 'your own' : `${who}'s`;
-  logChat('*', `you reach for ${whose} ${point} (${LIMB_WORD[limb]})…`);
-  setTimeout(() => {
-    const s = getMe()?.reachStatus?.()?.[limb];
-    if (!s || !Number.isFinite(s.gap)) return;
-    if (s.gap <= TOUCH_GAP) {
-      logChat('*', `…your ${LIMB_WORD[limb]} reaches ${whose} ${point} (endpoint gap ${Math.round(s.gap * 1000)}mm) — tracking continues until /letgo`);
-    } else {
-      logChat('*', `…${s.gap.toFixed(2)}m short${s.bound?.length ? ` (${s.bound.join(', ')})` : ''} — the arm stays reaching; step closer and it will land`);
+  const available = (targetWho ? contactSpecsOf(targetWho) : null) ?? CONTACT_POINTS;
+  const availNames = Object.keys(available);
+  let limb = defLimb;
+  let words = rest;
+  const last = rest[rest.length - 1];
+  const lastLow = last?.toLowerCase();
+  if (last) {
+    const before = rest.slice(0, -1);
+    const canBeTail = before.length > 0 ? Boolean(pointOf(before, available)) : !pointOf(rest, available);
+    if (canBeTail) {
+      const resolved = canonicalLimb(last, advertised);
+      if (resolved) {
+        limb = resolved;
+        words = before;
+      } else if (lastLow === 'left' || lastLow === 'right') {
+        return logChat('*', `this body has no ${lastLow} reach chain — available: ${advertised.join(', ')}`);
+      }
     }
-  }, 600);
+  }
+  const defaultPoint = availNames.includes('shoulder_l') ? 'shoulder_l' : availNames[0];
+  const point = words.length ? pointOf(words, available) : defaultPoint;
+  if (!point) {
+    if (!who && parts.length) {
+      return logChat('*', `nobody here called "${parts[0]}" (and no contact point by that name) — /who lists people; points: ${availNames.join(', ')}`);
+    }
+    return logChat('*', `no contact point called "${words.join(' ')}" — try: ${availNames.join(', ')}`);
+  }
+  who = targetWho;
+  if (!who) return logChat('*', 'nobody nearby to touch — /touch <name> works from farther away');
+  if (who !== CONFIG.name && !remotes.get(who)?.avatar) return logChat('*', `${who} isn't here (or still loading)`);
+  reachToward(limb, who, point, logChat);
 });
 
 register('letgo', (arg) => {
-  const v = (arg || '').trim().toLowerCase();
-  const limb = v === 'left' ? 'leftHand' : v === 'right' ? 'rightHand' : null;
+  const v = (arg || '').trim();
+  if (!v) {
+    clearMyReach(null);
+    return logChat('*', 'you let go');
+  }
+  if (!getMe()) return logChat('*', 'no body yet');
+  const advertised = myReachLimbs();
+  if (!advertised.length) return logChat('*', 'this body has nothing to reach with');
+  const limb = canonicalLimb(v, advertised);
+  if (!limb) return logChat('*', `no reach chain called "${v}" — available: ${advertised.join(', ')}`);
   clearMyReach(limb);
-  logChat('*', limb ? `you lower your ${LIMB_WORD[limb]}` : 'you let go');
+  logChat('*', `you lower your ${limbLabel(limb)}`);
 });
 register('pushable', (arg) => {
   const v = (arg || '').trim().toLowerCase();
@@ -364,14 +394,14 @@ register('pushable', (arg) => {
 register('fork', (arg) => {
   const to = (arg || '').trim();
   if (!to) return logChat('*', 'usage: /fork <new-name> — copies this world into a new one');
-  if (!/^[a-z0-9_-]{1,64}$/i.test(to)) return logChat('*', `"${to}" won't do as a world name — letters, digits, - and _ only`);
+  if (!isNewWorldName(to)) return logChat('*', `"${to}" won't do as a world name — 1 to 64 lowercase letters, digits, - and _ only, starting with a letter or digit`);
   sendWorldFork(to);
 });
 
 register('newworld', (arg) => {
   const [name, ...rest] = (arg || '').trim().split(/\s+/);
   if (!name) return logChat('*', 'usage: /newworld <name> [title] — founds a new, empty world that you own');
-  if (!/^[a-z0-9][a-z0-9-]{2,31}$/.test(name)) return logChat('*', `"${name}" won't do as a world name — 3 to 32 lowercase letters, digits and -`);
+  if (!isFoundWorldName(name)) return logChat('*', `"${name}" won't do as a world name — 3 to 32 lowercase letters, digits and -, starting with a letter or digit`);
   sendWorldFound(name, rest.join(' ') || undefined);
 });
 
@@ -393,6 +423,22 @@ register('debug', (arg) => {
       logChat('*', `${t} [${kind}] ${Object.entries(rest).map(([k, v]) => `${k}=${typeof v === 'string' ? v : JSON.stringify(v)}`).join(' ')}`);
     }
   }, (e) => logChat('*', `the flight recorder couldn't be read (${e.message}) — /debug again`));
+});
+
+// Downloads, not the clipboard: Firefox and Safari refuse a clipboard write this long after the keypress (#42).
+register('receipt', (arg) => {
+  const secs = Math.min(20, Math.max(1, parseInt(arg, 10) || 5));
+  logChat('*', `sampling frames for ${secs} s — keep this tab in front`);
+  import('../../debug/perfscope.js').then((m) => m.perfReceipt({ secs })).then((r) => {
+    const a = document.createElement('a');
+    // a data: URL, as saveScreenshot's: no blob URL to revoke, and nothing modhole MH1 has to vouch for
+    a.href = `data:application/json;charset=utf-8,${encodeURIComponent(JSON.stringify(r, null, 1))}`;
+    a.download = `receipt-${CONFIG.world}-${r.at.replace(/[:.]/g, '-')}.json`;
+    a.click();
+    const f = r.frames;
+    logChat('*', f.refused ? `receipt saved without frame times (${f.refused})`
+      : `receipt saved: ${f.fps} fps, p95 ${f.frameTimeMs?.p95} ms on ${r.environment.backend}${f.stalled ? ' (frames stalled)' : ''}`);
+  }, (e) => logChat('*', `the receipt couldn't be taken (${e.message})`));
 });
 
 register('mount', (arg) => {
@@ -420,21 +466,73 @@ register('use', (arg) => {
   send(OP.use(id, action || null), { what: action ? `${action} ${id}` : `use ${id}` });
 });
 
+const UNSTUCK_SAID = {
+  'on-top': 'You\'re now standing on top of what you were stuck in.',
+  nearby: 'You moved to a free spot nearby.',
+  free: 'You\'re not stuck: nothing holds you here, so you stay put. /respawn takes you back to the world\'s arrival place.',
+};
+const BACK = '/respawn takes you back to the world\'s arrival place.';
+const seatedWords = (cmd) => `You're on a seat. Get off first (${keyLabel('leave')}), then use /${cmd}.`;
+const seated = () => avatarMounts.has(CONFIG.name);   // mounted at all, as localbody.js and the agent's myOccupancy read it
+const fixSaid = (fix) => (fix && !/teleport/.test(fix) ? ` (${fix})` : '');   // a refused walk's fix may offer a teleport: the reply names /respawn instead
+const refusedWords = (r) => (r.refused?.didntLand ? `You stay where you are. The world didn't answer in time, and it still has you at ${r.refused.at.map((n) => n.toFixed(1)).join(', ')}, so the move didn't land.`
+  : r.refused?.mayHaveLanded ? `You stay where you are for now. The world hasn't answered yet, so the move may still land (${r.refused.reason}).`
+  : r.refused ? `You stay where you are. The world refused: ${r.refused.reason}${fixSaid(r.refused.fix)}.` : 'You stay where you are, because the world didn\'t answer.');
+register('unstuck', async () => {
+  if (seated()) return logChat('*', seatedWords('unstuck'));
+  if (flying()) return logChat('*', `You're flying, so nothing holds you. Land first (${keyLabel('body:fly')}), then use /unstuck.`);
+  const off = offGround(); if (off) return logChat('*', `You're not stuck: you're ${off}, so nothing holds you. Once you're standing, /unstuck can look again.`);
+  const r = await unstickMe();
+  if (!r.spot) return logChat('*', `Nothing near you is free. ${BACK}`);
+  logChat('*', r.ok ? UNSTUCK_SAID[r.spot.how] : `${refusedWords(r)} ${BACK}`);
+});
+register('respawn', async () => {
+  if (seated()) return logChat('*', seatedWords('respawn'));
+  const r = await respawnAsked();
+  if (r.ok) return logChat('*', 'You\'re back at the world\'s arrival place.');
+  logChat('*', r.unloaded ? 'This world hasn\'t loaded yet.' : refusedWords(r));
+});
+
+register('occupy', (arg) => {   // /ride and /drive too: any station; its action only names what you do there
+  const [word, slot] = (arg || '').trim().split(/\s+/);
+  if (!word) return logChat('*', 'usage: /occupy <thing> [socket] — get on a seat or station (/vacate gets you off)');
+  const t = thingNamed(word); if (t?.err) return logChat('*', t.err);
+  if (!t) return logChat('*', `nothing here called "${word}"`);
+  if (!trySitOn(t.id, slot || null)) logChat('*', `${word} has no free seat or station${slot ? ` called "${slot}"` : ''}`);
+});
+register('vacate', () => { vacateSeat(); });
+register('stand', (arg) => { if (/^up$/i.test((arg || '').trim())) standUp(); else logChat('*', '/stand up stands you up: off a seat, or up from sitting or lying (the stand tile)'); });
+
 register('sit', (arg) => {
   const [word, slot] = (arg || '').trim().split(/\s+/);
-  // /sit ground (or here) asks for no seat: decided before thing resolution, so it never resolves as a thing (PR #165)
-  if (/^(ground|here)$/i.test(word)) { sitOnGround(); return; }
-  const t = thingNamed(word); if (t?.err) return logChat('*', t.err);   // by id, label or handle
-  if (!trySitOn(t?.id ?? (word || null), slot || null)) setPosture('sit');
+  if (!word || /^(ground|here)$/i.test(word)) { sitHere(); return; }   // the command is literal: seats only by name; X is the contextual one (#152)
+  const t = thingNamed(word); if (t?.err) return logChat('*', t.err);
+  if (!t) return logChat('*', `nothing here called "${word}"`);
+  if (!trySitOn(t.id, slot || null)) logChat('*', `${word} has no free seat${slot ? ` called "${slot}"` : ''}`);
 });
 
 register('anim', (arg) => {
-  const name = (arg || '').trim().toLowerCase();
-  if (!ANIM_ORDER.includes(name) && !Object.keys(ANIM_CLIPS).includes(name)) {
-    return logChat('*', `actions: ${Object.keys(ANIM_CLIPS).join(', ')}`);
+  const raw = (arg || '').trim();
+  const me = getMe();
+  const isNonHumanoid = Boolean(me?.vrm && !me.vrm.humanoid);
+  const bodySlots = me?.vrm?.userData?.bodyTags?.clips ?? {};
+  const bodyClips = Object.keys(bodySlots).filter((k) => !LOCOMOTION_SLOTS.has(k) && Boolean(me?.actions?.[k]));
+  const allowed = isNonHumanoid
+    ? bodyClips
+    : [...new Set([...Object.keys(ANIM_CLIPS), ...ANIM_ORDER, ...bodyClips])];
+  const name = allowed.find((k) => k.toLowerCase() === raw.toLowerCase()) ?? '';
+  if (!name) {
+    return logChat('*', allowed.length
+      ? `actions: ${allowed.join(', ')}`
+      : 'this body has no gesture animations');
   }
-  getMe()?.playOnce(name);
-  myState.anim = name;
+  Promise.resolve(me?.playOnce(name)).then((res) => {
+    if (res && res.ok === false) {
+      logChat('*', `this body doesn't have a "${name}" animation${allowed.length ? ` (available: ${allowed.join(', ')})` : ''}`);
+      return;
+    }
+    myState.anim = name;
+  });
 });
 
 register('goto', (arg) => {
@@ -487,7 +585,7 @@ export function initCommands() {
     if (key === saidRights) return; saidRights = key;
     if (!r.open && !isOwner(r)) {
       const extra = Array.isArray(r.permissions) ? '' : r.gen ? ' +gen' : '';
-      logChat('*', `this world has an owner — you are ${/^[aeiou]/i.test(r.roleName ?? r.role) ? 'an' : 'a'} ${(r.roleName ?? r.role).toLowerCase()}${extra} here`);
+      logChat('*', `this world has an owner — you hold ${roleWords(null, r.role, r.roleName ?? r.role)}${extra} here`);
     }
   });
 
@@ -495,11 +593,11 @@ export function initCommands() {
 
   const recentReach = new Map();
   const narrate = (type, { who, limb, point }) => {
-    const lw = LIMB_WORD[limb] ?? limb;
+    const lw = limbLabel(limb);
     if (type !== 'release') {
       const key = `${type}:${who}:${limb}`;
       const now = performance.now();
-      if (now - (recentReach.get(key) ?? 0) < 10_000) return;
+      if (now - (recentReach.get(key) ?? -Infinity) < 10_000) return;
       recentReach.set(key, now);
     }
     if (type === 'reach') logChat('*', `${who} reaches toward your ${point ?? 'position'} (${lw})`);

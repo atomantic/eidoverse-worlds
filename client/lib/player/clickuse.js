@@ -1,6 +1,6 @@
 import { THREE, camera, canvas } from '../core.js';
 import { outOfMyView } from '../edit/myview.js';
-import { bagOf, entities, socketsOn } from '../world.js';
+import { bagOf, entities, socketsOn, objectOfId } from '../world.js';
 import { contextMenu, closeContextMenu } from '../edit/fieldpanels.js';
 import { flashHint } from '../ui/ui.js';
 import { xrActive } from '../xr/xrask.js';
@@ -38,8 +38,7 @@ export function offersOf(id, { spot = null } = {}) {
 }
 
 const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
-/** The nearest thing under the pointer that offers something: its id, or null. */
-export function thingAt(clientX, clientY) {
+function thingHit(clientX, clientY) {
   const lock = document.pointerLockElement === canvas, r = canvas.getBoundingClientRect();
   if (lock) ndc.set(0, 0); else ndc.set(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1);
   ray.setFromCamera(ndc, camera);
@@ -48,9 +47,15 @@ export function thingAt(clientX, clientY) {
   const holding = physicsApi.mine().length > 0;
   for (const [id, o] of entities) if (o && !through(id) && (holding || canGrab(id) || actionsOf(id).length || occupiableOf(id) || physicsApi.mine().includes(id))) targets.push(o);
   if (!targets.length) return null;
-  let root = ray.intersectObjects(targets, true).find((h) => h.distance > NEAR && !outOfMyView(h.object))?.object;
+  const hit = ray.intersectObjects(targets, true).find((h) => h.distance > NEAR && !outOfMyView(h.object));
+  if (!hit) return null;
+  let root = hit.object;
   while (root && !root.userData.entityId) root = root.parent;
-  return root?.userData.entityId ?? null;
+  return root ? { id: objectOfId(root.userData.entityId), distance: hit.distance } : null;
+}
+/** The nearest thing under the pointer that offers something: its id (a part's object), or null. */
+export function thingAt(clientX, clientY) {
+  return thingHit(clientX, clientY)?.id ?? null;
 }
 
 const WALK_MAX = 14;
@@ -99,12 +104,27 @@ canvas.addEventListener('mousedown', (e) => { press = (e.button === 0 || e.butto
 addEventListener('mouseup', (e) => {
   const p = press; press = null;
   if (!p || e.button !== p.b || off() || Math.hypot(e.clientX - p.x, e.clientY - p.y) > CLICK_TRAVEL || performance.now() - p.t > CLICK_MS) return;
-  const over = thingAt(e.clientX, e.clientY), heldNow = physicsApi.mine()[0];
+  const hit = thingHit(e.clientX, e.clientY), over = hit?.id ?? null, heldNow = physicsApi.mine()[0];
+  if (p.b === 2) {
+    const person = hooks?.personAt?.(e.clientX, e.clientY) ?? null;
+    if (person?.id && (!hit || person.distance < hit.distance)) {
+      hooks.openPersonMenu?.(person.id, e.clientX, e.clientY);
+      return;
+    }
+  }
   if (!over && heldNow && p.b === 0) { const spot = aimPoint(e.clientX, e.clientY); void (spot ? putAtSpot(heldNow, spot) : physicsApi.put(heldNow)); return; }
-  const id = over ?? heldNow; if (!id) return;
+  const canInspect = typeof hooks.inspect === 'function' && hooks.canInspect?.() !== false;
+  const pickedInspect = p.b === 2 && !over && !heldNow && canInspect && document.pointerLockElement !== canvas ? (hooks.pickInspect?.(e.clientX, e.clientY) ?? null) : null;
+  const id = over ?? pickedInspect ?? heldNow; if (!id) return;
   const own = offersOf(id), spotted = over && heldNow && (p.b === 2 || !own.length) ? offersOf(id, { spot: aimPoint(e.clientX, e.clientY) }) : null;
-  const offers = spotted ?? own; if (!offers.length) return;
-  if (p.b === 0) { void (offers[0].reach ? fetchIt(id, offers[0]) : offers[0].run()); return; }
+  const base = spotted ?? own;
+  if (p.b === 0) { if (!base.length) return; void (base[0].reach ? fetchIt(id, base[0]) : base[0].run()); return; }
+  const offers = [...base];
+  if (canInspect && (over || pickedInspect || id === heldNow) && hooks.canInspectThing?.(id) !== false) {
+    const L = bagOf(id)?.label, name = typeof L === 'string' && L.trim() ? L.trim().slice(0, 40) : (nameOf(id) ?? id);
+    offers.push({ k: 'inspect', label: `inspect ${name}`, parts: ['inspect ', name, ''], run: () => hooks.inspect(id) });
+  }
+  if (!offers.length) return;
   contextMenu(e.clientX, e.clientY, offers.map((o) => ({ k: o.k, label: o.label, parts: o.parts })), (k) => { const o = offers.find((x) => x.k === k); if (o) void (o.reach ? fetchIt(id, o) : o.run()); });
 });
 let hoverAt = 0, hand = '';

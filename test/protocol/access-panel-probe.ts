@@ -1,3 +1,4 @@
+// gate: lane=browser
 // test/protocol/access-panel-probe.ts — World Settings › Who may come in › Listed here, in headless Chromium against a scratch
 // sequencer (test/harness/harness.ts scratchBench). The panel reads @world's roles:* from the page's own fold and edits them with
 // ordinary requests; the authority judges, and its refusal is shown in words (R 10-27; docs/decisions/WORLD-ACCESS.md § UX).
@@ -9,7 +10,7 @@
 //   AP5  a refusal (an identity this server doesn't know) is shown in the panel in the authority's words; nothing written
 //   AP6  a non-owner sees the list read-only; pressing add anyway is refused by the authority, and the words are shown
 //   AP8  adding someone already listed with a timed grant, for "no end", removes the end
-//   AP9  the guests select shows member when no guests role is written; AP10  Places' Save keeps the spawn's other fields
+//   AP9  the guests select shows basic when no guests role is written; AP10  Places' Save keeps the spawn's other fields
 // @ts-nocheck
 import fs from "node:fs";
 import path from "node:path";
@@ -24,7 +25,7 @@ process.env.TRUST_NAMES = "1";   // a private test server: a name is the account
 let worldsDir = "";
 const found = (w: string, owner: string) => { const r = Bun.spawnSync(["bun", "tools/world.ts", "found", w, "--owner", owner, "--title", "access panel probe"], { cwd: ENGINE, env: { ...process.env, WORLDS_DIR: worldsDir, BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" } });
   if (r.exitCode !== 0) throw new Error("founding failed: " + r.stderr.toString()); };
-const { cdp, evalJson, cleanup, die, BASE } = await scratchBench("access-panel", {
+const { cdp, evalJson, boot: bootPage, pageErrors, cleanup, die, BASE } = await scratchBench("access-panel", {
   prepare: (scratch) => { worldsDir = path.join(scratch, "worlds"); fs.mkdirSync(worldsDir, { recursive: true }); found(WORLD, ME); found(AWAY, "carol"); },
 });
 const { check: check0, tally } = mkCheck();
@@ -49,15 +50,12 @@ const click = (sel: string) => evalJson(`(() => { const b = ${P}?.querySelector(
 const boot = async (name: string) => {
   // a fresh person: the page keeps who it was (cookie, stored identity) across a navigation
   await cdp.send("Network.clearBrowserCookies"); await cdp.send("Storage.clearDataForOrigin", { origin: BASE, storageTypes: "all" });
-  await cdp.send("Page.navigate", { url: `${BASE}/?name=${name}&world=${WORLD}` });
-  const up = await waitFor(`document.querySelectorAll('.sec').length >= 4`, 80000);
-  if (!up) await die(1, "the page never booted");
-  await evalJson(`(() => { const s = document.querySelector('#splash'); if (s) s.style.pointerEvents = 'none'; return true; })()`);
+  if (!(await bootPage(`${BASE}/?name=${name}&world=${WORLD}`))) await die(1, "the page never booted");
   return waitFor(`import('/lib/net.js').then((m) => m.replicaActive() && !!m.net.myRights)`, 20000);
 };
 
+let gpuNote = "";
 try {
-  await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: `window.__errs = []; addEventListener('error', (e) => __errs.push('error: ' + e.message));` });
   const carol = await sock(AWAY, "carol");   // the server knows carol (she is in another world); this world has never seen her
   check("boot: the owner's page is in the world", await boot(ME));
   const bob = await sock(WORLD, "bob");
@@ -91,8 +89,8 @@ try {
   check("AP3b …and her row is listed, with the time left", await waitFor(`/left/.test(${P}?.querySelector('.ap-row[data-who=${JSON.stringify(carol.id)}]')?.textContent ?? '')`, 6000), await panelText());
 
   // AP4 a role change from the row keeps the end; ✕ takes the grant away
-  await pick(`.ap-row[data-who="${carol.id}"] select.ap-role`, "member");
-  const moved = await waitDisk(() => wc()[`roles:${carol.id}`]?.role === "member");
+  await pick(`.ap-row[data-who="${carol.id}"] select.ap-role`, "basic");
+  const moved = await waitDisk(() => wc()[`roles:${carol.id}`]?.role === "basic");
   check("AP4 the row's role select changes her role and keeps the grant's end (merge)", moved && wc()[`roles:${carol.id}`]?.until === until, wc()[`roles:${carol.id}`]);
   // AP7 another write lands while the row is in use (focused: the panel doesn't repaint under a hand), then "ends ▸" is picked
   const rowSel = `.ap-row[data-who="${carol.id}"] select.ap-until`;
@@ -130,7 +128,7 @@ try {
   await folded(`c['default-role']?.role === 'builder' && !('guests' in c['default-role'])`);
   await mount();
   const guests = await evalJson(`(() => { const s = document.querySelector('#__acc select[data-k=guests]'); return s && { value: s.value, options: [...s.options].map((o) => o.value) }; })()`);
-  check("AP9 with newcomers made builders and no guests role written, the guests select shows member, what a guest is, not the first role it lists", guests?.value === "member" && guests.options.includes("builder"), guests);
+  check("AP9 with newcomers made builders and no guests role written, the guests select shows basic, what a guest is, not the first role it lists", guests?.value === "basic" && guests.options.includes("builder"), guests);
   await owned(dr0 ? `'set', { id: '@world', component: 'default-role', value: ${JSON.stringify(dr0)} }` : `'delete', { id: '@world', component: 'default-role' }`);
   await waitDisk(() => JSON.stringify(wc()["default-role"]) === JSON.stringify(dr0));
 
@@ -156,9 +154,9 @@ try {
   await click(`.ap-hit[data-who="${carol.id}"] button`);
   check("AP6b …a non-owner pressing add anyway is refused by the authority (grantRoles), the words are shown, and nothing is written", await waitFor(`/grantRoles|owner/.test(${P}?.querySelector('.ap-refused')?.textContent ?? '')`, 6000) && Object.keys(wc()).length === n6 && !wc()[`roles:${carol.id}`], await panelText());
 
-  check("no page errors", !(await evalJson(`__errs.length`)), await evalJson(`__errs`));
+  gpuNote = await pageErrors(check, "no page errors");
   bob.ws.close(); carol.ws.close();
 } catch (e: any) { check("probe ran to the end", false, String(e?.stack ?? e).slice(0, 500)); }
-console.log(`[access-panel-probe] ${tally.passed} passed, ${tally.failed} failed`);
+console.log(`[access-panel-probe] ${tally.passed} passed, ${tally.failed} failed${gpuNote}`);
 await cleanup(tally.failed ? 1 : 0);
 process.exit(tally.failed ? 1 : 0);

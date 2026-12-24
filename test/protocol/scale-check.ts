@@ -1,3 +1,4 @@
+// gate: needs=EIDOVERSE_DIR timeout=625 meter=native
 // test/protocol/scale-check.ts — the authority at scale, and what the 10-06 reviews found there (the 10-06 top-down review
 // S0-2, S0-3 and S3's request globals; the 10-06 security review pass 2, H-A and M-C). Every world on a server shares
 // ONE thread, and every request goes through shared/protocol/authority.js on it: no request may hold it for long.
@@ -12,10 +13,10 @@
 // Cases (worlds open as the server opens them: server/livehost.ts):
 //   S   scale: ten requests, each run once: at 72 (the Commons' size) their replies, and at 2 000 their counted work: delete
 //       (with what rested on it set down), a 3.5 m step of a tracked body, check {}, place on a table scaled 20× (a builder;
-//       a visitor is refused), look, create, set, a batch of 50 creates, grab (with what rests on it set down). S4–S6
+//       a basic-role participant is refused), look, create, set, a batch of 50 creates, grab (with what rests on it set down). S4–S6
 //       (listed after R below), counted too: look's tree over 2 000 things, rotated furniture at 1 500, a step beside 800
 //       small things with 4 000 more far off
-//   Q   the gates in front of the work: a visitor's place on a 1000× table is refused at once; a search that can't end
+//   Q   the gates in front of the work: a basic-role participant's place on a 1000× table is refused at once; a search that can't end
 //       inside the work budget is refused (too-costly), and so is one past the work clock; check {} on a heap likewise, while
 //       a write into it still lands;
 //       reads per connection (server/readmeter.ts); settling orphaned holds at load is bounded
@@ -29,8 +30,10 @@
 import "../harness/fixture-ids.ts";   // fixtures seed the ids they read (R 10-17: writers never choose ids)
 import fs from "node:fs";
 import path from "node:path";
-import { ENGINE, scratch, copyTree, archiveTo, linkInto, readLF } from "../gate/common.ts";
+import { ENGINE, scratch, archiveTo, linkInto, readLF } from "../gate/common.ts";
+import { mutantTree } from "../gate/mutants.ts";
 import { suite } from "../gate/suite.ts";
+import { withFakeClock } from "../harness/fake-clock.ts";
 
 import { CAPACITY, CAPACITY_CEILING } from "../../shared/protocol/authority.js";
 import { COMPONENTS } from "../../shared/protocol/componentspec.js";
@@ -47,12 +50,12 @@ const BACKSTOP_MS = 2000;
 // the file when it isn't the row's). Not listed:
 // the world-axis reject and the per-cell place-search charge are defences no case can catch; G3 checks they change no answer
 const MUTANTS: [string, string, string | [string, string, string?][], string, string[]][] = [
-  ["supportBelow asks the index", "shared/protocol/authority/spatial.js", "  for (const id of near(st, [x, -Infinity, z], [x, Infinity, z])) {\n    if (ignore.has(id)) continue;\n    for (const s of ix.rec.get(id).surfs)", "  for (const id of Object.keys(st.entities)) {\n    if (ignore.has(id)) continue;\n    for (const s of surfacesOf(st, id))", ["S3"]],
-  ["supportUnder asks the index", "shared/protocol/authority/spatial.js", "  for (const id of near(st, [b.min[0], -Infinity, b.min[2]], [b.max[0], Infinity, b.max[2]])) { if (ignore.has(id)) continue;\n    for (const s of ix.rec.get(id).surfs)", "  for (const id of Object.keys(st.entities)) { if (ignore.has(id)) continue;\n    for (const s of surfacesOf(st, id))", ["S3"]],
+  ["supportBelow asks the index", "shared/protocol/authority/spatial.js", "  for (const id of near(st, [x, -Infinity, z], [x, Infinity, z])) {\n    if (ignore.has(id)) continue;\n    for (const s of ix.rec.get(id).surfs)", "  for (const id of Object.keys(st.entities)) {\n    if (ignore.has(id)) continue;\n    for (const s of ownSurfaces(st, id))", ["S3"]],
+  ["supportUnder asks the index", "shared/protocol/authority/spatial.js", "  for (const id of near(st, [b.min[0], -Infinity, b.min[2]], [b.max[0], Infinity, b.max[2]])) { if (ignore.has(id)) continue;\n    for (const s of ix.rec.get(id).surfs)", "  for (const id of Object.keys(st.entities)) { if (ignore.has(id)) continue;\n    for (const s of ownSurfaces(st, id))", ["S3"]],
   ["warnings: each thing against what its box meets", "shared/protocol/authority/followups.js", "for (const o of near(st, g.q.min, g.q.max)) { if (fam.has(o)) continue; const go = ix.rec.get(o);", "for (const o of Object.keys(st.entities)) { if (fam.has(o) || !ix.rec.has(o)) continue; const go = ix.rec.get(o);", ["S3", "S5"]],
-  ["a step asks the index (the old per-sub-step scan of every thing back)", "shared/protocol/authority/physics.js", [["const swept = near(st, lo, hi);", "const swept = null;"], ["for (const id of cands ?? near(st, box.min, box.max)) {", "for (const id of Object.keys(st.entities)) {"], ["    if (hitsIx(st, box, id, 0.01)) return id; }", "    if (hits(box, st, id, 0.01)) return id; }"], ["import { aabb, descendants, localFrom, worldT } from \"./math.js\";", "import { aabb, descendants, hits, localFrom, worldT } from \"./math.js\";"]], "", ["S3", "S6"]],
-  ["delete asks the index (the old set-down scan back: every thing, every support)", "shared/protocol/authority/writes.js", [["for (const id of Object.keys(after.entities)) { if (!over.has(id)) continue; const b = aabb(after, id);", "for (const id of Object.keys(after.entities)) { const b = aabb(after, id);"], ["  for (const id of near(st, [x, -Infinity, z], [x, Infinity, z])) {\n    if (ignore.has(id)) continue;\n    for (const s of ix.rec.get(id).surfs)", "  for (const id of Object.keys(st.entities)) {\n    if (ignore.has(id)) continue;\n    for (const s of surfacesOf(st, id))", "shared/protocol/authority/spatial.js"]], "", ["S3"]],
-  ["grab asks the index (the old scan for what rests on it back)", "shared/protocol/authority/bodyverbs.js", [["if (fam.has(k) || !over.has(k)) return false;", "if (fam.has(k)) return false;"], ["  for (const id of near(st, [b.min[0], -Infinity, b.min[2]], [b.max[0], Infinity, b.max[2]])) { if (ignore.has(id)) continue;\n    for (const s of ix.rec.get(id).surfs)", "  for (const id of Object.keys(st.entities)) { if (ignore.has(id)) continue;\n    for (const s of surfacesOf(st, id))", "shared/protocol/authority/spatial.js"]], "", ["S3"]],
+  ["a step asks the index (the old per-sub-step scan of every thing back)", "shared/protocol/authority/physics.js", [["const swept = near(st, lo, hi);", "const swept = null;"], ["for (const id of cands ?? near(st, box.min, box.max)) {", "for (const id of Object.keys(st.entities)) {"], ["    if (hitsIx(st, box, id, 0.01)) return id; }", "    if (ownHits(box, st, id, 0.01)) return id; }"], ["import { descendants, localFrom, worldT } from \"./math.js\";", "import { descendants, localFrom, ownHits, worldT } from \"./math.js\";"]], "", ["S3", "S6"]],
+  ["delete asks the index (the old set-down scan back: every thing, every support)", "shared/protocol/authority/writes.js", [["for (const id of Object.keys(after.entities)) { if (!over.has(id)) continue; const b = objectAabb(after, id);", "for (const id of Object.keys(after.entities)) { const b = objectAabb(after, id);"], ["  for (const id of near(st, [x, -Infinity, z], [x, Infinity, z])) {\n    if (ignore.has(id)) continue;\n    for (const s of ix.rec.get(id).surfs)", "  for (const id of Object.keys(st.entities)) {\n    if (ignore.has(id)) continue;\n    for (const s of ownSurfaces(st, id))", "shared/protocol/authority/spatial.js"]], "", ["S3"]],
+  ["grab asks the index (the old scan for what rests on it back)", "shared/protocol/authority/bodyverbs.js", [["if (fam.has(k) || !over.has(k)) return false;", "if (fam.has(k)) return false;"], ["  for (const id of near(st, [b.min[0], -Infinity, b.min[2]], [b.max[0], Infinity, b.max[2]])) { if (ignore.has(id)) continue;\n    for (const s of ix.rec.get(id).surfs)", "  for (const id of Object.keys(st.entities)) { if (ignore.has(id)) continue;\n    for (const s of ownSurfaces(st, id))", "shared/protocol/authority/spatial.js"]], "", ["S3"]],
   ["place: nearest first, stopping when no ring can be nearer", "shared/protocol/authority/writes.js", "            if (lb > best.d) break; }", "            }", ["S1", "S3", "Q6"]],
   ["place: the one gate before solving", "shared/protocol/authority/writes.js", "if (!a.__made) admit(ctx.w, ctx.st, { actor: ctx.actor }, [setOp(a.id, \"transform\", COMPONENTS.transform.defaults)]);", "", ["Q1"]],
   ["previews and batches copy only what they touch (the deep copy per preview back)", "shared/protocol/authority/storage.js", [["const scratch = (st, ops) => { const s = applyCow(cowState(st), ops);", "const scratch = (st, ops) => { const s = applyInPlace(cloneState(st), ops);"], ["all.push(...ops); st = applyCow(work, ops); forget(st);", "all.push(...ops); st = scratch(st, ops);", "shared/protocol/authority/verbs.js"], ["import { VOLATILE, createOps, delOp, nonce16, setOp } from \"./storage.js\";", "import { VOLATILE, createOps, delOp, nonce16, setOp, scratch } from \"./storage.js\";", "shared/protocol/authority/verbs.js"]], "", ["S3"]],
@@ -62,13 +65,19 @@ const MUTANTS: [string, string, string | [string, string, string?][], string, st
   ["shapes: no preview when no op can stamp one", "shared/protocol/authority/followups.js", "o.comp === \"physics-engine\")) return ops;", "o.comp === \"physics-engine\") && false) return ops;", ["S7"]],
   ["homes: no preview when nothing it weighs wants a home", "shared/protocol/authority/manipulate.js", "o.comp === \"grabbable\")))) return ops;", "o.comp === \"grabbable\"))) && false) return ops;", ["S7"]],
   ["place: a ring's sides bound its distance", "shared/protocol/authority/writes.js", "if (lb > best.d) break; }", "if (lb > best.d + 1e9) break; }", ["Q6"]],
-  ["the work budget", "shared/protocol/authority/spatial.js", "if ((CTX.work.left -= n) < 0 || ((CTX.work.k += n) >= 64 && ((CTX.work.k = 0), clockMs() > CTX.work.until))) {", "if (false) {", ["Q2", "Q3"]],
-  ["the work clock", "shared/protocol/authority/spatial.js", "((CTX.work.k = 0), clockMs() > CTX.work.until))) {", "((CTX.work.k = 0), false))) {", ["Q2c"]],
-  ["a write's warnings never refuse it", "shared/protocol/authority/followups.js", "if (strict || !(e instanceof Refusal) || e.code !== \"too-costly\") throw e;", "throw e;", ["Q3"]],
-  ["look walks the children map", "shared/protocol/authority/reads.js", "for (const k of kids.get(id) ?? []) tree(k, sock ? d : d + 1, n + 1); };", "for (const k of Object.keys(st.entities).filter((x) => st.entities[x].c.parent?.to === id)) tree(k, sock ? d : d + 1, n + 1); };", ["S4"]],
+  ["the work budget", "shared/protocol/authority/spatial.js", "if ((CTX.work.left -= n) < 0) trip(", "if (false) trip(", ["Q2", "Q3"]],
+  ["the work clock", "shared/protocol/authority/spatial.js", "((CTX.work.k = 0), clockMs() > CTX.work.until)) trip(", "((CTX.work.k = 0), false)) trip(", ["Q2c"]],
+  ["a busy refusal is not charged to its sender", "shared/protocol/authority.js", "\"unreadable\", \"busy\", \"banned\"", "\"unreadable\", \"banned\"", ["Q2c"]],
+  ["the work clock says busy, not too-costly", "shared/protocol/authority/spatial.js", "if (W.spent === \"busy\") refuse(\"busy\"", "if (false) refuse(\"busy\"", ["Q2c"]],
+  ["a world's own work clock", "shared/protocol/authority.js", "until: clockMs() + (w.workClockMs ?? WORK_BUDGET.ms), k: 0 });", "until: clockMs() + WORK_BUDGET.ms, k: 0 });", ["Q2c"]],
+  ["durable writes run off the work clock", "shared/protocol/authority/ctx.js", "work.offClock = false; work.until += ms;", "work.offClock = false;", ["Q2d"]],
+  ["r4: the busy meter doesn't bill a durable write's disk wait (MUST 2)", "server/worldlog.ts", "performance.now() - t0 - (DISK.ms - disk0))", "performance.now() - t0)", ["Q4e"]],
+  ["r4: a disk wait is counted as one", "shared/protocol/authority/ctx.js", "if (disk) DISK.ms += ms;", "", ["Q4e"]],
+  ["a write's warnings never refuse it", "shared/protocol/authority/followups.js", "if (strict || !(e instanceof Refusal) || (e.code !== \"too-costly\" && e.code !== \"busy\")) throw e;", "throw e;", ["Q3"]],
+  ["look walks the children map", "shared/protocol/authority/reads.js", "for (const k of kids.get(id) ?? []) tree(k, fold ? d : d + 1, n + 1); };", "for (const k of Object.keys(st.entities).filter((x) => st.entities[x].c.parent?.to === id)) tree(k, fold ? d : d + 1, n + 1); };", ["S4"]],
   ["capacity.entities", "shared/protocol/authority/capacity.js", "if (after > before && after > cap.entities) refuse(\"full\"", "if (false) refuse(\"full\"", ["C1", "C2"]],
   ["capacity.guestEntities, all guests together", "shared/protocol/authority/capacity.js", "if (made <= gone || g - gone + made <= cap.guestEntities) return;", "return;", ["C3", "C3b"]],
-  ["a refused move is never logged", "shared/protocol/authority.js", [["    if (verb === \"move\") return;", "    if (verb === \"move\" && args?.teleport !== true && w.presence.bodies[actor]) return;"], ["const PRESENCE_VERBS = new Set([\"move\", \"drive\",", "const PRESENCE_VERBS = new Set([\"drive\","]], "", ["I1"]],
+  ["a refused move is never logged", "shared/protocol/authority.js", [["    countRefused(w, actor);\n", "    countRefused(w, actor); w.append(actEntry(w, actor, verb, { refused: { code } }));\n"], ["const PRESENCE_VERBS = new Set([\"move\", \"drive\",", "const PRESENCE_VERBS = new Set([\"drive\","]], "", ["I1"]],
   ["solids: an enclosed cell is solid", "server/solids.ts", "const solid = (c: number) => occ[c] === 1 || out[c] === 0;", "const solid = (c: number) => occ[c] === 1;", ["I3"]],
   ["solids: cells merge only where their bounds line up", "server/solids.ts", "while (i1 + 1 < nx && free(i1 + 1, j, k) && same(idx(i1 + 1, j, k), s0, 1) && same(idx(i1 + 1, j, k), s0, 2)) i1++;", "while (i1 + 1 < nx && free(i1 + 1, j, k)) i1++;", ["I2"]],
   ["the catalogue measures solids", "server/modelcatalogue.ts", "...(sum!.solids ? { solids: sum!.solids } : {})", "", ["I4"]],
@@ -80,7 +89,12 @@ const MUTANTS: [string, string, string | [string, string, string?][], string, st
   ["reads per connection: how long", "server/readmeter.ts", "if (ms >= limits.ms) return", "if (false) return", ["Q4"]],
   ["a derived index re-files what rides on a change", "shared/protocol/authority/spatial.js", "for (const k of pk.get(t) ?? []) if (!touched.has(k)) todo.push(k);", "", ["G2"]],
   ["the work meter stays a count: spend(Infinity) refuses without adding to it", "shared/protocol/authority/spatial.js", "if (Number.isFinite(n)) WORK_METER.units += n;", "WORK_METER.units += n;", ["Q2b"]],
-  ["the busy meter's cap as shipped", "server/requestwire.ts", "ms: 3000 * METER_SCALE", "ms: 30000 * METER_SCALE", ["Q4c"]],
+  ["the busy meter's cap as shipped", "server/requestwire.ts", "ms: scaledMs(3000, 10_000)", "ms: scaledMs(30000, 10_000)", ["Q4c"]],
+  ["a drive sample is charged to the busy meter", "server/messages.ts", "const { r: got, no } = chargeBusy(c, () => w.log!.requestSync(", "const { r: got, no } = ((c: any, f: any) => ({ r: f(), no: null }))(c, () => w.log!.requestSync(", ["Q4d"]],
+  ["r4: a drive the busy meter refuses snaps to the pose that stands (SHOULD 3)", "server/messages.ts", "refused: { ...no, pose: w.log!.live ? standingPose(w.log!.live, msg.id, actor) : null } }", "refused: no }", ["Q4d"]],
+  ["r5: standingPose answers only the sender's own lease, never another lease or hidden entity (MUST 2)", "shared/protocol/authority/drive.js", "return L?.by === actor && L.pose ? { pos: L.pose.pos.slice(), q: L.pose.q.slice() } : null;", "return L?.pose ? { pos: L.pose.pos.slice(), q: L.pose.q.slice() } : null;", ["Q4d"]],
+  ["whois is on the busy meter", "server/requestwire.ts", "      { const no = (metered ? reads.check(c, Date.now(), { timeOnly: true }) : null) ?? busy.check(", "      if (verb === \"whois\") { reply(whois(w, args)); return; }\n      { const no = (metered ? reads.check(c, Date.now(), { timeOnly: true }) : null) ?? busy.check(", ["Q4d"]],
+  ["a whois is charged its own time on the busy meter", "server/requestwire.ts", "r = whois(w, args); spent.ms = performance.now() - t0;", "r = whois(w, args);", ["Q4d"]],
   ["the busy meter checks each request", "server/requestwire.ts", "?? busy.check(c, Date.now()); if (no)", "?? null; if (no)", ["Q4c"]],
   ["the busy meter is told how long each request took", "server/requestwire.ts", "if (mark) mark.ms = ms; spent.ms = ms;", "if (mark) mark.ms = ms;", ["Q4c"]],
   ["reads per connection: a read is charged when it answers", "server/readmeter.ts", "set ms(v: number) { this.#ms = v; this.t = this.clock(); }", "set ms(v: number) { this.#ms = v; }", ["Q4b"]],
@@ -99,13 +113,6 @@ async function runSelf(tree: string, only: string[] | null, timeoutMs = 0) {
   const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]); const code = await p.exited; if (t) clearTimeout(t);
   return { code, timedOut, out: out + err };
 }
-function mutantTree(tag: string) {
-  const d = scratch(tag);
-  for (const sub of ["shared", "server", "tools", "test", "defs", "client"]) if (fs.existsSync(path.join(ENGINE, sub))) copyTree(path.join(ENGINE, sub), path.join(d, sub));
-  for (const f of ["package.json", "tsconfig.json", "bunfig.toml"]) if (fs.existsSync(path.join(ENGINE, f))) fs.copyFileSync(path.join(ENGINE, f), path.join(d, f));
-  linkInto(fs.realpathSync(path.join(ENGINE, "node_modules")), path.join(d, "node_modules"));
-  return d;
-}
 if (argv.includes("--mutants")) {
   let bad = 0, ran = 0; const only = opt("only")?.split(",") ?? null;
   // I4 needs the library's GLBs; without them its row is red for want of them, which would credit its mutant with a kill
@@ -114,7 +121,7 @@ if (argv.includes("--mutants")) {
   for (const [name, file, find, repl, cases] of MUTANTS) {
     if (only && !cases.some((c) => only.includes(c)) && !(only.includes("CONTROL") && !cases.length)) continue;
     if (noLib && cases.length && cases.every((c) => c === "I4")) { console.log(`skip mutant '${name}': the library isn't on this host (${LIB}), so I4 can't judge it`); continue; }
-    ran++; const d = mutantTree("smut");
+    ran++; const d = mutantTree("smut", { copy: ["shared", "server", "tools", "test", "defs", "client", "mcpl", "package.json", "tsconfig.json", "bunfig.toml"] });
     // a gate in two places is reverted in both (each in its own file, the row's by default)
     const edits: [string, string, string][] = (Array.isArray(find) ? find : [[find, repl]]).map(([a, b, g]) => [g ?? file, a, b]);
     const missing = edits.find(([g, a]) => readLF(path.join(d, g)).split(a).length !== 2);
@@ -153,7 +160,7 @@ const clock = labClock(); let N = 0;
 function open(name: string, o: any = {}) {
   const dir = path.join(root, "worlds", name); fs.mkdirSync(dir, { recursive: true });
   const w = L.openLive(dir, name, { now: () => pinned(clock.t), scripts: o.scripts ?? null, custodyFile: path.join(root, "custody.json"),
-    nameOf: () => null, kindOf: o.kindOf ?? (() => "human"), catalogue: o.catalogue ?? LAB_CATALOGUE });
+    nameOf: () => null, kindOf: o.kindOf ?? (() => "human"), catalogue: o.catalogue ?? LAB_CATALOGUE, workClockMs: o.workClockMs });
   if (o.presence) Object.assign(w.presence, o.presence);
   return w;
 }
@@ -161,9 +168,11 @@ function open(name: string, o: any = {}) {
 // by its layout (the base has no shared/protocol/authority.js), never by being another directory: a mutant is a copy of today's tree
 // and speaks today's names (read as "another tree", every case failed in every mutant, so each read as caught)
 const AT_BASE = !fs.existsSync(path.join(TREE, "shared/protocol/authority.js"));
-// the base rung's name in the tree under test (R 10-21: member; the base commit says visitor): G3 speaks each tree's own word
-const BASE_RUNG = AT_BASE ? "visitor" : "member";
+// the base rung's name in the tree under test (basic since R 12-06; the base commit says visitor): G3 speaks each tree's own word
+const BASE_RUNG = AT_BASE ? "visitor" : "basic";
 const BASE_VERB: Record<string, string> = { "create-world": "new", lint: "check" };
+// its worlds are founded without the engine's default features (requires: []), as the base founds them, so G3 compares like with like
+const PLAIN = AT_BASE ? {} : { requires: [] };
 // …and its batch ops were {tool, args}
 const baseArgs = (verb: string, args: any) => (verb === "batch" && Array.isArray(args?.requests) ? { ...args, ops: args.requests.map((o: any) => (o && "verb" in o ? (({ verb: v, ...r }) => ({ tool: BASE_VERB[v] ?? v, ...r }))(o) : o)) } : args);
 function session(o: any = {}) {
@@ -179,17 +188,21 @@ const METER: { units: number } | undefined = SPM?.WORK_METER; const BUDGET: numb
 const SHIPPED_MS: number | undefined = SPM?.WORK_BUDGET?.ms;
 if (SPM?.WORK_BUDGET) SPM.WORK_BUDGET.ms = BACKSTOP_MS;
 const clockAt = (ms: number, f: () => any) => { const SP = SPM?.WORK_BUDGET; if (!SP) return f(); const ms0 = SP.ms; SP.ms = ms; try { return f(); } finally { SP.ms = ms0; } };
+const SLOW_FSYNC_MS = 200;
+const slowDisk = (ms: number, f: () => any) => { const f0 = fs.fsyncSync; let fsyncs = 0;
+  fs.fsyncSync = (fd: number) => { fsyncs++; const t = performance.now() + ms; while (performance.now() < t); return f0(fd); };
+  try { return { r: f(), fsyncs }; } finally { fs.fsyncSync = f0; } };
 const timed = (f: () => any) => { const u0 = METER?.units ?? 0; const t0 = performance.now(); const r = f(); const x = { ms: performance.now() - t0, r, units: (METER?.units ?? 0) - u0 }; return x; };
 // counted work, the same on every host (S3, S7): test/gate/counted.ts's whole-world reads and copies, plus the WORK_METER units
 // the request spent (a scan that replaces an index query never calls spend(), so its units stay flat: the reads see it)
 const counted = (n: number, f: () => any) => { const u0 = METER?.units ?? 0; const x = countWork(n, f); return { ...x, units: (METER?.units ?? 0) - u0 }; };
 const r1 = (x: number) => Math.round(x * 10) / 10;
 
-// owner olive, builder bob, visitor vic; bounds wide enough for 2 000 things 2 m apart
+// owner olive, builder bob, vic (basic role); bounds wide enough for 2 000 things 2 m apart
 function cast(s: any) {
-  s.call("olive", "create-world", { title: s.name });
+  s.call("olive", "create-world", { title: s.name, ...PLAIN });
   s.call("olive", "set", { id: "@world", component: "bounds", value: { min: [-500, 0, -500], max: [500, 50, 500] } });
-  for (const [who, role] of [["bob", "builder"], ["vic", "member"]]) s.call("olive", "set", { id: "@world", component: `roles:${who}`, value: { role } });
+  for (const [who, role] of [["bob", "builder"], ["vic", "basic"]]) s.call("olive", "set", { id: "@world", component: `roles:${who}`, value: { role } });
 }
 // n crates on a 2 m grid around the origin, 50 to a batch (20 s apart: past the authority's 10 s rate window)
 function fill(s: any, n: number, at = (i: number, side: number) => [(i % side) * 2 - side, 0, Math.floor(i / side) * 2 - side]) {
@@ -211,8 +224,8 @@ function scaleCase(n: number, count = false) {
     for (let k = 0; k < 5; k++) { s.call("olive", "create", { id: `base-${k}`, model: "crate", components: { transform: T0([X - 20 - 2 * k, 0, 30]) } });
       s.call("olive", "create", { id: `top-${k}`, model: "crate", components: { transform: T0([X - 20 - 2 * k, 0.6, 30]) } });
       const tx = X - 20.7 + [-0.7, 0, 0.7, -0.35, 0.35][k], tz = k < 3 ? 40 : 38.8;   // all within reach of one spot
-      s.call("olive", "create", { id: `tray-${k}`, model: "crate", components: { transform: T0([tx, 0, tz]), grabbable: { who: "member" } } });
-      s.call("olive", "create", { id: `cup-${k}`, model: "book", components: { transform: T0([tx, 0.6, tz]), grabbable: { who: "member" } } }); }
+      s.call("olive", "create", { id: `tray-${k}`, model: "crate", components: { transform: T0([tx, 0, tz]), grabbable: { who: "basic" } } });
+      s.call("olive", "create", { id: `cup-${k}`, model: "book", components: { transform: T0([tx, 0.6, tz]), grabbable: { who: "basic" } } }); }
     s.call("vic", "move", { to: [0.9, 0, 0.9] });
     const ms: any = {}, codes: any = {}, work: any = {}, where: any = {};
     const keep = (k: string, x: any) => { ms[k] = r1(x.ms); codes[k] = code(x.r); if (count) { work[k] = [x.units, x.reads, x.copies]; if (x.where.length) where[k] = x.where; } };
@@ -220,7 +233,7 @@ function scaleCase(n: number, count = false) {
     const op = (k: string, f: () => any) => keep(k, run(f));
     op("delete", () => s.call("olive", "delete", { id: "base-0" }));
     op("step", () => { const at = s.w().presence.bodies.vic.at; return s.call("vic", "move", { to: [at[0], 0, at[2] < 2 ? 4.4 : 0.9] }, 1000); });
-    op("check", () => s.call("vic", "lint", {}));
+    op("check", () => s.call("bob", "lint", {}));
     op("place", () => s.call("bob", "place", { id: "c-7", on: "big", dry: true }));
     op("placeVisitor", () => s.call("vic", "place", { id: "c-7", on: "big" }));
     op("look", () => s.call("vic", "look", {}));
@@ -276,23 +289,25 @@ const S4_CEIL = [0, 2, 0], S5_CEIL: Record<string, number[]> = { check: [314482,
 const within = (w: number[] | undefined, c: number[]) => !!w && w.every((v, i) => v <= c[i]);
 type Case = { id: string; what: string; run: (s: any) => any; good: (o: any) => boolean; o?: any };
 const cases: Case[] = [
-  { id: "S1", what: `at 72 things (the Commons' size) each of the ten requests answers as it should (a visitor's place: rights), none taking ${BACKSTOP_MS} ms`, run: scaleCase(72), good: scaleGood },
+  { id: "S1", what: `at 72 things (the Commons' size) each of the ten requests answers as it should (a basic-role participant's place: rights), none taking ${BACKSTOP_MS} ms`, run: scaleCase(72), good: scaleGood },
   { id: "S3", what: `at 2 000 things, each request stays within its work ceilings (S3_CEIL). The work is counted as units spent, whole-world reads and whole-world copies. None may take ${BACKSTOP_MS} ms`, run(s) {
       const { work, where, ...rest } = scaleCase(2000, true)(s); return { work, ceil: S3_CEIL, ...rest, where }; },
     good: (o) => scaleGood(o) && !!o.work && Object.keys(S3_CEIL).every((k) => within(o.work[k], S3_CEIL[k])) },
 
   // ---------------- Q: the gates in front of the work ----------------
-  { id: "Q1", what: "a visitor's place onto a table scaled 1000× is refused (rights) before any search, and still recorded as an attempt", run(s) { cast(s);
+  { id: "Q1", what: "a basic-role participant's place onto a table scaled 1000× is refused (rights) before any search, and appends nothing", run(s) { cast(s);
       s.call("olive", "create", { id: "big", model: "table", components: { transform: T0([0, 0, 0], [1000, 1, 1000]) } });
       s.call("olive", "create", { id: "lid", model: "crate", components: { transform: T0([0, 0.75, 0], [1000, 1, 1000]) } });   // nothing on it is free
       s.call("olive", "create", { id: "mug", model: "crate", components: { transform: T0([2, 0, 600]) } });
       const n0 = s.w().entries.length; const x = timed(() => s.call("vic", "place", { id: "mug", on: "big" }));
-      return { code: code(x.r), ms: r1(x.ms), units: x.units, bound: BACKSTOP_MS, logged: s.w().entries.slice(n0).filter((e: any) => e.kind === "request" && e.body?.refused?.code === "rights").length }; },
-    good: (o) => o.code === "rights" && o.units === 0 && o.ms <= o.bound && o.logged === 1 },
-  { id: "Q2", what: "a builder's place onto a 1000× table with nothing free on it ends inside the work budget: refused too-costly, saying why", run(s) { cast(s);
-      s.call("olive", "create", { id: "big", model: "table", components: { transform: T0([0, 0, 0], [1000, 1, 1000]) } });
-      s.call("olive", "create", { id: "lid", model: "crate", components: { transform: T0([0, 0.75, 0], [1000, 1, 1000]) } });
-      s.call("olive", "create", { id: "mug", model: "crate", components: { transform: T0([2, 0, 600]) } });
+      return { code: code(x.r), ms: r1(x.ms), units: x.units, bound: BACKSTOP_MS, logged: s.w().entries.length - n0 }; },
+    good: (o) => o.code === "rights" && o.units === 0 && o.ms <= o.bound && o.logged === 0 },
+  // 400×, not 1000×: still far past the budget at the 2.5 cm step, and with the budget removed (its mutant) the whole search
+  // ends in about a sixth of the 1000× table's 190 s, well inside MUTANT_MS (Carbon r3 NIT 2)
+  { id: "Q2", what: "a builder's place onto a 400× table with nothing free on it ends inside the work budget: refused too-costly, saying why", run(s) { cast(s);
+      s.call("olive", "create", { id: "big", model: "table", components: { transform: T0([0, 0, 0], [400, 1, 400]) } });
+      s.call("olive", "create", { id: "lid", model: "crate", components: { transform: T0([0, 0.75, 0], [400, 1, 400]) } });
+      s.call("olive", "create", { id: "mug", model: "crate", components: { transform: T0([2, 0, 300]) } });
       const [dry, real] = clockAt(Infinity, () => [timed(() => s.call("bob", "place", { id: "mug", on: "big", dry: true })), timed(() => s.call("bob", "place", { id: "mug", on: "big" }))]);
       return { dry: code(dry.r), dryMs: r1(dry.ms), dryUnits: dry.units, real: code(real.r), realMs: r1(real.ms), realUnits: real.units, budget: BUDGET, bound: BACKSTOP_MS, why: real.r?.refused?.reason }; },
     good: (o) => o.dry === "too-costly" && o.real === "too-costly" && o.dryUnits >= o.budget && o.realUnits >= o.budget && o.dryUnits <= o.budget + 1000 && o.realUnits <= o.budget + 1000 && o.dryMs <= o.bound && o.realMs <= o.bound && /shared by every world/.test(o.why ?? "") },
@@ -300,19 +315,29 @@ const cases: Case[] = [
       s.call("olive", "create", { id: "plinth", model: "crate", components: { transform: T0([0, 0, 0], [1000, 1, 1000]) } });
       const mk = s.call("olive", "create", { id: "vast", model: "table", components: { transform: T0([0, 1, 0], [10, 1, 10]), parent: { to: "plinth" } } });   // a scale's bound is 1000: 10× on a 1000× parent
       s.call("olive", "create", { id: "mug", model: "crate", components: { transform: T0([2, 0, 6000]) } });
-      const x = timed(() => s.call("bob", "place", { id: "mug", on: "vast" })); const after = timed(() => s.call("vic", "lint", { id: "mug" }));
+      const x = timed(() => s.call("bob", "place", { id: "mug", on: "vast" })); const after = timed(() => s.call("bob", "lint", { id: "mug" }));
       return { made: show(mk), code: code(x.r), why: x.r?.refused?.reason, after: after.units, meter: METER?.units }; },
     good: (o) => o.made === "ok" && o.code === "too-costly" && /^finding room for mug on vast/.test(o.why ?? "") && Number.isFinite(o.after) && Number.isFinite(o.meter) },
-  { id: "Q2c", what: "the work clock: with no time left on it, the same search onto a 1000× table is refused too-costly at its first clock check, long before the units budget; the clock ships at 150 ms", run(s) { cast(s);
+  { id: "Q2c", what: "the work clock (ruling 1, 12-16): with no time left on it, the same search onto a 1000× table, and a batch, are refused busy (the host's clock, not the work budget) at their first clock check, long before the units budget, and the batch's refusal is not charged to the sender's rate (UNCOUNTED); the clock ships at 150 ms", run(s) { cast(s);
       s.call("olive", "create", { id: "big", model: "table", components: { transform: T0([0, 0, 0], [1000, 1, 1000]) } });
       s.call("olive", "create", { id: "lid", model: "crate", components: { transform: T0([0, 0.75, 0], [1000, 1, 1000]) } });
       s.call("olive", "create", { id: "mug", model: "crate", components: { transform: T0([2, 0, 600]) } });
       if (!SPM?.WORK_BUDGET) return { missing: true };
-      const x = clockAt(-1, () => timed(() => s.call("bob", "place", { id: "mug", on: "big", dry: true }))); return { code: code(x.r), units: x.units, budget: BUDGET, shipped: SHIPPED_MS }; },
-    good: (o) => o.code === "too-costly" && o.units > 0 && o.units < 1000 && o.shipped === 150 },
+      const x = clockAt(-1, () => timed(() => s.call("bob", "place", { id: "mug", on: "big", dry: true })));
+      const refusedN = () => [...(s.w().refusedAt?.values() ?? [])].reduce((a: number, xs: any) => a + xs.length, 0);
+      const r0 = refusedN(); const batch = clockAt(-1, () => s.call("bob", "batch", { requests: [{ verb: "create", args: { id: "b-1", model: "crate" } }] })); const charged = refusedN() - r0;
+      s.reopen({ workClockMs: -1 }); const own = clockAt(Infinity, () => timed(() => s.call("bob", "place", { id: "mug", on: "big", dry: true })));
+      return { code: code(x.r), why: x.r?.refused?.reason, units: x.units, batch: code(batch), charged, own: code(own.r), ownUnits: own.units, budget: BUDGET, shipped: SHIPPED_MS }; },
+    good: (o) => o.code === "busy" && /too busy .* host's clock, not the work budget/.test(o.why ?? "") && o.units > 0 && o.units < 1000 && o.batch === "busy" && o.charged === 0 && o.own === "busy" && o.ownUnits > 0 && o.ownUnits < 1000 && o.shipped === 150 },
+  { id: "Q2d", what: `a create on a slow disk keeps its placement warnings: with each fsync taking ${SLOW_FSYNC_MS} ms, its durable writes run off the 150 ms work clock`, run(s) { cast(s);
+      if (!SPM?.WORK_BUDGET) return { missing: true };
+      fill(s, 80, () => [0, 0, 0]);
+      const x = slowDisk(SLOW_FSYNC_MS, () => clockAt(SHIPPED_MS ?? 150, () => s.call("olive", "create", { id: "cloud", model: "crate", components: { transform: T0([0, 4, 0]) } })));
+      return { made: show(x.r), warned: (x.r?.warnings ?? []).map((w: any) => w.kind), fsyncs: x.fsyncs }; },
+    good: (o) => o.made === "ok" && o.fsyncs >= 2 && o.warned.includes("floating") && !o.warned.includes("unchecked") },
   { id: "Q3", what: "check {} on a heap of 700 things in one spot is refused too-costly inside the budget, saying what it was checking; a batch of 120 creates into the heap still lands, its warnings saying what went unchecked", run(s) { cast(s);
       fill(s, 700, () => [0, 0, 0]);
-      const [c, one, mk] = clockAt(Infinity, () => [timed(() => s.call("vic", "lint", {})), timed(() => s.call("vic", "lint", { id: "c-3" })),
+      const [c, one, mk] = clockAt(Infinity, () => [timed(() => s.call("bob", "lint", {})), timed(() => s.call("bob", "lint", { id: "c-3" })),
         timed(() => s.call("olive", "batch", { requests: Array.from({ length: 120 }, (_, k) => ({ verb: "create", args: { id: `more-0-${k}`, model: "crate", components: { transform: T0([0, 0, 0]) } } })) }, 20000))]);
       return { check: code(c.r), ms: r1(c.ms), units: c.units, budget: BUDGET, one: code(one.r), oneMs: r1(one.ms), batch: code(mk.r), batchMs: r1(mk.ms), bound: BACKSTOP_MS, made: !!s.w().state().entities["more-0-119"],
         unchecked: mk.r?.warnings?.find((x: any) => x.kind === "unchecked")?.things ?? 0, why: c.r?.refused?.reason }; },
@@ -339,15 +364,62 @@ const cases: Case[] = [
         request: async () => { const r = { ok: true }; RM.authorityTime.set(r, 1000 * RM.METER_SCALE); return r; } } }; me.world = w;
       const ask = () => new Promise<any>((res) => RW.REQUEST_MESSAGES.request({ c: me, ws: { send: (d: string) => res(JSON.parse(d)) }, expel: () => {}, sweep: () => {} },
         { type: "request", id: 1, verb: "set", args: { id: "@world", component: "note", value: 1 } }));
-      const got: string[] = [], why: string[] = [], realNow = Date.now, t0 = realNow();
-      Date.now = () => t0;
-      try { for (let i = 0; i < 4; i++) { const r = await ask(); got.push(r.reply?.refused?.code ?? (r.ok ? "ok" : "no")); why.push(r.reply?.refused?.reason ?? ""); } }
-      finally { Date.now = realNow; }
+      const got: string[] = [], why: string[] = [];
+      await withFakeClock({ date: true }, async () => {
+        for (let i = 0; i < 4; i++) { const r = await ask(); got.push(r.reply?.refused?.code ?? (r.ok ? "ok" : "no")); why.push(r.reply?.refused?.reason ?? ""); }
+      });
       return { got, why: why[3], scale: RM.METER_SCALE, cap: 3000 * RM.METER_SCALE }; },
     good: (o) => o.scale === 1 && o.cap === 3000 && o.got?.join() === "ok,ok,ok,rate" && (o.why ?? "").includes(`took ${o.cap} ms of the server's time in 10 s (at most ${o.cap};`) },
+  { id: "Q4d", what: "a drive sample and a whois are on the busy meter too (Carbon 12-16): three drives that each held the authority 1 s leave the connection's next request refused \"rate\", and a whois then is refused, not answered; a fourth drive snaps its lease holder to the pose that stands, while a refused drive naming another driver's lease or a hidden entity leaks no pose; a whois is charged its own time, so one that held the authority for the whole cap leaves the next request refused", async run() {
+      const RW = await imp1("server/requestwire.ts").catch(() => null), MS = await imp1("server/messages.ts").catch(() => null); if (!RM?.authorityTime || !RW || !MS) return { missing: true };
+      const me: any = { id: "me", actorId: "u-meterdrivemeterdrive" }; let drives = 0; const sent: any[] = [];
+      const w: any = { name: "meter", clients: new Set([me]), debug: () => {}, broadcast: () => {}, log: { roleOf: () => null, bannedHere: () => false, mutedHere: () => false, knownIds: () => [],
+        live: { presence: { drives: { cart: { by: me.actorId, pose: { pos: [1, 2, 3], q: [0, 0, 0, 1] } }, other: { by: "u-otherdriverotherdriv", pose: { pos: [7, 8, 9], q: [0, 0, 0, 1] } } } },
+          state: () => ({ entities: { hidden: { c: { transform: { pos: [4, 5, 6], q: [0, 0, 0, 1] } } } } }) },
+        requestSync: () => { drives++; const r = { ok: true, pose: { pos: [0, 0, 0], q: [0, 0, 0, 1] } }; RM.authorityTime.set(r, 1000 * RM.METER_SCALE); return r; },
+        request: async () => { const r = { ok: true }; RM.authorityTime.set(r, 1); return r; } } }; me.world = w;
+      const ws = { send: (d: string) => sent.push(JSON.parse(d)) };
+      const ask = (verb: string, args: any) => new Promise<any>((res) => RW.REQUEST_MESSAGES.request({ c: me, ws: { send: (d: string) => res(JSON.parse(d)) }, expel: () => {}, sweep: () => {} }, { type: "request", id: 1, verb, args }));
+      let req: any, who: any;
+      await withFakeClock({ date: true }, async () => {
+        for (let i = 0; i < 3; i++) MS.MESSAGES.drive({ c: me, ws }, { type: "drive", id: "cart", pos: [0, 0, 0], q: [0, 0, 0, 1] });
+        req = await ask("set", { id: "@world", component: "note", value: 1 }); who = await ask("whois", { name: "someone" });
+        MS.MESSAGES.drive({ c: me, ws }, { type: "drive", id: "cart", pos: [9, 9, 9], q: [0, 0, 0, 1] });     // own lease: snaps to standing pose
+        MS.MESSAGES.drive({ c: me, ws }, { type: "drive", id: "other", pos: [9, 9, 9], q: [0, 0, 0, 1] });    // someone else's lease: no pose leaked
+        MS.MESSAGES.drive({ c: me, ws }, { type: "drive", id: "hidden", pos: [9, 9, 9], q: [0, 0, 0, 1] });   // hidden logged entity: no pose leaked
+      });
+      // a whois is charged its own time: one that holds the authority for the connection's whole cap leaves its next request refused
+      const you: any = { id: "you", actorId: "u-meterwhoismeterwhoi" }; let P = 0, slow = 0;
+      const w2: any = { ...w, name: "meter2", clients: new Set([you]), log: { ...w.log, knownIds: () => { slow++; P += RW.BUSY.ms; return []; } } }; you.world = w2;
+      const ask2 = (verb: string, args: any) => new Promise<any>((res) => RW.REQUEST_MESSAGES.request({ c: you, ws: { send: (d: string) => res(JSON.parse(d)) }, expel: () => {}, sweep: () => {} }, { type: "request", id: 1, verb, args }));
+      let slowWho: any, after: any;
+      await withFakeClock({ date: true, perf: () => P }, async () => { slowWho = await ask2("whois", { name: "someone" }); after = await ask2("set", { id: "@world", component: "note", value: 1 }); });
+      const snapOwn = sent.find((m) => m.snap && m.id === "cart");
+      const snapOther = sent.find((m) => m.snap && m.id === "other");
+      const snapHidden = sent.find((m) => m.snap && m.id === "hidden");
+      return { drives, snaps: sent.filter((m) => m.snap).length, snapTo: snapOwn ? JSON.stringify([snapOwn.pos, snapOwn.q]) : null,
+        otherPose: snapOther?.pos ?? null, hiddenPose: snapHidden?.pos ?? null,
+        req: req.reply?.refused?.code ?? "ok", who: who.reply?.refused?.code ?? (who.reply?.ok ? "answered" : "?"),
+        slow, slowWho: slowWho.reply?.ok === true ? "answered" : slowWho.reply?.refused?.code ?? "?", after: after.reply?.refused?.code ?? "ok" }; },
+    good: (o) => o.drives === 3 && o.snaps === 3 && o.snapTo === "[[1,2,3],[0,0,0,1]]" && o.otherPose === null && o.hiddenPose === null && o.req === "rate" && o.who === "rate" && o.slow === 1 && o.slowWho === "answered" && o.after === "rate" },
+  { id: "Q4e", what: `the busy meter bills the authority's work, not its disk (Carbon r3 MUST 2, Windows SH7): a served world (server/worldlog.ts) whose every fsync takes ${SLOW_FSYNC_MS * 3} ms answers six writes in a row on one connection, none refused "rate", each billed well under its fsync`, run() {
+      if (!fs.existsSync(TREE + "server/worldlog.ts")) return { missing: true };
+      const dir = path.join(root, "q4e-worlds"); fs.mkdirSync(dir, { recursive: true });
+      const code = `import fs from "node:fs"; const T = process.env.Q4E_TREE;
+        const { WorldLog, foundWorld } = await import(T + "server/worldlog.ts"); const RW = await import(T + "server/requestwire.ts"), RM = await import(T + "server/readmeter.ts");
+        const { owner } = foundWorld(process.env.WORLDS_DIR + "/slow", "slow", "builder"); const log = new WorldLog("slow");
+        const f0 = fs.fsyncSync; let fsyncs = 0; fs.fsyncSync = (fd) => { fsyncs++; const t = performance.now() + ${SLOW_FSYNC_MS * 3}; while (performance.now() < t); return f0(fd); };   // a slow disk, as slowDisk spins
+        const c = {}, got = [], billed = []; const t0 = performance.now();
+        for (let i = 0; i < 6; i++) { const { r, no } = RW.chargeBusy(c, () => log.requestSync(owner, "say", { text: "slow " + i }));
+          got.push(no ? no.code : r?.ok ? "ok" : r?.refused?.code ?? "?"); if (r) billed.push(Math.round(RM.authorityTime.get(r) ?? -1)); }
+        console.log(JSON.stringify({ got, billed, fsyncs, wall: Math.round(performance.now() - t0), cap: RW.BUSY.ms }));`;
+      const env = { ...process.env, WORLDS_DIR: dir, Q4E_TREE: TREE }; delete env.EIDO_METER_SCALE;
+      const r = Bun.spawnSync([process.execPath, "-e", code], { env, cwd: TREE, stdout: "pipe", stderr: "pipe" });
+      try { return JSON.parse(r.stdout.toString().trim().split("\n").pop() ?? ""); } catch { return { exit: r.exitCode, err: r.stderr.toString().slice(-400) }; } },
+    good: (o) => o.got?.join() === "ok,ok,ok,ok,ok,ok" && o.fsyncs >= 6 && o.wall >= o.cap && o.billed.every((ms: number) => ms >= 0 && ms < 200) },
   { id: "Q5", what: "settling orphaned holds at load is bounded: 400 holders left by a crash end quickly, the first ≤16 settled, the rest said to wait (counts and time only; how each is put down is grab-check's)", run(s) { cast(s);
       const holds: any = {}, bodies: any = {};
-      for (let made = 0; made < 400;) { const ops = []; for (let k = 0; k < 50; k++, made++) ops.push({ verb: "create", args: { id: `g-${made}`, model: "book", components: { transform: T0([made % 20, 0, Math.floor(made / 20)]), grabbable: { who: "member" } } } });
+      for (let made = 0; made < 400;) { const ops = []; for (let k = 0; k < 50; k++, made++) ops.push({ verb: "create", args: { id: `g-${made}`, model: "book", components: { transform: T0([made % 20, 0, Math.floor(made / 20)]), grabbable: { who: "basic" } } } });
         s.call("olive", "batch", { requests: ops }, 20000); }
       for (let i = 0; i < 400; i++) { holds[`g-${i}`] = { by: `h-${i}`, since: clock.t, pose: { pos: [i % 20, 1.1, Math.floor(i / 20)], q: [0, 0, 0, 1], scale: [1, 1, 1] }, handled: [`h-${i}`] }; bodies[`h-${i}`] = { at: [i % 20, 0, Math.floor(i / 20)], ts: clock.t, tokens: 4 }; }
       s.call("olive", "look", {}, 20000);
@@ -413,7 +485,7 @@ const cases: Case[] = [
     good: (o) => o.def === 256 && !o.ceil && o.unset === null && o.old === "ok" && o.oldKept === 12000 && o.big === "ok" && o.kb === 100000 && o.low === "bounds" && o.frac !== "ok" && o.builder === "rights" && o.kept === 100000 && JSON.stringify(o.stored) === '["entities","shaderKB"]' && o.doc && o.min === 1 },
   { id: "C3b", what: "the guest refusal names the component and key the world reads (@world.capacity.guestEntities) and says it is all account-less people's entities together, so an owner can follow it (review 10-14 C6/M9)", run(s) {
       const sess = session({ kindOf: (id: string) => (id.startsWith("g") ? "anon" : "human") }); s = sess;
-      s.call("olive", "create-world", { title: "guests2" });
+      s.call("olive", "create-world", { title: "guests2", ...PLAIN });
       s.call("olive", "set", { id: "@world", component: "default-role", value: { role: "builder", guests: "builder" } });
       // nothing written: the guests meet the default (capacity.guestEntities), and the refusal names the key the world reads
       const made = []; for (let i = 0; i < CAPACITY.guestEntities; i++) made.push(code(s.call("g1", "create", { id: `g1-${i}`, model: "crate", components: { transform: T0([i % 50, 0, Math.floor(i / 50) * 2]) } }, 2000)));
@@ -422,7 +494,7 @@ const cases: Case[] = [
     good: (o) => o.def === 500 && JSON.stringify(o.made) === '["ok"]' && o.code === "full" && new RegExp(`have ${CAPACITY.guestEntities} entities standing here, and this world lets them have ${CAPACITY.guestEntities} \\(@world\\.capacity\\.guestEntities\\), all of them together`).test(o.text) && /value: \{guestEntities: <n>\}/.test(o.text) && !/capacity@/.test(o.text) },
   { id: "C3", what: "guests together have at most capacity.guestEntities entities standing, sockets included (a fresh guest identity per connection gets no fresh share); an account still builds; a guest's delete frees room", run(s) {
       const sess = session({ kindOf: (id: string) => (id.startsWith("g") ? "anon" : "human") }); s = sess;
-      s.call("olive", "create-world", { title: "guests" });
+      s.call("olive", "create-world", { title: "guests", ...PLAIN });
       s.call("olive", "set", { id: "@world", component: "default-role", value: { role: "builder", guests: "builder" } });
       s.call("olive", "set", { id: "@world", component: "capacity", value: { guestEntities: 5 } });
       const r = [];
@@ -450,7 +522,7 @@ const cases: Case[] = [
   { id: "I2", what: "a house measured from its triangles: a body walks in through the doorway (not through a wall), arrives inside, and a thing is put down on its floor", run(s) {
       s = session({ catalogue: withLab({ house: houseEntry() }) }); cast(s);
       s.call("olive", "create", { id: "home", model: "house", components: { transform: T0([0, 0, 0]) } });
-      s.call("olive", "create", { id: "mug", model: "book", components: { transform: T0([1, 0.1, 1]), grabbable: { who: "member" } } });
+      s.call("olive", "create", { id: "mug", model: "book", components: { transform: T0([1, 0.1, 1]), grabbable: { who: "basic" } } });
       const r: any = {};
       r.arrive = code(s.call("vic", "move", { to: [0, 0, 5] }));
       r.door = code(s.call("vic", "move", { to: [0, 0.1, 1.6] }, 1000)); r.inside = code(s.call("vic", "move", { to: [1.5, 0.1, 0.5] }, 1000));
@@ -470,9 +542,9 @@ const cases: Case[] = [
 
   // ---------------- R: re-entrancy ----------------
   { id: "R1", what: "a request nested in another (a host callback re-entering the authority with a leave, whose drops are requests too) leaves the outer call's queued events alone: the outer put's changed: event and its release are still queued after it", run(s) { cast(s);
-      s.call("olive", "set", { id: "@world", component: "roles:ann", value: { role: "member" } });
-      s.call("olive", "create", { id: "mug", model: "book", components: { transform: T0([0, 0, 0]), grabbable: { who: "member" } } });
-      s.call("olive", "create", { id: "ball", model: "book", components: { transform: T0([3, 0, 0]), grabbable: { who: "member" } } });
+      s.call("olive", "set", { id: "@world", component: "roles:ann", value: { role: "basic" } });
+      s.call("olive", "create", { id: "mug", model: "book", components: { transform: T0([0, 0, 0]), grabbable: { who: "basic" } } });
+      s.call("olive", "create", { id: "ball", model: "book", components: { transform: T0([3, 0, 0]), grabbable: { who: "basic" } } });
       s.call("vic", "move", { to: [0, 0, 0.5] }); s.call("ann", "move", { to: [3, 0, 0.5] });
       s.call("vic", "grab", { id: "mug" }); s.call("ann", "grab", { id: "ball" });
       const w = s.w(); const save = w.savePresence; let nested: any = null, fired = false; const seen: any = {};
@@ -487,9 +559,9 @@ const cases: Case[] = [
     good: (o) => o.put === "ok" && o.nested === "ok" && o.annLeft && o.before?.length === 1 && JSON.stringify(o.after) === JSON.stringify(o.before)
       && o.heldBefore?.length === 1 && o.heldBefore[0].id === "mug" && JSON.stringify(o.heldAfter) === JSON.stringify(o.heldBefore) },
   { id: "R2", what: "…and a leave nested in another leave (a host callback during its drops) doesn't end the outer leave's settlement: its later drops are still never rate-refused", run(s) { cast(s);
-      s.call("olive", "set", { id: "@world", component: "roles:ann", value: { role: "member" } });
-      for (let k = 0; k < 2; k++) s.call("olive", "create", { id: `b-${k}`, model: "book", components: { transform: T0([0.2 * k, 0, 0]), grabbable: { who: "member", ...(k < 1 ? { release: "return" } : {}) } } });   // one goes home: the second lands alone (two hands: MAX_HELD)
-      s.call("olive", "create", { id: "ball", model: "book", components: { transform: T0([3, 0, 0]), grabbable: { who: "member" } } });
+      s.call("olive", "set", { id: "@world", component: "roles:ann", value: { role: "basic" } });
+      for (let k = 0; k < 2; k++) s.call("olive", "create", { id: `b-${k}`, model: "book", components: { transform: T0([0.2 * k, 0, 0]), grabbable: { who: "basic", ...(k < 1 ? { release: "return" } : {}) } } });   // one goes home: the second lands alone (two hands: MAX_HELD)
+      s.call("olive", "create", { id: "ball", model: "book", components: { transform: T0([3, 0, 0]), grabbable: { who: "basic" } } });
       s.call("ann", "move", { to: [3, 0, 0.5] }); s.call("ann", "grab", { id: "ball" });
       for (let i = 0; i < 64; i++) s.call("vic", "move", { to: [0, 0, 0.5 + (i % 2) * 0.1], teleport: true }, 10);   // vic's budget for this window is spent (each an act)
       for (let k = 0; k < 2; k++) s.call("vic", "grab", { id: `b-${k}` }, 10);
@@ -510,7 +582,7 @@ const cases: Case[] = [
       s.call("olive", "create", { id: "cup", model: "book", components: { transform: T0([40, 0, 40]) } }, 20000);
       const ms: any = {}, codes: any = {}, work: any = {}, where: any = {};
       const op = (k: string, f: () => any) => { const x = counted(1500, f); ms[k] = r1(x.ms); codes[k] = code(x.r); work[k] = [x.units, x.reads, x.copies]; if (x.where.length) where[k] = x.where; };
-      op("check", () => s.call("vic", "lint", {})); op("look", () => s.call("vic", "look", {}));
+      op("check", () => s.call("bob", "lint", {})); op("look", () => s.call("vic", "look", {}));
       op("place", () => s.call("bob", "place", { id: "cup", on: "desk-0", dry: true }));
       return { work, ceil: S5_CEIL, ms, codes, bound: BACKSTOP_MS, where }; },
     good: (o) => !!o.ms && Object.values(o.ms).every((v: any) => v <= o.bound) && Object.keys(S5_CEIL).every((k) => within(o.work?.[k], S5_CEIL[k])) && JSON.stringify(o.codes) === '{"check":"ok","look":"ok","place":"ok"}' },
@@ -530,8 +602,9 @@ const cases: Case[] = [
       s.call("olive", "set", { id: "@world", component: "capacity", value: { entities: 2400 } });
       fill(s, 2000); for (let k = 0; k < 3; k++) s.call("olive", "create", { id: `kid-${k}`, model: "book", components: { parent: { to: "c-0" }, transform: T0([0, 0.6, 0]) } });
       const x = counted(2000, () => s.call("vic", "look", {}));
-      return { work: [x.units, x.reads, x.copies], ceil: S4_CEIL, ms: r1(x.ms), bound: BACKSTOP_MS, n: x.r.things?.length, total: x.r.total, first: x.r.things?.slice(0, 40).map((t: any) => `${t.id}@${t.depth}`), where: x.where }; },
-    good: (o) => o.ms <= o.bound && within(o.work, S4_CEIL) && o.n === 40 && o.total === 2003 && JSON.stringify(o.first) === JSON.stringify(["c-0@0", "kid-0@1", "kid-1@1", "kid-2@1", ...Array.from({ length: 36 }, (_, i) => `c-${i + 1}@0`)]) },
+      const lim = [1e6, -1, 2.5].map((limit) => s.call("vic", "look", { limit }).things?.length);   // a limit is clamped to 1–500 things (Carbon 12-16)
+      return { work: [x.units, x.reads, x.copies], ceil: S4_CEIL, ms: r1(x.ms), bound: BACKSTOP_MS, n: x.r.things?.length, total: x.r.total, first: x.r.things?.slice(0, 40).map((t: any) => `${t.id}@${t.depth}`), where: x.where, lim }; },
+    good: (o) => o.ms <= o.bound && within(o.work, S4_CEIL) && o.n === 40 && o.total === 2003 && o.lim?.join() === "500,1,2" && JSON.stringify(o.first) === JSON.stringify(["c-0@0", "kid-0@1", "kid-1@1", "kid-2@1", ...Array.from({ length: 36 }, (_, i) => `c-${i + 1}@0`)]) },
   { id: "S7", what: "a dry place onto one known table at 2 000 things reads the whole world at most 3 times (the derived index, its children map, the reshape's occupant scan) and copies it at most 3 (admit's two working copies, the search's preview); main read it 7 times (also the return-home scan, two socket-rule child maps, place's descendants) and copied it 5 (also shapes' and homes' previews, made when no op could stamp anything)", run(s) { cast(s);
       s.call("olive", "set", { id: "@world", component: "capacity", value: { entities: 2400 } });
       const f = fill(s, 2000); if (!ok(f)) return { fill: show(f) };
@@ -553,7 +626,7 @@ const cases: Case[] = [
         else if (k === 3) s.call("olive", "delete", { id: a });
         else if (k === 4) s.call("olive", "undo", {});
         else s.call("olive", "create", { model: "crate", components: { transform: T0([rand(40) - 20, 0, rand(40) - 20]) } });
-        s.call("vic", "lint", { id: a });   // a read of this state: its index is derived (or built) now
+        s.call("bob", "lint", { id: a });   // a read of this state: its index is derived (or built) now
         const d = D.indexAudit(s.w()); if (d.length) { bad.push([i, k, d]); if (bad.length > 3) break; } }
       return { bad }; },
     good: (o) => (o.skipped ? AT_BASE : o.bad.length === 0) },
@@ -597,14 +670,14 @@ function scenario() {
   c("ann", "create", { id: "lamp", model: "floor-lamp", place: { against: "w-1" } }, 2000);
   c("ann", "place", { id: "cr-0", on: "t-1", facing: "ch-1" }, 2000); c("ann", "place", { id: "c-3", near: "c-4" }, 2000); c("ann", "place", { id: "c-5", at: [30, 9] }, 2000);
   c("ann", "create", { id: "big", model: "crate", components: { transform: T0([-12, 0, -12], [3, 1, 3]) } }, 2000);
-  c("vic", "lint", {}); c("vic", "lint", { id: "c-14" }); c("vic", "lint", { id: "big" }); c("vic", "look", { limit: 300 }); c("vic", "measure", { id: "t-2" });
+  c("bob", "lint", {}); c("bob", "lint", { id: "c-14" }); c("bob", "lint", { id: "big" }); c("vic", "look", { limit: 300 }); c("vic", "measure", { id: "t-2" });
   c("olive", "delete", { id: "t-1" }, 2000); c("olive", "delete", { id: "t-4", dry: true }); c("olive", "delete", { id: "shelf-1" }, 2000);
   // written out whole (PROTOCOL §4: the authority now writes a grabbable's defaults into it; the base tree didn't), so both trees reply alike
   c("olive", "create", { id: "mug", model: "book", components: { grabbable: { who: BASE_RUNG, enabled: true, steal: true, range: 1.5, priority: 0, hold: "auto", twoHanded: false, throw: 1, release: "drop", returnAfter: 0 } }, place: { on: "t-5" } }, 2000);
   c("vic", "move", { to: [35, 0, 9] }); for (const p of [[33, 0, 7], [31, 0, 6], [29, 0, 5.5], [26, 0, 5], [24.6, 0, 12], [24, 0, 11]]) c("vic", "move", { to: p }, 1000);
   c("vic", "move", { to: [35, 0, 5.4], teleport: true }, 4000); c("vic", "grab", { id: "mug" }, 1000); c("vic", "put", { id: "mug", pos: [35, 0.75, 5.3] }, 1000);
   c("vic", "grab", { id: "mug" }, 1000); c("vic", "put", { id: "mug" }, 1000); c("vic", "move", { to: [21, 0, 4.4], teleport: true }, 4000); c("vic", "grab", { id: "cr-1" }, 1000);
-  c("vic", "lint", {}); c("vic", "look", { limit: 300 });
+  c("bob", "lint", {}); c("vic", "look", { limit: 300 });
   // a table scaled 12× with a slab in its middle: the nearest free spot, with and without offsets (one far off it)
   c("ann", "create", { id: "wide", model: "table", components: { transform: T0([60, 0, 60], [12, 1, 12]) } }, 2000); c("ann", "create", { id: "slab", model: "crate", components: { transform: T0([60, 0.75, 60], [4, 1, 4]) } }, 2000);
   for (const off of [undefined, [1000, 0], [0.3, -0.7], [-2, 2]]) c("ann", "place", { id: "c-50", on: "wide", ...(off ? { offset: off } : {}), dry: true });
@@ -637,9 +710,9 @@ async function sameAsBase() {
     const t = r.stdout.toString(); try { return JSON.parse(t); } catch { return { bad: (t + r.stderr.toString()).slice(-400) }; } };
   const a = run(TREE), b0 = run(d); if (!Array.isArray(a) || !Array.isArray(b0)) return { a: a?.bad ?? "ok", b: b0?.bad ?? "ok" };
   // the base speaks the names before the 10-07 conventional-names pass: its replies' keys are read in today's names
-  // R 10-21: the base commit's word for the base rung (visitor) is the rung this tree calls member
+  // R 10-21: the base commit's word for the base rung (visitor) is the rung this tree calls basic
   const b = JSON.parse(JSON.stringify(b0), function (k, v) {   // (a shield never reaches here: strip drops it on both sides)
-    if ((k === "who" || k === "role") && v === "visitor") return "member";
+    if ((k === "who" || k === "role") && v === "visitor") return "basic";
     if (!v || typeof v !== "object" || Array.isArray(v)) return v;
     return Object.fromEntries(Object.entries(v).map(([key, x]) => [Object.hasOwn(RENAMED_KEYS, key) ? RENAMED_KEYS[key] : key, x])); });
   // R 10-07: look and inspect read a thing as its name, description, what it can do and its state (shared/a11y.js): those
@@ -657,7 +730,7 @@ async function sameAsBase() {
   // ('mug is 6.316 m from you' here, 6.349 at the base). Prose (reason, fix) is compared with every number blanked.
   // (no model in the scenario has sockets, so nothing here mints socket children the base wouldn't have: G3 compares
   // `after` and notes whole)
-  const noA11y = (x: any) => JSON.stringify(x, (k, v) => (k === "can" || k === "state" || k === "description" || (k === "order" && v === "a0") ? undefined   // parent.order: cut by the shape audit 10-16 (nothing read it)
+  const noA11y = (x: any) => JSON.stringify(x, (k, v) => (k === "can" || k === "state" || k === "description" || k === "asset" || (k === "order" && v === "a0") || (k === "level" && (v === "none" || v === "see" || v === "inspect" || v === "edit")) ? undefined   // parent.order: cut 10-16; look.things[].level/asset: added in #547/#161
     : k === "q" && Array.isArray(v) && v.length === 4 && v.every(Number.isFinite) ? unitQ(v)
     : (k === "reason" || k === "fix") && typeof v === "string" ? v.replace(/-?\d+(\.\d+)?/g, "#") : v));
   const diff = a.findIndex((x: any, i: number) => noA11y(x) !== noA11y(b[i]));
@@ -688,6 +761,7 @@ for (const c of cases) {
     try { o = c.id === "I4" ? await realGlbs() : c.id === "G3" ? await sameAsBase() : await c.run(session()); good = !!c.good(o); } catch (e: any) { o = { threw: `${e?.constructor?.name}: ${e?.message}`.slice(0, 300) }; }
     if (good || !timingOnly(c, o)) break;
     slow.push(slowest(o)); }
+  if (slow.length && (good || !timingOnly(c, o))) SUITE.flaky(c.id, `over wall-clock bound (${slow.map((m) => `${m} ms`).join(", ")})`, slow.length + 1);
   SUITE.ok(good, `${c.id.padEnd(4)} ${c.what}${slow.length ? ` (${good ? "FLAKY" : "over the bound every time"}: ${slow.length} over-bound attempt(s): ${slow.map((m) => `${m} ms`).join(", ")})` : ""}`, o);
   if (good && o?.ms !== undefined) console.log(`       ${JSON.stringify(o.ms)}${o.work ? ` counted work [units, reads, copies] ${JSON.stringify(o.work)}` : ""} (backstop ${o.bound} ms)`);
 }
