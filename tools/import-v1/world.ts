@@ -3,19 +3,19 @@ import fs from "node:fs";
 import crypto from "node:crypto";
 import path from "node:path";
 import { TRUST_NAMES } from "../../server/config.ts";
-import { OPERATOR_BIND } from "../../server/oldworlds.ts";
+import { OPERATOR_BIND } from "../../server/old-worlds.ts";
 import { directoryFor, foldName, idOfBytes, ACCOUNT_SHAPE, type Entry } from "../../server/directory.ts";
-import { mainKnowledge, type Known } from "../../server/mainknew.ts";
-import { recogniseOwner } from "../../server/ownerrecognise.ts";
-import { agentTokens, HN_ISS } from "../../server/auth.ts";
+import { oldAccountsByName, type Known } from "../../server/old-known-accounts.ts";
+import { recogniseOwner } from "../../server/owner-recognise.ts";
+import { agentTokens, IDENTITY_ISSUER } from "../../server/auth.ts";
 import { custodyAt, modLogAt } from "../../server/custody.ts";
-import { custodyFileIn } from "../../server/keyfiles.ts";
+import { custodyFileIn } from "../../server/key-files.ts";
 import { seal, operatorRepair } from "../../shared/protocol/authority.js";
 import { emptyState as v1Empty, foldEntry } from "./fold.js";
-import { openLive } from "../../server/livehost.ts";
-import { ENGINE_CATALOGUE, warm } from "../../server/modelcatalogue.ts";
+import { openLive } from "../../server/live-host.ts";
+import { ENGINE_CATALOGUE, warm } from "../../server/model-catalogue.ts";
 import { readLog, fold, digest, keyOk } from "../../shared/protocol/fold.js";
-import { simFold } from "../../shared/protocol/simlayer.js";
+import { simFold } from "../../shared/protocol/sim-layer.js";
 import { translate, TRANSLATOR, translatorVersion, DROPPED, deferredFeatures, deferredRefusal, watchGrants, watchRefusal, roleCollisionRefusal, redactRoleCollision, accountIn, isAccount, isAccountName } from "./translate-v1.js";
 import { sha256 } from "../../shared/protocol/hash.js";
 import { jcs } from "../../shared/protocol/fold.js";
@@ -23,7 +23,7 @@ import { idWithName } from "../../shared/protocol/names.js";
 import { putBlobFile } from "../../server/durable.ts";
 import { v1FoldBuild } from "./build.ts";
 import { provenanceAt } from "../../server/provenance.ts";
-import { contentAddressOf, recordEido, storeNameMatches } from "../../server/eidoindex.ts";
+import { contentAddressOf, recordEido, storeNameMatches } from "../../server/eido-index.ts";
 
 type Any = any;
 
@@ -87,7 +87,7 @@ function identityMapper(old: Any[], dir: ReturnType<typeof directoryFor> | null,
     const among = (set: Set<string>) => [...set].filter((n) => n.toLowerCase() === k);
     const c = among(names); if (c.length) return c.length === 1 ? c[0] : k;
     const b = new Set(among(banned)); return b.size === 1 ? [...b][0] : k; };
-  const liveAccount = (sub: string) => (/^agent:/.test(sub) && !/^agent:token:/.test(sub) ? (agents.bySub.has(sub) ? `agent:token:${agents.bySub.get(sub)!.toLowerCase()}` : `aid1:${HN_ISS}:${sub}`) : sub);
+  const liveAccount = (sub: string) => (/^agent:/.test(sub) && !/^agent:token:/.test(sub) ? (agents.bySub.has(sub) ? `agent:token:${agents.bySub.get(sub)!.toLowerCase()}` : `aid1:${IDENTITY_ISSUER}:${sub}`) : sub);
   const stable = (key: string) => idOfBytes(crypto.createHmac("sha256", key.startsWith("name:") ? salt : accountSalt).update(key).digest());
   const who = (name0: string, { sub, lowered = false, from = "this world's log" }: { sub?: string; lowered?: boolean; from?: string } = {}) => {
     const name = lowered && sub === undefined ? unlowered(name0) : name0;
@@ -128,13 +128,13 @@ function identitySalt(worldsDir: string, sourceSha256: string): { salt: Buffer; 
 }
 const sha256Hex = (b: Buffer) => crypto.createHash("sha256").update(b).digest("hex");
 
-/** The old world's owners as an upgrade checks them (server/ownerrecognise.ts; the server holds them in its access index, world.ts owners-of): the v1 fold's final owner
+/** The old world's owners as an upgrade checks them (server/owner-recognise.ts; the server holds them in its access index, world.ts owners-of): the v1 fold's final owner
  *  roles, each through the translation's own identity mapper (mints no identity, writes none; the host's custody key, if none yet, is minted). Accounts stay in this process. */
 export function oldOwners(srcDir: string) {
   const srcBytes = fs.readFileSync(path.join(srcDir, "log.jsonl")), { old } = readOld(srcBytes);
   const st: Any = v1Empty(); for (const e of old) if (e?.verb !== "genesis") foldEntry(st, e);
   const worlds = path.dirname(path.resolve(srcDir)), self = path.basename(path.resolve(srcDir));
-  const known = mainKnowledge(worlds, { self });
+  const known = oldAccountsByName(worlds, { self });
   const m = identityMapper(old, directoryFor(worlds), { ...identitySalt(worlds, sha256Hex(srcBytes)), known });
   return Object.entries<Any>(st.roles ?? {}).filter(([k, v]) => k !== "*" && v?.role === "owner").sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([k, v]) => {
     const a = m.accountOf(m.who(k, { sub: (v && typeof v.sub === "string" ? v.sub : undefined) ?? (isAccountName(k) ? k : undefined) }));
@@ -240,7 +240,7 @@ export async function warmHulls(srcDir: string) {
 }
 function dryTranslation(old: Any[], srcDir: string, world: string, owner: OwnerClaim | null, sourceSha256: string, content: (p: string) => string | null = hostContent, { allowRoleCollisions = false } = {}) {
   const worlds = path.dirname(path.resolve(srcDir));
-  const m = identityMapper(old, directoryFor(worlds), { ...identitySalt(worlds, sourceSha256), known: mainKnowledge(worlds, { self: path.basename(path.resolve(srcDir)) }), owner });
+  const m = identityMapper(old, directoryFor(worlds), { ...identitySalt(worlds, sourceSha256), known: oldAccountsByName(worlds, { self: path.basename(path.resolve(srcDir)) }), owner });
   return { m, r: translateOld(old, world, { who: m.who, content, allowRoleCollisions }) };
 }
 let PROVENANCE: Any;
@@ -290,7 +290,7 @@ export function translateV1World(srcDir: string, destDir: string, { founderKey, 
   const owner = ownerClaimOf(srcDir, claim);
   const cust = custodyAt(custodyFileIn(path.dirname(destDir)));
   if (approval && path.resolve(path.dirname(destDir)) !== path.resolve(srcWorlds)) throw new Error(`the approval is refused: "${destDir}" is not under the old world's worlds dir ${srcWorlds}, whose custody the dry run derived its identities from. Nothing written`);
-  const { who, planned, stable, idOfName, nameIds, subIds, describe } = identityMapper(old, dir, { ...identitySalt(path.dirname(destDir), source.sha256), known: mainKnowledge(srcWorlds, { self: path.basename(path.resolve(srcDir)) }), owner });
+  const { who, planned, stable, idOfName, nameIds, subIds, describe } = identityMapper(old, dir, { ...identitySalt(path.dirname(destDir), source.sha256), known: oldAccountsByName(srcWorlds, { self: path.basename(path.resolve(srcDir)) }), owner });
   if (approval && approval.operator.key !== cust.operator()) throw new Error(`the approval is refused: countersigned by ${approval.operator.key}, not this host's operator key ${cust.operator()}. Nothing written`);
   const addressed = new Map<string, string>();
   const content = (p: string) => { const h = contentAddressOf(p); if (!h) return null; addressed.set(h, p); if (!storeNameMatches(p)) renamedBlobs.push(p); return `sha256:${h}`; };

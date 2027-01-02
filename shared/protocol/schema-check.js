@@ -1,10 +1,10 @@
-import { checkSocket, checkStation } from "../sockbody.js";
+import { checkSocket, checkStation } from "../socket-body.js";
 import { checkGrabbable } from "../grab.js";
 import { forecastSpellingRefusal } from "../forecast.js";
 import { isEntityId, isIdentity } from "./fold.js";
-import { COMPONENTS, registered, baseOf, isNamespaced, materialize, outOfRange, rangeWords } from "./componentspec.js";
+import { COMPONENTS, registered, baseOf, isNamespaced, materialize, outOfRange, rangeWords } from "./component-spec.js";
 import { graphemes, cleanText } from "../text.js";
-import { mediaTier } from "../mediasrc.js";
+import { mediaTier } from "../media-src.js";
 import { sourceIdProblem } from "../video.js";
 import { shapeError } from "./shapes.js";
 import { isNum } from "./is.js";
@@ -61,14 +61,17 @@ const DROPPED_FIX = {
   "physics.mask": "collision filters come back as named groups; leave it out",
   "physics.ccd": "eidosim sweeps every body; leave it out",
   "parent.order": "leave it out: siblings have no stored order",
-  "light.shadows": "leave it out: no light here casts its own shadows yet (important claims a light slot)",
   "picture.part": "a picture is a quad of its own; an image on a node of a model is set {id, component: 'material', value: {node, texture}}",
   "picture.flip": "an image on a node of a model is set {id, component: 'material', value: {node, texture}}",
   "terrain.water": "set {id: '@world', component: 'water', value: {level, color?, opacity?, kind?, flow?}}",
   "sky.clock": "a tz present is the wall clock: {tz: 'Europe/Paris'}",
+  "sky.gradient": "color: {stops: [{at: 0, color: 0xff7ab8}, {at: 1, color: 0x4a2a8a}], blend: 'linear', space: 'oklab'}: at 0 is the horizon, 1 straight up",
   "sky.weatherSeconds": "transition (seconds) is the one spelling",
+  "sky.weatherK": "weatherIntensity is the one spelling",
+  "sky.exposure": "set {id: '@world', component: 'environment', value: {tonemapExposure}, merge: true} (the same × before the tone curve)",
+  "sky.fog": "set {id: '@world', component: 'environment', value: {fogDensity}, merge: true}: a density per metre, 0.018 × the old number",
 };
-const DROPPED_DYM = { "motion.amplitude": ["amp"], "physics.material": ["surface"], "light.day": ["daytime"], "sky.weatherSeconds": ["transition"], "sky.clock": ["tz"], "terrain.water": ["water"] };
+const DROPPED_DYM = { "motion.amplitude": ["amp"], "physics.material": ["surface"], "light.day": ["daytime"], "light.projector": ["cookie"], "sky.weatherSeconds": ["transition"], "sky.weatherK": ["weatherIntensity"], "sky.clock": ["tz"], "sky.gradient": ["color"], "terrain.water": ["water"], "sky.exposure": ["environment"], "sky.fog": ["environment"] };
 
 export function unknownKeys(at, v, allowed, what) {
   for (const k of Object.keys(v)) if (!allowed.includes(k)) { const dym = guessKey(k, allowed);
@@ -84,7 +87,8 @@ export const nearMiss = (name) => name === "physics-area" ? ["physics-volume"] :
 export function mediaValueCheck(comp, v, at, obj) {
   if ((comp === "picture" || comp === "sound") && obj && v.src !== undefined) { const t = mediaTier(v.src, comp === "picture" ? "image" : "audio");
     if (t.tier === "bad") refuse("shape", `${at}.src: ${t.why}`, t.fix); }
-  if (comp === "material" && obj && v.texture !== undefined) { const t = mediaTier(v.texture, "image"); if (t.tier === "bad") refuse("shape", `${at}.texture: ${t.why}`, t.fix); }
+  if ((comp === "material" || comp === "decal") && obj && v.texture !== undefined) { const t = mediaTier(v.texture, "image"); if (t.tier === "bad") refuse("shape", `${at}.texture: ${t.why}`, t.fix); }
+  if (comp === "light" && obj && v.cookie !== undefined) { const t = mediaTier(v.cookie, "image"); if (t.tier === "bad") refuse("shape", `${at}.cookie: ${t.why}`, t.fix); }
   if (comp === "video" && obj && v.source !== undefined) { const bad = sourceIdProblem(v.source);
     if (bad) refuse("shape", `${at}.source: ${bad}`, "schema {component: 'video'}"); }
   if ((comp === "sound" || comp === "video") && obj && isNum(v.near) && isNum(v.radius) && v.near > v.radius) refuse("bounds", `${at}.near (${v.near}) is past radius (${v.radius})`, "near is where it's at full volume; radius is where it goes silent");
@@ -109,7 +113,7 @@ export function schemaCheck(at, comp, v, { carry = false, guess = guessKey, allo
   if (name === "placer") refuse("derived", `${at}: who made a thing is a view over the log (§0 rule 2), never stored`, "inspect {id} → derived.madeBy");
   if (!def) { if (isNamespaced(base) || carry) return;
     const ver = /^(.*)@[1-9][0-9]*$/.exec(name);
-    if (ver && COMPONENTS[ver[1]]) refuse("schema", `${at}: '${name}' isn't registered yet: a changed meaning of '${ver[1]}' is a new name, registered (saying what it supersedes) before anyone writes it`, `use '${ver[1]}' as it is defined (schema {component: '${ver[1]}'}), or propose ${name} for the registry (shared/protocol/componentspec.js); a meaning of your own goes under your namespace: 'example.org/${name}'`, { didYouMean: [ver[1]] });
+    if (ver && COMPONENTS[ver[1]]) refuse("schema", `${at}: '${name}' isn't registered yet: a changed meaning of '${ver[1]}' is a new name, registered (saying what it supersedes) before anyone writes it`, `use '${ver[1]}' as it is defined (schema {component: '${ver[1]}'}), or propose ${name} for the registry (shared/protocol/component-spec.js); a meaning of your own goes under your namespace: 'example.org/${name}'`, { didYouMean: [ver[1]] });
     const near = nearMiss(name);
     if (near.length) refuse("schema", `${at}: '${name}' isn't a component; did you mean '${near[0]}'?`, `${near[0]}: ${COMPONENTS[near[0]].help ?? ""}. A component of your own carries a namespace (e.g. 'example.org/${name}')`, { didYouMean: near });
     refuse("schema", `${at}: '${name}' isn't a registered component; bare names belong to the registry (PROTOCOL §4)`, `a component of your own carries a namespace: '<your domain or handle>/${name}', e.g. 'example.org/${name}'. It's kept and shown as it is; schema lists the registered ones`, { didYouMean: [`example.org/${name}`] });
@@ -119,17 +123,21 @@ export function schemaCheck(at, comp, v, { carry = false, guess = guessKey, allo
   if (def.type === "string" && typeof v === "string") {
     if (def.choices && !def.choices.includes(v)) refuse("shape", `${at} is one of ${def.choices.join(", ")}, got ${JSON.stringify(v).slice(0, 40)}`, def.help ?? "");
     if (def.maxLen !== undefined && graphemes(v) > def.maxLen) refuse("bounds", `${at} is ${graphemes(v).toLocaleString("en")} characters; it must be ≤ ${def.maxLen}`, def.help ?? "");
-    if (def.cleanAs) { const bad = cleanText(v, { lines: def.cleanAs === "lines" }); if (bad) refuse("shape", `${at} ${bad.why}`, bad.fix); } }
+    if (def.cleanAs && !carry) { const bad = cleanText(v, { lines: def.cleanAs === "lines" }); if (bad) refuse("shape", `${at} ${bad.why}`, bad.fix); } }
   if (name === "sky") { const bad = forecastSpellingRefusal(v?.forecast, at); if (bad) refuse(bad.code, bad.reason, bad.fix, { didYouMean: bad.didYouMean }); }
   if (name === "socket") { const bad = checkSocket(v, at); if (bad) refuse(bad.code, bad.reason, bad.fix || COMPONENTS.socket.help, bad.didYouMean ? { didYouMean: bad.didYouMean } : undefined); }
   if (name === "station") { const bad = checkStation(v, at); if (bad) refuse(bad.code, bad.reason, bad.fix || COMPONENTS.station.help, { ...(bad.didYouMean ? { didYouMean: bad.didYouMean } : {}), ...(bad.code === "reserved" ? { status: "reserved" } : {}) }); }
   if (name === "places" && !carry && v && typeof v === "object" && !Array.isArray(v)) for (const [k, p] of Object.entries(v)) { if (p === null) continue; const pat = `${at}.${k}`;
     if (!(p && typeof p === "object" && !Array.isArray(p))) refuse("shape", `${pat} must be {at: [x, y, z]} or {min: [x, y, z], max: [x, y, z]} (+ label), or null`, def.help);
-    unknownKeys(pat, p, ["at", "min", "max", "label"], "a place");
+    unknownKeys(pat, p, ["at", "min", "max", "label", "description"], "a place");
     const v3 = (x) => Array.isArray(x) && x.length === 3 && x.every((n) => isNum(n) && Math.abs(n) <= 1e5);
-    if (p.at !== undefined ? (!v3(p.at) || p.min !== undefined || p.max !== undefined) : !(v3(p.min) && v3(p.max))) refuse("shape", `${pat} is a spot {at: [x, y, z]} or a room {min: [x, y, z], max: [x, y, z]}, in the thing's own frame (metres)`, def.help);
+    // words alone lie over the place the model declares under this name (shared/places.js placesOf)
+    if (p.at === undefined && p.min === undefined && p.max === undefined) { if (p.label === undefined && p.description === undefined) refuse("shape", `${pat} says nothing: a place has a position, or words for one the model declares`, def.help); }
+    else if (p.at !== undefined ? (!v3(p.at) || p.min !== undefined || p.max !== undefined) : !(v3(p.min) && v3(p.max))) refuse("shape", `${pat} is a spot {at: [x, y, z]} or a room {min: [x, y, z], max: [x, y, z]}, in the thing's own frame (metres)`, def.help);
     if (p.label !== undefined && !(typeof p.label === "string" && graphemes(p.label) <= 80)) refuse("bounds", `${pat}.label is a string of at most 80 characters`, def.help);
-    if (typeof p.label === "string") { const bad = cleanText(p.label, { lines: false }); if (bad) refuse("shape", `${pat}.label ${bad.why}`, bad.fix); } }
+    if (typeof p.label === "string") { const bad = cleanText(p.label, { lines: false }); if (bad) refuse("shape", `${pat}.label ${bad.why}`, bad.fix); }
+    if (p.description !== undefined && !(typeof p.description === "string" && graphemes(p.description) <= 500)) refuse("bounds", `${pat}.description is a string of at most 500 characters`, def.help);
+    if (typeof p.description === "string") { const bad = cleanText(p.description, { lines: true }); if (bad) refuse("shape", `${pat}.description ${bad.why}`, bad.fix); } }
   if (name === "grabbable") { const bad = checkGrabbable(v, at); if (bad) refuse(bad.code, bad.reason, bad.fix || COMPONENTS.grabbable.help, bad.didYouMean ? { didYouMean: bad.didYouMean } : undefined); }
   if (def.map) { if (!(v && typeof v === "object" && !Array.isArray(v)) || Object.values(v).some((x) => !TYPES[def.map](x))) refuse("shape", `${at} must be {<name>: ${def.map}}`, def.help ?? "");
     if (def.keyPattern) { const re = new RegExp(def.keyPattern); const bad = Object.keys(v).find((k) => !re.test(k)); if (bad !== undefined) refuse("shape", `${at}: '${bad}' isn't a name here (${def.keyPattern})`, def.help ?? ""); }
@@ -163,6 +171,6 @@ export function schemaCheck(at, comp, v, { carry = false, guess = guessKey, allo
     if (bad) refuse("bounds", `${at}.${k} is ${JSON.stringify(x)}; ${Array.isArray(x) ? "each" : "it"} must be ${rangeWords(r)}`, def.help); }
   if (name === "script" && v.scope) unknownKeys(`${at}.scope`, v.scope, Object.keys(def.scopeFields), "a script's scope");
   if (name === "terrain") terrainShapeCheck(at, v, def);
-  for (const [k, how] of Object.entries(def.clean ?? {})) if (typeof v[k] === "string") { const bad = cleanText(v[k], { lines: how === "lines" });
+  if (!carry) for (const [k, how] of Object.entries(def.clean ?? {})) if (typeof v[k] === "string") { const bad = cleanText(v[k], { lines: how === "lines" });
     if (bad) refuse("shape", `${at}.${k} ${bad.why}`, bad.fix); }
 }

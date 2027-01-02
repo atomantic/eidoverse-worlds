@@ -1,29 +1,29 @@
 import { grabOf, describeGrab } from "../../grab.js";
-import { verbHelp, VERBSPEC, REMOVED_VERBS } from "../verbspec.js";
+import { verbHelp, VERBSPEC, REMOVED_VERBS } from "../verb-spec.js";
 import { graphemes } from "../../text.js";
 import { saysOf } from "../../says.js";
 import { readOut } from "../../a11y.js";
-import { enginePoses } from "../simlayer.js";
+import { enginePoses } from "../sim-layer.js";
 import { r3 } from "../round.js";
 import { CTX, UP } from "./ctx.js";
 import { refuse, said } from "./refuse.js";
 import { isRetiredRefusal } from "../refusal.js";
 import { NO_CATALOGUE, modelOf } from "./catalogue.js";
 import { readback, isE, lockedC, versionOf } from "./storage.js";
-import { tileSaid } from "../../terrainshape.js";
+import { tileSaid } from "../../terrain-shape.js";
 import { qrot, worldT } from "./math.js";
 import { kidsMap, objectAabb, objectSurfaces, seenAround } from "./spatial.js";
 import { modelWord } from "../../eido.js";
 import { objectIn, objectName, drawnModel } from "../objects.js";
 import { isSocketC, socketsOf, socketRole } from "./sockets.js";
 import { backward, creatorOf, effective, lockStrength, madeBy, roleOf } from "./rights.js";
-import { shieldOf } from "./bodyconsent.js";
+import { shieldOf } from "./body-consent.js";
 import { actionsOf, offersFor, pivotOf } from "./use.js";
 import { BLUEPRINTS } from "./blueprints.js";
 import { baseKinds, entryFor, hasLevel, kindFor, levelFor, perceivable } from "../perceive.js";
 const danglingRefs = (...a) => UP.danglingRefs(...a);
 const guess = (...a) => UP.guess(...a);
-const guessThing = (...a) => UP.guessThing(...a);
+const guessEntity = (...a) => UP.guessEntity(...a);
 const historyDiff = (...a) => UP.historyDiff(...a);
 const lastTouch = (...a) => UP.lastTouch(...a);
 const opsTouching = (...a) => UP.opsTouching(...a);
@@ -70,11 +70,11 @@ const READ_VERBS = {
         world: ["create-world {title, text?} — found this world if it doesn't exist (you become its owner)"],
         write: ["create {model?, components?, id?: '$name'} | {from: <blueprint hash | a thing to duplicate>, at?} — the authority mints ids; a '$name' placeholder names the new thing within one request (the reply's ids map it)", "set {id, component, value, merge?}", "delete {id} | {id, component}",
           "place {id, on|beside|hang|against|near|at, facing?, height?, along?, level?, offset?, side?, gap?, attach?}", "turn {id, axis, deg, space?: object|parent|world, about?: pivot|origin}", "batch {requests: [{verb, args}…], label?}", "use {id, action?, args?}", "say {text, to?}",
-          "undo {label?|act?}: a bare undo takes back your latest change (a redo first); the reply names what it undid", "publish {from, name}", "update {copy, to, resolve?}"],
+          "undo {label?|act?}: a bare undo takes back your latest change (a redo first); the reply names what it undid", "publish {from, name}", "update {copy, to, resolve?}", "sculpt {brush, radius, path?, strength?, height?}: the ground", "sky {…} / weather {…}", "caption {id, session, n, t0, t1, text}: a line of a screen's captions, if its captioners name you", "force {at, radius?, power?}: a blast"],
         people: ["warn {who, reason}", "mute {who, minutes, channels?: ['voice','chat'], reason?} / unmute {who}", "kick {who, reason?} (out now; they may come straight back: a ban keeps someone out)", "ban {who, days?, reason?} (leave days out for until lifted) / unban {who}",
           "modlog {who?, before?, limit?}", "bans {}", "who may: your permissions (you.permissions); act only on ranks below yours"],
         scripts: ["upload {text} → src (JavaScript; docs/guide/SCRIPTS.md)", "set {id, component: 'script:<name>', value: {src, scope, on, every?, knobs?}}", "scripts {id?} — what runs here and why not", "scripts {id, script, test: {on: 'use'}} — a dry run", "adopt {id, script, base?} — become a dormant script's sponsor"],
-        body: ["move {to: [x, y, z]}", "grab {id, hand?, grip?}", "put {id, pos? | to, socket?}", "throw {id, v: [x, y, z], pos?}", "drop {id, pos?, hand?}", "use {id} while holding it: its grabbable.use (args {phase: 'up'} for the release)", "punt {id, power? | v?}", "vacate {socket?}", "leave", "wait"],
+        body: ["move {to: [x, y, z]}", "grab {id, hand?, grip?}", "put {id, pos? | to, socket?}", "throw {id, v: [x, y, z], pos?}", "drop {id, pos?, hand?}", "use {id} while holding it: its grabbable.use (args {phase: 'up'} for the release)", "punt {id, power? | v?}", "vacate {socket?}", "drive {id, pos, q}", "consent {move?, touch?, space?, allow|block|unlist?, clear?}: who may move, touch or pose your body (bare: how it stands)", "body {to, kind, spec?} / reach {who, point}: act on someone's body, if their consent allows", "inbox: what was done to yours", "leave", "wait"],
         physics: "the world runs physics when @world has a physics-engine component: set {id: '@world', component: 'physics-engine', value: {engine: 'eidosim@1.0.0'}} (owner). A thing can be picked up when it has a grabbable component (schema {component: 'grabbable'}: who may, grips, where it goes when let go, use while held), or physics {kind: 'dynamic', who?}. Grabbable makes it carryable; physics makes it fall", every_write: "may add dry: true to preview (not say, nor the body and people verbs: move, grab, put, throw, drop, punt, drive, warn, mute, kick, ban), expect: [{id, component, value?}] to be refused (code changed) if any of those isn't what you started from, and throughLock: true to act through a lock you may remove (§7: a lock stops accidents and binds everyone, its locker included)", details: "help {verb: 'place'} (or create, set, delete, use, grab, put, throw, punt) shows every argument with its type and an example" },
       world: st?.entities?.["@world"]?.c.about ?? { name: w.name } };
   },
@@ -99,7 +99,7 @@ const READ_VERBS = {
   },
   inspect(w, actor, a) {
     const st = w.state(); const e = st.entities[a.id];
-    if (!e) return { ok: false, refused: { code: "not-found", reason: `no '${a.id}'`, didYouMean: guessThing(String(a.id), st) } };
+    if (!e) return { ok: false, refused: { code: "not-found", reason: `no '${a.id}'`, didYouMean: guessEntity(String(a.id), st) } };
     const lvl = CTX.seen ? levelFor(st, effective(st, actor), a.id, actor) : "edit";
     if (!hasLevel(lvl, "inspect")) return inspection(a.id, "inspect");
     const piv = e.c.motion?.type === "pendulum" ? pivotOf(st, a.id) : undefined;

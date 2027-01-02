@@ -1,0 +1,53 @@
+/** @typedef {{enabled:false, reason:string}} Denied */
+/** @typedef {{enabled:true, source:string}} Granted */
+
+/** The default. Always denies, for every caller, in every world: the failure
+ *  mode of a forgotten dependency is "no flight", never "flight for everyone". */
+export const denyAllFlight = {
+  name: 'deny-all',
+  flightCapability() {
+    return { enabled: false, reason: "flight isn't set up here (no capability provider is configured), so nobody can fly; if you need it, ask whoever runs this host" };
+  },
+};
+
+/** Production flight provider backed by server-authoritative per-world `rights.fly`.
+ *  `rights` is read via thunk because grants change live.
+ *  @param {{ rights?: (() => any) | any, label?: string }} [opts] */
+export function worldFlightProvider({ rights = null, label = 'world-grant' } = {}) {
+  const read = typeof rights === 'function' ? rights : () => rights;
+  return {
+    name: label,
+    flightCapability() {
+      const r = read() ?? null;
+      if (!r) {
+        return { enabled: false, reason: "your rights in this world haven't arrived, which counts as no: if you're still joining, try again once you've joined; if they never arrive, this server may not send them (an older version), so ask whoever runs it" };
+      }
+      if (r.fly !== true) {
+        return {
+          enabled: false,
+          reason: "this world hasn't given you flight; flight comes with a role's fly permission, which the world's owner " +
+            '(or someone who may give roles, can fly, and outranks you) gives you by sending set {id: "@world", component: "roles:<your id>", value: {can: {fly: true}}, merge: true} ' +
+            '(merge keeps the rest of your record, a time limit included; with no record yet, value: {role: <your role>, can: {fly: true}})',
+        };
+      }
+      return { enabled: true, source: label };
+    },
+  };
+}
+
+/** Resolve a capability through a provider, defaulting to deny.
+ *
+ *  Every entry point -- verb, controller, UI, hook -- calls THIS, at the moment
+ *  it acts, so nothing here caches. Only `enabled === true` is a yes. */
+export function resolveFlight(provider, ctx) {
+  const p = provider ?? denyAllFlight;
+  let out;
+  try { out = p.flightCapability(ctx ?? {}); }
+  catch (e) {
+    return { enabled: false, reason: `the flight check failed on this host (${e?.message ?? e}); if it keeps failing, ask whoever runs this host` };
+  }
+  if (!out || out.enabled !== true) {
+    return { enabled: false, reason: out?.reason ?? 'provider denied' };
+  }
+  return { enabled: true, source: out.source ?? p.name ?? 'provider' };
+}

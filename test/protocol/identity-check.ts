@@ -21,7 +21,7 @@
 //       on two tokens is one account); a refused one proves nobody
 //   CS  two sections share these letters: a cookie upgrade to /ws from another site's page is refused (CS1–CS3, review
 //       full-260 L7), and a collision's tag on a display name carries nothing of the account, the same each time (CS1)
-//   NM  a typed name with markup characters is refused at the door; M3 the perf beacon keeps no raw address
+//   NM  a typed name with markup characters is refused at the door; M3 a load note keeps nothing of the address
 //   SA  stored accounts (bans, the directory, sessions) outside the account shapes are refused at boot, named, kept on disk
 //   AU  POST /auth makes sessions for people only: an agent kind, a non-human: sub, a login without worlds:join|spectate refused
 //   AC  one agent credential is one account at the ws join, httpCaller, provenAccount; /auth refuses it (accounts review 10-28)
@@ -44,7 +44,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { generateKeyPairSync, sign as cryptoSign } from "node:crypto";
 import { ENGINE, scratch } from "../gate/common.ts";
-import { idAliases } from "../harness/idalias.ts";
+import { idAliases } from "../harness/id-alias.ts";
 import { tryUntil, until } from "../gate/wait.ts";
 import { helloOf } from "../../shared/protocol/hello.js";
 const IDS = idAliases();   // R 10-17: the suite's names ride as placeholders and minted ids
@@ -222,6 +222,8 @@ if (runs("H4", "H2", "H4g", "T1c", "H5", "H4p", "H4p2")) { // the founder (local
   const S3 = await start({ TRUST_NAMES: "", VOICE_TRANSPORT: "sfu" });   // voice on: the voice-moderate gate is tested here
   const own = await sock(S3.port); const jo = await own.join("meadow", "Rowan", { agentToken: "tok-rowan" });
   ok(jo.snapshot?.yourRights?.role === "owner", "(H setup) Rowan owns meadow", jo.snapshot?.yourRights);
+  { const q = await sock(S2.port), jq = await q.join("garden", "wisp"); q.close();
+    ok(jo.snapshot?.voice === true && jq.snapshot?.voice === false, "the join says whether this server carries voice", { on: jo.snapshot?.voice, off: jq.snapshot?.voice, errors: jq.errors }); }
   ok((await own.req("set", { id: "@world", component: "default-role", value: { role: "builder" } })).ok, "(H setup) meadow's default role: builder");
   const g = await sock(S3.port); const jg = await g.join("meadow", "drifter");
   ok(jg.snapshot?.yourRights?.role === "basic" && (await g.req("create", { id: "box1", model: "crate" })).refused?.code === "rights", "H4 a guest is never given the default role: the basic role, and refused a build", jg.snapshot?.yourRights);
@@ -274,9 +276,10 @@ if (runs("H4", "H2", "H4g", "T1c", "H5", "H4p", "H4p2")) { // the founder (local
   // Proven accounts only here: this world now bans every guest from this address (H4 above)
   { const moss = await sock(S3.port); const jm = await moss.join("meadow", "Moss", { agentToken: "tok-moss" });
     await own.req("set", { id: "@world", component: `roles:${you(jm)}`, value: { role: "basic" } });
+    const x = (await own.req("create", { components: { mesh: { shape: "box", size: [1, 1, 1] } }, place: { at: [0, 0] } })).refs?.[0]?.id;   // a drag of nothing goes to nobody
     const k = own.msgs.length;
-    moss.raw({ type: "drag", id: "x", pos: [1, 0, 1] }); await moss.req("help");   // Moss's drag is handled before this reply
-    wren.raw({ type: "drag", id: "x", pos: [2, 0, 2] });
+    moss.raw({ type: "drag", id: x, pos: [1, 0, 1] }); await moss.req("help");   // Moss's drag is handled before this reply
+    wren.raw({ type: "drag", id: x, pos: [2, 0, 2] });
     await tryUntil("Wren's drag reaches Rowan", () => own.msgs.slice(k).some((m) => m.type === "drag" && m.pos?.[0] === 2), { ms: 3000, step: 20 });
     const drags = own.msgs.slice(k).filter((m) => m.type === "drag").map((m) => m.pos[0]);
     ok(!!jm.snapshot && JSON.stringify(drags) === "[2]", "a basic-role participant's live drag isn't relayed; a builder's is (the authority's role for their identity)", [drags, jm.errors]);
@@ -414,7 +417,7 @@ if (runs("RS1", "RS2", "RS2b", "RS2c", "RS3", "RS5", "RS5c", "RS5b", "RS5d", "RS
       ok(caps.includes("free words") && !caps.includes("muted words"), "RS5c a muted person's caption reaches nobody; the moderator's own still does", caps); }
     // RS5b: the warning's moderator is told it went (as a mute or kick tells them), and no bystander is
     const toldWarn = (x: { msgs: any[] }) => x.msgs.filter((m) => m.type === "moderated" && m.verb === "warn");
-    ok(wn.ok && toldWarn(fern).length === 1 && /warned Moss/.test(toldWarn(fern)[0].text ?? "") && toldWarn(own).length === 0 && toldWarn(rejoin).length === 0,
+    ok(wn.ok && toldWarn(fern).length === 1 && /warned ⟨Moss⟩/.test(toldWarn(fern)[0].text ?? "") && toldWarn(own).length === 0 && toldWarn(rejoin).length === 0,
       "RS5b the moderator's /warn is confirmed to the moderator alone", [toldWarn(fern), toldWarn(own).length, toldWarn(rejoin).length]);
     { const k = fern.msgs.length; const wa = await fern.req("warn", { who: "u-nobody-here", reason: "for the record" });
       const line = await tryUntil("the absent warning's line reaches its moderator", () => fern.msgs.slice(k).find((m) => m.type === "moderated" && m.verb === "warn"), { ms: 3000, step: 20 });
@@ -496,7 +499,7 @@ if (runs("RS1", "RS2", "RS2b", "RS2c", "RS3", "RS5", "RS5c", "RS5b", "RS5d", "RS
   for (const x of [own, fern, wren]) x.close(); S4.proc.kill(); }
 
 // ---- AG (pure): a Discord account's age is its snowflake's timestamp; the gate's policy, case by case ----
-if (runs("AG1", "AG2")) { let A = null; try { A = await import(path.join(ENGINE, "server/accountage.ts")); } catch (e) { A = null; }
+if (runs("AG1", "AG2")) { let A = null; try { A = await import(path.join(ENGINE, "server/account-age.ts")); } catch (e) { A = null; }
   // Discord's own documented example: snowflake 175928847299117063 was made at 1462015105796 ms (2016-04-30 11:18:25.796 UTC)
   const t = A?.accountCreatedAt?.("human:discord:175928847299117063");
   ok(t === 1462015105796 && new Date(t).toISOString() === "2016-04-30T11:18:25.796Z" && A.accountCreatedAt("human:discord:abc") === null
@@ -603,7 +606,7 @@ if (runs("TV5")) { const a = await sock(srv.port); const ja = await a.join("gard
 if (runs("M2")) { const names = ["Guest0", "Guest1", "Guest2", "Guest3", "Guest4"];
   const socks = await Promise.all(names.map(() => sock(srv.port)));
   const ids = (await Promise.all(socks.map((s, i) => s.join("garden", names[i])))).map(you);
-  const { directoryFileIn } = await import("../../server/keyfiles.ts");
+  const { directoryFileIn } = await import("../../server/key-files.ts");
   const dir = JSON.parse(fs.readFileSync(directoryFileIn(W), "utf8"));
   ok(ids.every(Boolean) && new Set(ids).size === ids.length && ids.every((id) => dir.ids?.[id]?.subs?.length), "M2 five joins at once each get their own id, and the directory file holds every one", [ids, ids.map((id) => !!dir.ids?.[id])]);
   for (const s of socks) s.close(); }
@@ -791,18 +794,18 @@ if (runs()) { for (const bad of [`<img src=x onerror="alert(1)">`, "Ann<b>", "x>
     const g = await sock(srv.port); const j = await g.join("garden", good);
     ok(!!j.snapshot, `NM …and an ordinary name with & ' or an emoji still gets in (${JSON.stringify(good)})`, j.errors);
     g.close(); }
-  const { nameAtDoor } = await import("../../server/display-names.ts");
-  ok(nameAtDoor("Ann<b>", { typed: true }).refused && nameAtDoor("Ann<b>", { typed: false }).name === "Ann\u2039b\u203A", "NM a name the identity service gave (not typed here) gets look-alikes (\u2039 \u203A) instead of its owner being turned away — never deleted, which could empty it or make a reserved name (upstream #224 review)",
-    [nameAtDoor("Ann<b>", { typed: true }), nameAtDoor("Ann<b>", { typed: false })]); }
+  const { checkDisplayName } = await import("../../server/display-names.ts");
+  ok(checkDisplayName("Ann<b>", { typed: true }).refused && checkDisplayName("Ann<b>", { typed: false }).name === "Ann\u2039b\u203A", "NM a name the identity service gave (not typed here) gets look-alikes (\u2039 \u203A) instead of its owner being turned away — never deleted, which could empty it or make a reserved name (upstream #224 review)",
+    [checkDisplayName("Ann<b>", { typed: true }), checkDisplayName("Ann<b>", { typed: false })]); }
 
-// ---- M3: the perf beacon keeps no raw address (security pass 3) ----
+// ---- M3: a load note keeps nothing of the address it came from, not even hashed: an IPv4 address can be worked back from its hash ----
 if (runs("M3")) { const r = await fetch(`http://127.0.0.1:${srv.port}/perflog`, { method: "POST", headers: { "x-real-ip": "203.0.113.77" }, body: JSON.stringify({ kind: "load", ms: 1234 }) });
   const f = path.join(W, ".perflogs.jsonl"), read = () => (fs.existsSync(f) ? fs.readFileSync(f, "utf8") : "");
   await tryUntil("the beacon line is written", () => /"ms":1234/.test(read()), { ms: 3000, step: 20 });
   const txt = read();
   const last = txt.trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)).at(-1);
   ok(r.ok && last?.ms === 1234, "(M3 setup) the beacon line was written", [r.status, last]);
-  ok(!txt.includes("203.0.113.77") && last && !("ip" in last) && /^[0-9a-f]{16,}$/.test(String(last.addr ?? "")), "M3 /perflog stores a hashed address, never the raw IP", last); }
+  ok(last && Object.keys(last).sort().join() === "kind,ms,ts", "M3 /perflog adds the time to a note and nothing else", last); }
 
 // ---- LC: the world's live state is behind the same door as a join ----
 if (runs()) { const SF = path.join(root, "nc-sessions.json"), sid = "e".repeat(64);

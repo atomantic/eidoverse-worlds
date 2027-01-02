@@ -3,9 +3,9 @@ import path from "node:path";
 import { WorldRootBusy, withWorldRootWriter } from "../../server/world-root-lease.ts";
 import { directoryFor, foldName, isMinted, accountTag, nameTagKey, ACCOUNT_SHAPE } from "../../server/directory.ts";
 import { modLogAt } from "../../server/custody.ts";
-import { isWorldDir } from "../../server/livehost.ts";
+import { isWorldDir } from "../../server/live-host.ts";
 import { readLog, fold, acceptedEntries } from "../../shared/protocol/fold.js";
-import { WORLD_CLI_RE } from "../../shared/worldname.js";
+import { WORLD_CLI_RE } from "../../shared/world-name.js";
 
 const WELL_FORMED = /^(human:[a-z0-9_-]+:|agent:token:|aid1:\S+:|local:)\S+$/i;
 type Out = { ok: true; id: string; name: string; account: string; logged: string | null; warn?: string } | { ok: false; refused: string };

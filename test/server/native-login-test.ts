@@ -8,8 +8,8 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createNativeLogin } from "../../server/native-login.ts";
-import type { HnSession } from "../../server/auth.ts";
-import { foundWorlds, ROOT, startServer } from "../harness/harness.ts";
+import type { IdentitySession } from "../../server/auth.ts";
+import { createTestWorlds, ROOT, startServer } from "../harness/harness.ts";
 import { pause, until } from "../gate/wait.ts";
 import { suite } from "../gate/suite.ts";
 import { helloOf } from "../../shared/protocol/hello.js";
@@ -21,8 +21,8 @@ const check = (name: string, ok: unknown, detail?: unknown) => S.check(name, ok,
 console.log("NATIVE LOGIN — the handler");
 {
   let time = 1_000_000;
-  const issued: HnSession[] = [];
-  let browser: HnSession | null = { sub: "human:test", name: "Test Diver", scopes: ["worlds:join", "worlds:spectate", "admin"], exp: time + 3600_000 };
+  const issued: IdentitySession[] = [];
+  let browser: IdentitySession | null = { sub: "human:test", name: "Test Diver", scopes: ["worlds:join", "worlds:spectate", "admin"], exp: time + 3600_000 };
   const origin = "https://eidoverse.animalabs.ai";
   const handler = createNativeLogin({ origin, login: "https://id.animalabs.ai/login?audience=eidoverse", enabled: true,
     now: () => time, session: (c) => c === "browser" ? browser : null,
@@ -84,7 +84,7 @@ console.log("NATIVE LOGIN — the handler");
 // An origin that can't be read (auth.ts ownOrigin throws on an HN_NATIVE_ORIGIN or a Host that isn't a URL, as the socket guard
 // catches): a native client still starts and polls, and a browser passes only on Sec-Fetch-Site same-origin (house review #364)
 {
-  const browser: HnSession = { sub: "human:test", name: "Test", scopes: ["worlds:join"], exp: Date.now() + 3600_000 };
+  const browser: IdentitySession = { sub: "human:test", name: "Test", scopes: ["worlds:join"], exp: Date.now() + 3600_000 };
   const handler = createNativeLogin({ origin: () => new URL("not a url").origin, login: "/login", enabled: true,
     session: (c) => c === "browser" ? browser : null, issue: () => "c".repeat(64) });
   const post = async (path: string, body: object, headers: Record<string, string> = {}) => {
@@ -104,7 +104,7 @@ console.log("NATIVE LOGIN — the handler");
 // The Secure guess for a proxy that sends only the client's address applies with no origin stated (main's https default), never
 // over an operator's http HN_NATIVE_ORIGIN (cold read of the bot fix: a plain-http LAN front with HAProxy's option forwardfor)
 {
-  const browser: HnSession = { sub: "human:test", name: "Test", scopes: ["worlds:join"], exp: Date.now() + 3600_000 };
+  const browser: IdentitySession = { sub: "human:test", name: "Test", scopes: ["worlds:join"], exp: Date.now() + 3600_000 };
   const was = process.env.HN_NATIVE_ORIGIN;
   // origin: as routes pass it (auth.ts ownOrigin's shape: the setting's URL origin, else the request's), or a fixed string
   const grant = async (conf: string, headers: Record<string, string>, origin: string | ((r: Request) => string) = () => conf ? new URL(conf).origin : "http://127.0.0.1:8940", approve: Record<string, string> = { "sec-fetch-site": "same-origin" }) => {
@@ -136,7 +136,7 @@ console.log("NATIVE LOGIN — over a real server's HTTP + WS");
 {
   const scratch = mkdtempSync(join(tmpdir(), "ew-native-login-"));
   mkdirSync(join(scratch, "opt"), { recursive: true });
-  foundWorlds(join(scratch, "worlds"), ["water", "commons", "native-elsewhere"]);   // a join founds nothing: the worlds it joins exist
+  createTestWorlds(join(scratch, "worlds"), ["water", "commons", "native-elsewhere"]);   // a join founds nothing: the worlds it joins exist
   const pair = generateKeyPairSync("ed25519"), pub = createPublicKey(pair.privateKey).export({ format: "der", type: "spki" }) as Buffer;
   const issuer = `ed25519:${pub.subarray(pub.length - 32).toString("base64url")}`;
   // a native session paired before native sessions became ordinary ones, as the server restores it: nativeWorld "water", no native mark
@@ -192,8 +192,8 @@ console.log("NATIVE LOGIN — over a real server's HTTP + WS");
     const proxGrant = await post("/native/poll", { device_code: proxied.device_code }, { "x-forwarded-proto": "https" });
     check("W3g ...and behind it the native cookie is Secure (x-forwarded-proto https, as routes.ts's /auth cookie reads it)", proxGrant.status === 200 && /; Secure/.test(proxGrant.headers.get("set-cookie") ?? ""), proxGrant.headers.get("set-cookie"));
     // ...so the repository's own TLS front must say so (bot review #364 1): every block that reaches /native or /auth sets it, overwriting a client's
-    const conf = readFileSync(join(ROOT, "deploy/nginx-show.conf"), "utf8"), root = /location \/ \{[^}]*\}/.exec(conf)?.[0] ?? "";
-    check("W3h deploy/nginx-show.conf's `location /` sets X-Forwarded-Proto $scheme (the native and /auth cookies are Secure on the show)", /proxy_set_header X-Forwarded-Proto \$scheme;/.test(root), root);
+    const conf = readFileSync(join(ROOT, "deploy/nginx-eidoverse.conf"), "utf8"), root = /location \/ \{[^}]*\}/.exec(conf)?.[0] ?? "";
+    check("W3h deploy/nginx-eidoverse.conf's `location /` sets X-Forwarded-Proto $scheme (the native and /auth cookies are Secure on the show)", /proxy_set_header X-Forwarded-Proto \$scheme;/.test(root), root);
     // ...but deploy-vps.sh never installs nginx, so a box set up before W3h's line still sends X-Real-IP alone (bot review #364 c24de41b3 1)
     const grantVia = async (headers: Record<string, string>) => {
       const q = await (await post("/native/start", {})).json();
@@ -201,7 +201,7 @@ console.log("NATIVE LOGIN — over a real server's HTTP + WS");
       return (await post("/native/poll", { device_code: q.device_code }, headers)).headers.get("set-cookie") ?? "";
     };
     const oldFront = await grantVia({ "x-real-ip": "203.0.113.7" });
-    check("W3i an nginx-show.conf from before X-Forwarded-Proto (X-Real-IP only, HN_NATIVE_ORIGIN unset): the native cookie is still Secure", /; Secure/.test(oldFront), oldFront);
+    check("W3i an nginx-eidoverse.conf from before X-Forwarded-Proto (X-Real-IP only, HN_NATIVE_ORIGIN unset): the native cookie is still Secure", /; Secure/.test(oldFront), oldFront);
     const saysHttp = await grantVia({ "x-real-ip": "203.0.113.7", "x-forwarded-proto": "http" });
     check("W3j ...while a proxy that says http is believed: X-Forwarded-Proto decides when sent", saysHttp.startsWith("ew_sess=") && !/Secure/.test(saysHttp), saysHttp);
     const approved = await post("/native/approve", { user_code: p.user_code }, { cookie: browser, origin });

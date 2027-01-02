@@ -54,7 +54,7 @@ function prop(id: string, { w = 1, h = 1, d = 1, y0 = 0, at = [0, 0, 0], collide
 
 /** A forced-exact (BVH) entity: a floor slab with a 0.4m ledge on one side.
  *  Exact colliders, declared structure floors and heightfield cells take the
- *  step-up allowance (fitted boxes don't); this exercises the step-up on the exact one. */
+ *  step-up allowance (a fitted box takes a smaller one); this exercises the step-up on the exact one. */
 function twoLevel(id: string) {
   const floor = new THREE.BoxGeometry(8, 0.1, 8); floor.translate(0, -0.05, 0);
   const ledge = new THREE.BoxGeometry(3, 0.4, 8); ledge.translate(2.5, 0.2, 0);
@@ -121,7 +121,7 @@ console.log('\nbeing UNDERNEATH things:');
 console.log('\nthe vertical numbers follow the body:');
 {
   // The step-up applies to exact colliders, structure floors and heightfield cells
-  // (fitted boxes have no step-up; the mantle system handles those). An avatar walking at the foot of a 0.4m interior
+  // (a fitted box's is 0.3 m; the mantle system handles taller ones). An avatar walking at the foot of a 0.4m interior
   // ledge is lifted onto it; a ragdoll joint lying at the same spot must not
   // be — an avatar's step-up applied to a wrist teleports it onto the furniture.
   C.clearColliders(); twoLevel('room');
@@ -137,10 +137,20 @@ console.log('\nthe vertical numbers follow the body:');
   check('...but an avatar still does', at(0.4, 0, 0).blocked !== null);
 }
 
+console.log('\na low box is a step, not a wall (a 10 cm floor could not be walked onto from outside, 12-23):');
+{
+  C.clearColliders(); prop('floor', { w: 6, h: 0.1, d: 6 });
+  const edge = at(3.1, 0, 0), on = at(2.9, 0, 0);
+  check('its rim does not push you back, and past it you stand on its top', edge.push === 0 && on.push === 0 && Math.abs(on.ground - 0.1) < 1e-6, `rim ${edge.push.toFixed(2)}, in ${on.push.toFixed(2)}, ground ${on.ground}`);
+  check('a ragdoll joint lying against it is still pushed out', at(3.02, 0, 0, 0.05, 0.05).push > 0);
+  C.clearColliders(); prop('chair', { w: 0.6, h: 0.45, d: 0.6 });
+  check('a chair-high box is still a wall you climb', at(0.4, 0, 0).push > 0.1 && at(0.4, 0, 0).blocked !== null);
+}
+
 console.log('\nthings too tall to be boxes (the pillar rule):');
 {
   // forced to 'box' so it becomes a pillar: at room scale (6×5×6 m) decide()
-  // would otherwise make it exact (size decides: shared/supportclass.js).
+  // would otherwise make it exact (size decides: shared/support-class.js).
   C.clearColliders(); prop('tree', { w: 6, h: 5, d: 6, y0: 0, collide: 'box' });
   check('you walk under a canopy', at(3, 0, 0).push === 0);
   check('you do not walk through the trunk', at(0.1, 0, 0).push > 0);
@@ -160,6 +170,19 @@ console.log('\nregression guards — the walking avatar must not have changed:')
     Math.abs(r.push - [0.42, 0, 0.42, 0, 0][i]) < 0.005), rows.map((r) => r.push.toFixed(2)).join(' '));
   check('a box on the floor still has no gap to slip under',
     at(0.4, 0, 0, 0.32, 0.05).push > 0.1);
+}
+
+console.log('\none step height (shared/mover.js MOVER.body.step), whatever a thing collides as:');
+{
+  const { MOVER } = await import('../../shared/mover.js');
+  // walk a body 2.6 cm a frame at a 2 m block, its height under it as it goes; → where it got to and how high it stands
+  const walkAt = (h: number, collide: string) => { C.clearColliders(); const m = new THREE.Mesh(new THREE.BoxGeometry(2, h, 2)); m.geometry.translate(0, h / 2, 0); m.updateMatrixWorld(true); C.fitCollider('block', m, { collide });
+    const p = new THREE.Vector3(-2, 0, 0.3); for (let i = 0; i < 80; i++) { p.x += 0.026; p.y = C.resolveColliders(p, () => 0, MOVER.body.radius, MOVER.body.height, true); } return p; };
+  const got = ['box', 'exact'].flatMap((c) => [0.2, 0.35, 0.4, 0.42, 0.45, 0.5, 0.79, 1.2].map((h) => { const p = walkAt(h, c); return { c, h, on: Math.abs(p.y - h) < 1e-4 && p.x > 0, stopped: p.y === 0 && p.x < -1.09 }; }));
+  check('a ledge up to 0.4 m is stepped onto and any higher one stops the body, as a box and as a mesh alike', got.every((g) => (g.h <= 0.4 ? g.on : g.stopped)), JSON.stringify(got.filter((g) => (g.h <= 0.4 ? !g.on : !g.stopped))));
+  const through = ['box', 'exact'].flatMap((c) => Array.from({ length: 61 }, (_, i) => 0.38 + i * 0.0005).filter((h) => { const p = walkAt(h, c); return p.y < 0.01 && p.x > -1.09; }).map((h) => `${c} ${h.toFixed(4)}`));
+  check('no height is too high to step onto and too low to stop you', !through.length, through.join());
+  C.clearColliders();
 }
 
 console.log('\nfloor-shaped things with lying tops (the blanket rule, issue #11):');
@@ -197,8 +220,8 @@ console.log('\nfloor-shaped things with lying tops (the blanket rule, issue #11)
     `ground ${at(-1.2, 0.04, 0.9).ground.toFixed(2)}`);
   check('3b: ground on a cushion is the cushion', Math.abs(at(0.2, 0.54, 1.0).ground - 0.54) < 0.02,
     `ground ${at(0.2, 0.54, 1.0).ground.toFixed(2)}`);
-  check('...and a cushion is a step up from the cloth, not a wall',
-    Math.abs(at(0.2, 0.04, 1.0).ground - 0.54) < 0.02);
+  check('...and a cushion half a metre over the cloth is climbed onto, not stepped',
+    Math.abs(at(0.2, 0.04, 1.0).ground - 0.04) < 0.02 && at(0.2, 0.14, 1.0).ground > 0.52);
 
   // the gates hold — each of these is one clause away from being a blanket
   const auto = (id: string, w: number, h: number, d: number, bumpH = 0) => {
@@ -367,7 +390,7 @@ console.log('These rows hold a crate while its collider is fitted.');
   prop('demote');   // promoted again, still held
   check('I hold a crate, and its model is swapped out and back in. The crate does not block me.', at(0.4, 0, 0).push === 0, `push ${at(0.4, 0, 0).push}`);
 
-  C.clearColliders();   // everything cleared at once (tests, and server/buildcheck.ts around an upload's fit): no suspension survives it
+  C.clearColliders();   // everything cleared at once (tests, and server/build-check.ts around an upload's fit): no suspension survives it
   prop('demote');
   check('Clearing all colliders forgets which crates are held.', !C.isSuspended('demote') && at(0.4, 0, 0).push > 0.1);
 
@@ -377,6 +400,58 @@ console.log('These rows hold a crate while its collider is fitted.');
   check('A crate that I hold leaves the world. It no longer counts as held.', !C.isSuspended('gone'));
   prop('gone');   // the same id born again (an undo)
   check('The same crate comes back, and it blocks me.', at(0.4, 0, 0).push > 0.1);
+}
+
+// #689: a mounted non-part child entity (e.g. furniture attached to a rotated building) collides at its world pose,
+// not its local offset, and is not swallowed by its parent's localBox / buildExact.
+console.log('\nmounted child entities (world pose):');
+{
+  C.clearColliders();
+  const parent = new THREE.Group();
+  parent.userData.entityId = 'house';
+  parent.position.set(50, 0, 50);
+  parent.rotation.y = Math.PI / 2;   // local +X → world -Z, local +Z → world +X; local [1, 0, 1] → world [51, 0, 49]
+  const pMesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0), undefined);
+  parent.add(pMesh);
+
+  const child = new THREE.Group();
+  child.userData.entityId = 'chair';
+  const cMesh = new THREE.Mesh(new THREE.BoxGeometry(1, 0.6, 1).translate(0, 0.3, 0), undefined);
+  child.add(cMesh);
+  child.position.set(1, 0, 1);
+  parent.add(child);
+  parent.updateMatrixWorld(true);
+
+  C.fitCollider('house', parent, { collide: 'box', localFrame: true });
+  C.fitCollider('chair', child, { collide: 'box', localFrame: true });
+
+  // parent's localBox must not swallow the mounted non-part child
+  const hBox = C.colliders.get('house').box;
+  check('parent localBox excludes mounted non-part child',
+    Math.abs(hBox.max.x - 0.5) < 1e-6 && Math.abs(hBox.max.z - 0.5) < 1e-6,
+    JSON.stringify([hBox.min.toArray(), hBox.max.toArray()]));
+
+  // child collides at rotated world [51, 0, 49], not local [1, 0, 1] or unrotated [51, 0, 51]
+  const atWorld = at(51.4, 0, 49);
+  const atLocal = at(1.4, 0, 1);
+  const atUnrot = at(51.4, 0, 51);
+  check('mounted child collides at rotated world [51, 0, 49]', atWorld.push > 0.1, `push ${atWorld.push.toFixed(3)}`);
+  check('mounted child does NOT collide at local [1, 0, 1] or unrotated [51, 0, 51]',
+    atLocal.push === 0 && atUnrot.push === 0, `local ${atLocal.push.toFixed(3)} unrot ${atUnrot.push.toFixed(3)}`);
+  const under = C.surfaceUnder(51, 49, flat);
+  check('surfaceUnder finds mounted child at [51, 49]', under.onto === 'chair' && Math.abs(under.y - 0.6) < 1e-6, JSON.stringify(under));
+  const ctr = C.entityWorldCenter('chair');
+  check('entityWorldCenter reports [51, 0.3, 49]',
+    !!ctr && Math.abs(ctr.x - 51) < 1e-6 && Math.abs(ctr.y - 0.3) < 1e-6 && Math.abs(ctr.z - 49) < 1e-6,
+    JSON.stringify(ctr?.toArray()));
+  const rayHit = C.raySegment(new THREE.Vector3(51, 0.3, 46), new THREE.Vector3(0, 0, 1), 10);
+  check('raySegment hits mounted child at world pose', typeof rayHit === 'number' && Math.abs(rayHit - 2.5) < 1e-6, String(rayHit));
+  const seat = C.findSeat(new THREE.Vector3(51.8, 0, 49), 1.2);
+  check('findSeat finds mounted child at world pose with inherited yaw',
+    seat?.id === 'chair' && Math.abs(seat.x - 51) < 1e-6 && Math.abs(seat.z - 49) < 1e-6 && Math.abs(seat.yaw - Math.PI / 2) < 1e-6,
+    JSON.stringify(seat));
+  const room = C.bodyRoom(51, 0.1, 49, AVATAR);
+  check('bodyRoom detects inside mounted child at world pose', room.inside === true, JSON.stringify(room));
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

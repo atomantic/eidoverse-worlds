@@ -1,4 +1,4 @@
-// client/lib/realize/models_field.js — the models realizer's pure planner
+// client/lib/realize/models-field.js — the models realizer's pure planner
 // (TEL0S_NOTES §11.4), tested headless.
 //
 //   bun test/client/models-field-test.ts
@@ -10,7 +10,7 @@
 // every linkage a completed spawn could unblock); distance bands promote
 // what is in front of you.
 
-import { planReconcile, bandForDistance, mountsTouching, collisionOwnedElsewhere, readMesh, meshKeyOf, loadStatus } from "../../client/lib/realize/models_field.js";
+import { planReconcile, bandForDistance, mountsTouching, collisionOwnedElsewhere, readMesh, meshKeyOf, loadStatus } from "../../client/lib/realize/models-field.js";
 import { P } from "../../client/lib/render/scheduler.js";
 
 let passed = 0, failed = 0;
@@ -84,14 +84,15 @@ const light = () => ({ pos: [0, 1, 0], light: { color: 0xffd9a0, intensity: 16, 
 // 8. whose collision is it?
 //
 // An entity whose collision is owned elsewhere must not have a box inferred
-// here. Mounted cargo collides as its carrier; a `structure` entity's collision
-// is DECLARED by the structure realizer. Inferring one from the structure's
-// placeholder lib left an invisible crate-sized obstacle at the origin of every
-// building — mesh hidden, collider not.
+// here. A part of a non-structure object-root collides as its root; a
+// `structure` entity's collision is DECLARED by the structure realizer.
+// Inferring one from the structure's placeholder lib left an invisible
+// crate-sized obstacle at the origin of every building — mesh hidden,
+// collider not.
 {
-  check("an ordinary model owns its collision",
+  check("an ordinary model (or mounted non-part) owns its collision",
     !collisionOwnedElsewhere(model("crate.glb"), false));
-  check("mounted cargo does not", collisionOwnedElsewhere(model("crate.glb"), true));
+  check("a part owned by a non-structure object-root does not", collisionOwnedElsewhere(model("crate.glb"), true));
   check("a structure anchor does not",
     collisionOwnedElsewhere({ ...model("placeholder.glb"), structure: { levels: [] } }, false));
   check("...even unmounted, which is the whole point",
@@ -99,7 +100,7 @@ const light = () => ({ pos: [0, 1, 0], light: { color: 0xffd9a0, intensity: 16, 
   check("an unrelated comp changes nothing",
     !collisionOwnedElsewhere({ ...model("x.glb"), lock: true }, false));
   check("missing entity is not a crash", !collisionOwnedElsewhere(undefined, false));
-  // house I243 (#260): collision off is collider {enabled: false} (componentspec; simlayer.js solidOff), never physics.kind
+  // house I243 (#260): collision off is collider {enabled: false} (componentspec; sim-layer.js solidOff), never physics.kind
   check("collider {enabled: false} gets no box", collisionOwnedElsewhere({ ...model("x.glb"), collider: { enabled: false } }, false));
   check("physics kind none still gets one (not simulated, still solid)", !collisionOwnedElsewhere({ ...model("x.glb"), physics: { kind: "none" } }, false));
   check("…a static body still does", !collisionOwnedElsewhere({ ...model("x.glb"), physics: { kind: "static" } }, false));
@@ -109,7 +110,7 @@ const light = () => ({ pos: [0, 1, 0], light: { color: 0xffd9a0, intensity: 16, 
 {
   const mesh = (m: any, more: any = {}) => ({ pos: [0, 0, 0], actor: "t", ts: 1, mesh: m, ...more });
   check("a malformed mesh (unknown shape) reads as absent, never a throw", readMesh({ shape: "cone" }) === null && readMesh("box") === null && meshKeyOf(mesh({ shape: "cone", size: [1, 1, 1] })) === null);
-  check("readMesh clamps a size to 0.05..200 and fills a missing size with 1", JSON.stringify(readMesh({ shape: "sphere", size: [0.001, 999, 2] })?.size) === "[0.05,200,2]" && JSON.stringify(readMesh({ shape: "box" })?.size) === "[1,1,1]");
+  check("readMesh clamps a size to 0.001..200 and fills a missing size with 1", JSON.stringify(readMesh({ shape: "sphere", size: [0.0001, 999, 2] })?.size) === "[0.001,200,2]" && JSON.stringify(readMesh({ shape: "box" })?.size) === "[1,1,1]");
   const changed = planReconcile({ a: mesh({ shape: "sphere", size: [1, 1, 1] }) }, new Map([["a", { model: null }]] as any));
   check("a shape change under the same id plans nothing (the frame reshapes its mesh in place)", changed.retire.length === 0 && changed.create.length === 0);
   const flip = planReconcile({ a: mesh({ shape: "box", size: [1, 1, 1] }, { model: "x.glb" }) }, new Map([["a", { model: null }]] as any));

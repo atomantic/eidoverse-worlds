@@ -1,14 +1,4 @@
-/**
- * First-class headless WebRTC SFU peer for agents (werift, zero Chromium).
- *
- * Speaks the exact same SFU signaling protocol as browser clients
- * (`client/lib/audio/voicesfu.js` + `server/sfuadapter.ts`):
- *   relay-cred -> sfu-want-negotiate -> sfu-offer -> sfu-answer + sfu-ice
- *   + sfu-route + voice-consent (fail-closed by default)
- *
- * Rides the exact same spatial/proximity/earmuff/consent/moderation SFU lane
- * as human microphones.
- */
+/** Headless WebRTC SFU peer (werift) speaking the browser signaling protocol (`client/lib/audio/voice-sfu.js` + `server/sfu-adapter.ts`; fail-closed voice consent). */
 import {
   RTCPeerConnection,
   RTCRtpCodecParameters,
@@ -16,7 +6,7 @@ import {
   MediaStream,
   type RtpPacket,
 } from "werift";
-import { installSfuTransportGuard } from "../../server/sfuguard.ts";
+import { installSfuTransportGuard } from "../../server/sfu-guard.ts";
 
 const AUDIO_CODEC = new RTCRtpCodecParameters({
   mimeType: "audio/opus",
@@ -184,7 +174,6 @@ export class SfuPeer {
       await myPc.setRemoteDescription({ type: "offer", sdp });
       if (this.pc !== myPc || this.closed) return;
 
-      // Bind our outbound audio track to the server's recvonly floor m-line (the publish slot).
       const offerDirs = offerAudioDirections(sdp);
       const transceivers = myPc.getTransceivers();
       let attached = false;
@@ -257,7 +246,7 @@ export class SfuPeer {
     }
   }
 
-  /** True only when both ICE and DTLS have reached connected state (matches client voicesfu.js). */
+  /** True only when both ICE and DTLS have reached connected state (matches client voice-sfu.js). */
   isConnected(): boolean {
     return !!this.pc && this.connState === "connected";
   }

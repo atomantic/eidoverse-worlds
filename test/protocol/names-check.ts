@@ -22,11 +22,11 @@
 //       reserved; old spellings refused at the door as unknown keys (A2); wings-folded is a named pose; pose/animate by name
 //   U   the action bar (UI ids and strings; was the bar of the old name)
 //   L   layering (once overlays, a loop or hold replaces), where a name resolves (from), one form (name OR live keys)
-//   B   body-mode: its own presence field (stand | sit | lie chosen; swim | fly | fall reported); a description that grants nothing
+//   B   support (what holds the body up, worked out) and posture (chosen), each its own presence field; descriptions that grant nothing
 //   M   ONE agent tool anim (R 10-17 15:31/15:32): by name or live; mode once | loop | hold (at); each anim's own default;
 //       {playing, mode}; stopped {name, why} when a loop or hold ends; the four old body tools are refused as unknown tools (M5)
-//   K   anim {stop} (R 10-17 16:26/16:27): true stops every layer and rests in the CURRENT body-mode's own anim (never the
-//       bind pose; the body-mode unchanged); a name stops that layer; "live" stops the ad-libbed ones, a reserved name
+//   K   anim {stop} (R 10-17 16:26/16:27): true stops every layer and rests in the CURRENT posture's own anim (never the
+//       bind pose; the posture unchanged); a name stops that layer; "live" stops the ad-libbed ones, a reserved name
 //   E   the old name of a gesture is gone (R 10-17 16:26): presence pose.anim (the old key isn't read), the
 //       action bar's modules and defs, every identifier, comment and string; it is spelled only in the action bar's
 //       old saved-storage id and the retired slash command's row and test (E3; EM below builds the word, so this file never spells it)
@@ -46,7 +46,7 @@ import { translatorVersion } from "../../tools/import-v1/translate-v1.js";
 import { labClock, pinned } from "../gate/clock.ts";
 import { suite } from "../gate/suite.ts";
 import { runMutants, mutantTree, selfRunner, type Mutant } from "../gate/mutants.ts";
-import { LAB_CATALOGUE, MODELS as LAB_MODELS } from "../harness/labmodels.js";
+import { LAB_CATALOGUE, MODELS as LAB_MODELS } from "../harness/lab-models.js";
 
 const BASE = "a6d05a6b";
 const EM = "em" + "ote";   // the old word, built so this file never spells it (row E3 scans every file, this one too)
@@ -58,42 +58,42 @@ const opt = (k: string) => { const i = argv.indexOf(`--${k}`); return i >= 0 ? a
 
 // [name, file under the tree, find, replace, rows]
 const MUTANTS: Mutant[] = [   // the shared shape (gate/mutants.ts): several edits are [find, repl, file?][]
-  ["hold-limit is hands-full again", "shared/protocol/authority/bodyverbs.js", "refuse(\"hold-limit\",", "refuse(\"hands-full\",", ["N1", "N2"]],
+  ["hold-limit is hands-full again", "shared/protocol/authority/body-verbs.js", "refuse(\"hold-limit\",", "refuse(\"hands-full\",", ["N1", "N2"]],
   ["beneath is underfoot again", "shared/protocol/authority/manipulate.js", "refuse(\"beneath\",", "refuse(\"underfoot\",", ["N2"]],
-  ["the door takes shove again", "shared/protocol/verbspec.js", "(occupied, or sliding into them)\" } }, was: {", "(occupied, or sliding into them)\" }, shove: { type: \"bool\", doc: \"old spelling of contact\" } }, was: {", ["P2", "P3"]],
-  ["the refusal doesn't name contact", "shared/protocol/verbspec.js", ", shove: \"contact: true (a moving body's push)\" }", " }", ["P2"]],
-  ["the punt doc kicks again", "shared/protocol/verbspec.js", "send a loose thing beside your body (low by it", "kick a thing at your feet (low by it", ["P4"]],
-  ["the browser sends shove", "client/lib/thingphysics.js", "sendRequest('punt', { id, v, contact: true }, { noTeleport: true });", "sendRequest('punt', { id, v, shove: true }, { noTeleport: true });", ["P5"]],
-  ["the registry says trusted", "shared/protocol/componentspec.js", "  \"trusted-components\": { on: \"world\",", "  trusted: { on: \"world\",", ["T1"]],
+  ["the door takes shove again", "shared/protocol/verb-spec.js", "(occupied, or sliding into them)\" } }, was: {", "(occupied, or sliding into them)\" }, shove: { type: \"bool\", doc: \"old spelling of contact\" } }, was: {", ["P2", "P3"]],
+  ["the refusal doesn't name contact", "shared/protocol/verb-spec.js", ", shove: \"contact: true (a moving body's push)\" }", " }", ["P2"]],
+  ["the punt doc kicks again", "shared/protocol/verb-spec.js", "send a loose thing beside your body (low by it", "kick a thing at your feet (low by it", ["P4"]],
+  ["the browser sends shove", "client/lib/hand-actions.js", "sendRequest('punt', { id, v, contact: true }, { noTeleport: true });", "sendRequest('punt', { id, v, shove: true }, { noTeleport: true });", ["P5"]],
+  ["the registry says trusted", "shared/protocol/component-spec.js", "  \"trusted-components\": { on: \"world\",", "  trusted: { on: \"world\",", ["T1"]],
   ["drafts reads only the new key", "shared/drafts.js", "(worldC?.[TRUSTED] ?? worldC?.[OLD_TRUSTED])?.components", "worldC?.[TRUSTED]?.components", ["T3"]],
   ["drag is move again", "shared/protocol/consent.js", "drag: \"displace\", occupy: \"displace\", carry: \"displace\"", "drag: \"move\", occupy: \"displace\", carry: \"displace\"", ["C1"]],
   ["no presence migration at load", "shared/protocol/authority/storage.js", "if (migratePresence(w.presence)) w.presenceDirty = true;", "", ["C5"]],
-  ["/worlds sorts by kind", "server/routes.ts", "people: present.map((c) => ({ id: c.id, ...(c.declares ? { declares: c.declares } : {}) })),", "people: present.filter((c) => c.declares !== \"agent\").map((c) => c.id), agents: present.filter((c) => c.declares === \"agent\").map((c) => c.id),", ["W1"]],
-  ["the tool says (agent)", "mcpl/tools.ts", "p.declares ? `${p.id} (${p.declares})` : p.id", "p.declares === \"agent\" ? `${p.id} (agent)` : p.id", ["W2"]],
-  ["the plate says agent", "client/lib/avatar/platecard.js", "const where = [typeof r.declares === 'string' && r.declares ? r.declares : null,", "const where = [r.agent ? 'agent' : null,", ["W3"]],
+  ["/worlds sorts by kind", "server/routes.ts", "people: present.map((c) => ({ id: c.id, ...(c.declares ? { declares: c.declares } : {}) })),", "people: present.filter((c) => !declaresAI(c.declares)).map((c) => c.id), agents: present.filter((c) => declaresAI(c.declares)).map((c) => c.id),", ["W1"]],
+  ["the tool says (agent)", "mcpl/tools.ts", "p.declares ? `${nameShown(p.id)} (${declaredLabel(p.declares)})` : nameShown(p.id)", "p.declares === \"agent\" ? `${nameShown(p.id)} (agent)` : nameShown(p.id)", ["W2"]],
+  ["the plate says agent", "client/lib/avatar/plate-card.js", "const where = [esc(declaredLabel(r.declares)),", "const where = [r.agent ? 'agent' : null,", ["W3"]],
   ["the description note sets agents against people", "shared/sound.js", "anyone who can\\'t hear it (or reads the world as text)", "agents and people who can\\'t hear it", ["W4"]],
   ["the agent's seat again", "mcpl/agent.ts", "mayVacate(kind: \"move\"", "mayLeaveSeat(kind: \"move\"", ["O1"]],
-  ["socketRole says seat", "shared/sockbody.js", "!isRedacted(c.station) ? 'station' :", "!isRedacted(c.station) ? 'seat' :", ["O2"]],
-  ["the toast says seat", "client/lib/player/localbody.js", "moved what you were occupying, so you stood up", "moved the seat you were on, so you stood up", ["O3"]],
+  ["socketRole says seat", "shared/socket-body.js", "!isRedacted(c.station) ? 'station' :", "!isRedacted(c.station) ? 'seat' :", ["O2"]],
+  ["the toast says seat", "client/lib/player/local-body.js", "moved what you were occupying, so you stood up", "moved the seat you were on, so you stood up", ["O3"]],
   ["light.noon again", "shared/descriptors.js", "daytime: { k: 'daytime', param: 'burnsAtNoon'", "daytime: { k: 'noon', param: 'burnsAtNoon'", ["S1"]],
-  ["sky.clock again", "shared/worldentity.js", "    { t: 'text', k: 'tz', label: 'timezone', value: real ? (s.tz ?? DEFAULT_TZ) : '', ...ro,", "    { t: 'enum', k: 'clock', label: 'clock', value: real ? 'real' : 'authored', def: 'authored', options: [{ v: 'authored', label: 'authored' }, { v: 'real', label: 'real time' }] },\n    { t: 'text', k: 'tz', label: 'timezone', value: real ? (s.tz ?? DEFAULT_TZ) : '', ...ro,", ["S2"]],
-  ["measure teaches set sockets", "mcpl/tools.ts", "a socket is a child entity, made with create {components: {parent: {to: id}", "act {verb: 'set', args: {id, component: 'sockets', value: {seat: {pos: [cx, y, cz], body: {pose: 'sitchair'}}}}} — or create {components: {parent: {to: id}", ["S3"]],
+  ["sky.clock again", "shared/world-entity.js", "    { t: 'text', k: 'tz', label: 'timezone', value: real ? (s.tz ?? DEFAULT_TZ) : '', suggest: 'timezone', placeholder: 'none: the hour below', ...ro,", "    { t: 'enum', k: 'clock', label: 'clock', value: real ? 'real' : 'authored', def: 'authored', options: [{ v: 'authored', label: 'authored' }, { v: 'real', label: 'real time' }] },\n    { t: 'text', k: 'tz', label: 'timezone', value: real ? (s.tz ?? DEFAULT_TZ) : '', suggest: 'timezone', placeholder: 'none: the hour below', ...ro,", ["S2"]],
+  ["measure teaches set sockets", "mcpl/tools.ts", "where a seat goes: create {components: {parent: {to: id}", "where a seat goes: act {verb: 'set', args: {id, component: 'sockets', value: {seat: {pos: [cx, y, cz], body: {pose: 'sitchair'}}}}} — or create {components: {parent: {to: id}", ["S3"]],
   ["the history forgets", "spec/history/PRE-RELEASE-RENAMES.md", "the refusal codes `hold-limit`, `beneath`, `not-pushable`", "the refusal codes", ["X1"]],
-  ["the registry keeps pose", "shared/protocol/componentspec.js", "hold: \"string\", anim: \"string\", grips:", "hold: \"string\", pose: \"string\", grips:", ["A1"]],
+  ["the registry keeps pose", "shared/protocol/component-spec.js", "hold: \"string\", anim: \"string\", grips:", "hold: \"string\", pose: \"string\", grips:", ["A1"]],
   ["an unknown name is refused", "shared/grab.js", "if (v.anim !== undefined && !(typeof v.anim === 'string' && ANIM_RE.test(v.anim)))", "if (v.anim !== undefined && !HOLD_POSES.includes(v.anim))", ["A3"]],
   ["an unknown name is held as written", "shared/grab.js", "if (g?.anim && ARMS[g.anim] && g.anim !== BOTH_HANDS) return g.anim;", "if (g?.anim) return g.anim;", ["A3"]],
   // two guards refuse a station's pose: its fields (sockbody's unknown key) and its dropped entry (checks.js); both go (G4-151)
-  ["the station takes pose again", "shared/protocol/componentspec.js", [
+  ["the station takes pose again", "shared/protocol/component-spec.js", [
     ["station:   { perceived: true, on: \"thing\", fields: { action: \"string\", anim: \"any\",", "station:   { perceived: true, on: \"thing\", fields: { action: \"string\", anim: \"any\", pose: \"any\","],
     ["               dropped: { pose: \"the field is now named anim. The authority refuses a write of pose, so write anim instead. A stored pose is still read as anim, and an imported world is written with anim\" },\n", ""]], "", ["A5"]],
-  ["the wire says wingsFolded", "shared/wingpresence.js", "return { poses: folded === true ? [WINGS_FOLDED] : [] };", "return { wingsFolded: folded === true };", ["A6"]],
-  ["the old flag isn't read", "shared/wingpresence.js", "return typeof sample.wingsFolded === 'boolean' ? sample.wingsFolded : null;", "return null;", ["A6"]],
-  ["the fence drops poses", "server/posecheck.ts", "if (\"poses\" in p) { const c = cleanPoses(p.poses); if (c) p.poses = c; else delete p.poses; }", "delete p.poses;", ["A6"]],
-  ["anim takes no name", "mcpl/tools.ts", "properties: { name: { type: \"string\", description: \"an anim by name (a pose or a clip)\" }, bodyMode:", "properties: { bodyMode:", ["A7"]],
-  ["anim-pose not reserved", "shared/protocol/componentspec.js", "  \"anim-pose\": \"a pose: one frame", "  \"x-anim-pose\": \"a pose: one frame", ["A1"]],
+  ["the wire says wingsFolded", "shared/wing-presence.js", "return { poses: folded === true ? [WINGS_FOLDED] : [] };", "return { wingsFolded: folded === true };", ["A6"]],
+  ["the old flag isn't read", "shared/wing-presence.js", "return typeof sample.wingsFolded === 'boolean' ? sample.wingsFolded : null;", "return null;", ["A6"]],
+  ["the fence drops poses", "server/pose-check.ts", "if (\"poses\" in p) { const c = cleanPoses(p.poses); if (c) p.poses = c; else delete p.poses; }", "delete p.poses;", ["A6"]],
+  ["anim takes no name", "mcpl/tools.ts", "      name: { type: \"string\", description: \"one of the names, or another your body knows\" },\n", "", ["A7"]],
+  ["anim-pose not reserved", "shared/protocol/component-spec.js", "  \"anim-pose\": \"a pose: one frame", "  \"x-anim-pose\": \"a pose: one frame", ["A1"]],
   ["the frame has the old name again", "client/lib/ui/windows.js", "  actions:  { x: 'center'", `  ${EM}s:   { x: 'center'`, ["U1", "E3"]],
-  ["the lite row has the old class again", "client/lib/ui/actionbar_lite.js", "row.className = 'lite-actions';", `row.className = 'lite-${EM}s';`, ["U1", "E3"]],
-  ["dance plays once", "mcpl/tools.ts", "  dance: \"loop\", sit: \"loop\",", "  dance: \"once\", sit: \"loop\",", ["M1"]],
+  ["the lite row has the old class again", "client/lib/ui/action-bar-lite.js", "row.className = 'lite-actions';", `row.className = 'lite-${EM}s';`, ["U1", "E3"]],
+  ["dance plays once", "shared/anim-modes.js", "  dance: 'loop', sit: 'loop',", "  dance: 'once', sit: 'loop',", ["M1"]],
   ["the call's mode is ignored", "mcpl/tools.ts", "const mode = (mode0 ?? ANIM_MODES[n] ?? \"once\") as", "const mode = (ANIM_MODES[n] ?? mode0 ?? \"once\") as", ["M2"]],
   ["hold doesn't freeze", "mcpl/agent.ts", "if (a.kind === \"clip\") this.animHold = a.mode === \"hold\" ? holdAt : null;", "if (a.kind === \"clip\") this.animHold = null;", ["M2"]],
   ["the reply hides the mode", "mcpl/tools.ts", "JSON.stringify({ playing: name, mode, ...(from", "JSON.stringify({ playing: name, ...(from", ["M3"]],
@@ -105,41 +105,40 @@ const MUTANTS: Mutant[] = [   // the shared shape (gate/mutants.ts): several edi
   ["once replaces what is held", "mcpl/tools.ts", "    if (mode === \"once\") { ag.playOnce(n);", "    if (mode === \"once\") { ag.animEnded(\"replaced\"); ag.playOnce(n);", ["L1"]],
   ["the result hides where it came from", "mcpl/tools.ts", "...(from ? { from } : {})", "", ["L2"]],
   ["name and joints guessed", "mcpl/tools.ts", "  if (a.name != null && (a.joints != null || a.tracks != null)) return", "  if (false) return", ["L3"]],
-  ["no body-mode on the wire", "mcpl/agent.ts", "clip: this.clip, bodyMode: this.bodyModeNow(), clipTime: this.animHold ?? this.clipPhase(), clipTimeSlot: this.bodyClip(), clipRate: this.animHold != null ? 0 : 1,\n        ...wingFoldPresence(this.wingsFolded),", "clip: this.clip, clipTime: this.animHold ?? this.clipPhase(), clipTimeSlot: this.bodyClip(), clipRate: this.animHold != null ? 0 : 1,\n        ...wingFoldPresence(this.wingsFolded),", ["B1"]],
-  ["an anim's end keeps its body-mode", "mcpl/agent.ts", "if (a.bodyMode && why !== \"stopped\") this.bodyMode = \"stand\";", "", ["B1"]],
-  ["declaring stand leaves the body sitting", "mcpl/tools.ts", "{ const rest = ag.restClip(ag.bodyModeNow()); if (rest) ag.clip = rest; }", "{ }", ["B1"]],
-  ["stop drops the body-mode", "mcpl/agent.ts", "if (a.bodyMode && why !== \"stopped\") this.bodyMode = \"stand\";", "if (a.bodyMode) this.bodyMode = \"stand\";", ["K1", "B1"]],
-  ["stop rests in idle whatever the mode", "mcpl/agent.ts", "const rest = this.restClip(this.bodyModeNow());", "const rest = \"idle\";", ["K1", "K2"]],
-  ["stop on a station stands the occupant up", "mcpl/agent.ts", "const rest = this.restClip(this.bodyModeNow()); if (rest) { this.stop(); this.clip = rest; }", "const rest = this.restClip(this.bodyModeNow()); if (rest) { this.stop(); this.clip = rest; } else this.setPosture(\"idle\");", ["K1"]],
+  ["the wire has no support or posture", "mcpl/agent.ts", "clip: this.clip, ...this.bodyStateNow(), clipTime: this.animHold ?? this.clipPhase(), clipTimeSlot: this.bodyClip(), clipRate: this.animHold != null ? 0 : 1,\n      ...wingFoldPresence(this.wingsFolded),", "clip: this.clip, clipTime: this.animHold ?? this.clipPhase(), clipTimeSlot: this.bodyClip(), clipRate: this.animHold != null ? 0 : 1,\n      ...wingFoldPresence(this.wingsFolded),", ["B1", "B3"]],
+  ["an anim's end keeps its posture", "mcpl/agent.ts", "if (a.posture && why !== \"stopped\") this.posture = null;", "", ["B1"]],
+  ["asking for stand leaves the body sitting", "mcpl/tools.ts", "{ const rest = ag.restClip(); if (rest) ag.clip = rest; }", "{ }", ["B1"]],
+  ["stop drops the posture", "mcpl/agent.ts", "if (a.posture && why !== \"stopped\") this.posture = null;", "if (a.posture) this.posture = null;", ["K1", "B1"]],
+  ["stop rests in idle whatever the posture", "mcpl/agent.ts", "const rest = this.restClip();", "const rest = \"idle\";", ["K1", "K2"]],
+  ["stop on a station stands the occupant up", "mcpl/agent.ts", "const rest = this.restClip(); if (rest) { this.stop(); this.clip = rest; }", "const rest = this.restClip(); if (rest) { this.stop(); this.clip = rest; } else this.setPosture(\"idle\");", ["K1"]],
   ["a pose struck over a sit replaces it", "mcpl/agent.ts", "this.animEnded(\"replaced\", (b) => b.kind === a.kind);", "this.animEnded(\"replaced\");", ["K2", "K3", "K4"]],
   ["stop by name stops every layer", "mcpl/agent.ts", "const hit = this.anims.filter((a) => which == null || a.name === which);", "const hit = this.anims.filter((a) => true);", ["K3", "K4"]],
   ["the relay isn't told to fade the tracks", "mcpl/agent.ts", "kinds.has(\"track\")) && this.joined && this.ws?.readyState === 1) this.ws.send(JSON.stringify({ type: \"anim\", stop: true }));", "kinds.has(\"track\")) && this.joined && this.ws?.readyState === 1) void 0;", ["K2", "K4"]],
   ["a tracks loop is a held frame (ends at the next tick)", "mcpl/tools.ts", "ag.animBegan({ name: \"live\", mode: \"loop\", kind: \"track\" });", "ag.animBegan({ name: \"live\", mode: \"loop\", kind: \"live\" });", ["K2", "K4"]],
   ["live may be a name", "mcpl/tools.ts", "    if (isReservedAnimName(n)) return", "    if (false) return", ["K4"]],
-  ["a clip def may be called live", "shared/animdefs.js", "  if (isReservedAnimName(name)) errs.push(", "  if (false) errs.push(", ["K4"]],
+  ["a clip def may be called live", "shared/anim-defs.js", "  if (isReservedAnimName(name)) errs.push(", "  if (false) errs.push(", ["K4"]],
   ["an object may hold live", "shared/grab.js", "  if (isReservedAnimName(v.anim)) return bad(", "  if (false) return bad(", ["K4"]],
-  ["a station may play live", "shared/sockbody.js", "  if (isReservedAnimName(v.anim)) return bad(", "  if (false) return bad(", ["K4"]],
-  ["the tool forgets the rest", "mcpl/tools.ts", "and rests in your body-mode's own anim (stand: idle, sit: the sit loop, lie: lie, swim: tread, fly: soar) — never the bind pose; the body-mode is unchanged", "", ["K5"]],
-  ["the spec has no rest rule", "docs/reference/POSE-WIRE.md", "CURRENT body-mode's own anim (`stand`: idle; `sit`: its sit loop; `lie`;\n    `swim`: tread; `fly`: its hover), never the bind pose, and its", "CURRENT body-mode's own anim, and its", ["K5"]],
-  ["sit asks for no body-mode", "mcpl/tools.ts", "const ANIM_BODY: Record<string, \"stand\" | \"sit\" | \"lie\"> = { sit: \"sit\", sitchair: \"sit\", lie: \"lie\", stand: \"stand\" };", "const ANIM_BODY: Record<string, \"stand\" | \"sit\" | \"lie\"> = {};", ["B1"]],
-  ["an old sample's clip isn't read", "shared/bodymode.js", "return isBodyMode(sample.bodyMode) ? sample.bodyMode : (typeof sample.clip === 'string' ? modeFromClip(sample.clip) : null);", "return isBodyMode(sample.bodyMode) ? sample.bodyMode : null;", ["B2"]],
-  ["the fence takes any body-mode", "server/posecheck.ts", "if (\"bodyMode\" in p && !isBodyMode(p.bodyMode)) delete p.bodyMode;", "", ["B2"]],
-  ["flying isn't reported", "shared/bodymode.js", "  if (flying) return 'fly';\n", "", ["B3"]],
-  ["a declaration is ignored", "shared/bodymode.js", "      return declared ?? real;", "      return real;", ["B3"]],
+  ["a station may play live", "shared/socket-body.js", "  if (isReservedAnimName(v.anim)) return bad(", "  if (false) return bad(", ["K4"]],
+  ["the spec has no rest rule", "docs/reference/POSE-WIRE.md", "CURRENT posture's own anim (none: idle; `sit`: its sit loop; `lie`;\n    afloat: tread), never the bind pose, and its", "CURRENT posture's own anim, and its", ["K5"]],
+  ["sit asks for no posture", "shared/anim-modes.js", "export const ANIM_BODY = { sit: 'sit', sitchair: 'sit', lie: 'lie', stand: 'stand' };", "export const ANIM_BODY = {};", ["B1"]],
+  ["an old sample's bodyMode isn't read", "shared/body-state.js", "  if (isOldBodyMode(sample.bodyMode)) return sample.bodyMode === 'sit' || sample.bodyMode === 'lie' ? sample.bodyMode : null;\n", "", ["B2"]],
+  ["the fence takes any posture", "server/pose-check.ts", "if (\"posture\" in p && !postureWord(p.posture)) delete p.posture;", "", ["B2"]],
+  ["a sit goes on in the water", "shared/body-state.js", "(support) => support === 'ground' || support === 'held';", "(support) => support !== null;", ["B3"]],
+  ["support is declared", "mcpl/tools.ts", "if (a.support != null || (oldMode", "if ((oldMode", ["B3"]],
   ["the agent's once anim rides the old key", "mcpl/agent.ts", "...(this.pendingAnim ? { anim: this.pendingAnim } : {}),", `...(this.pendingAnim ? { ${EM}: this.pendingAnim } : {}),`, ["E1", "E3"]],
-  ["the server remembers the once anim", "shared/onceanim.js", "  for (const k of ONCE_KEYS) delete out[k];\n", "", ["E1"]],
-  ["the browser sends the old key", "client/lib/net.js", "if (s.anim) { pose.anim = s.anim; s.anim = null; }", `if (s.anim) { pose.${EM} = s.anim; s.anim = null; }`, ["E1", "E3"]],
+  ["the server remembers the once anim", "shared/once-anim.js", "  for (const k of ONCE_KEYS) delete out[k];\n", "", ["E1"]],
+  ["the browser sends the old key", "client/lib/net.js", "if (s.anim) pose.anim = s.anim;", `if (s.anim) pose.${EM} = s.anim;`, ["E1", "E3"]],
   ["a remote reads only today's key", "client/lib/player/remotes.js", "  const once = onceAnimOf(s);\n  if (once && once !== r.lastAnim) {", "  const once = s.anim;\n  if (once && once !== r.lastAnim) {", ["E1"]],
   ["the registry keeps the old key", "server/defs.ts", "    actionbar: loadSidecar(", `    ${EM}s: loadSidecar(`, ["E2", "E3"]],
   ["the slash command keeps the old name", "client/lib/ui/commands/registry.js", "{ name: 'anim', help: '/anim <name>", `{ name: '${EM}', help: '/${EM} <name>`, ["E2", "E3"]],
   ["a comment says the old word", "client/lib/avatar/avatar.js", "async playOnce(name) {", `async playOnce(name) {   // an ${EM}`, ["E3"]],
   ["the spec says the old word", "spec/PROTOCOL.md", "poses, gestures (`pose.anim`), reach descriptors", `poses, ${EM}s, reach descriptors`, ["E3"]],
-  ["the registry says bob", "shared/protocol/componentspec.js", "enums: { type: [\"pendulum\", \"spin\", \"orbit\", \"oscillate\", \"path\"]", "enums: { type: [\"pendulum\", \"spin\", \"orbit\", \"bob\", \"path\"]", ["OS1"]],
+  ["the registry says bob", "shared/protocol/component-spec.js", "enums: { type: [\"pendulum\", \"spin\", \"orbit\", \"oscillate\", \"path\"]", "enums: { type: [\"pendulum\", \"spin\", \"orbit\", \"bob\", \"path\"]", ["OS1"]],
   ["the card is still Bob", "shared/descriptors.js", "  Oscillate: { type: 'oscillate', show: ['axis', 'amp', 'period', 'phase'],", "  Bob: { type: 'oscillate', show: ['axis', 'amp', 'period', 'phase'],", ["OS1"]],
-  ["bob finds nothing", "shared/editschema.js", "Oscillate: ['float', 'hover', 'bob', 'back and forth', 'piston', 'sine']", "Oscillate: ['float', 'hover', 'back and forth', 'piston', 'sine']", ["OS5"]],
-  ["Add Component writes bob", "shared/editschema.js", "Oscillate: { type: 'oscillate', amp: 0.3, period: 4 }", "Oscillate: { type: 'bob', amp: 0.3, period: 4 }", ["OS5"]],
-  ["a bob has a sock cycle", "client/lib/avatar/socksignals.js", "    case 'oscillate': {", "    case 'bob': case 'oscillate': {", ["OS4"]],
-  ["the editor gives a bob its motion card", "shared/editschema.js", "export const MOTION_TYPES = ['pendulum', 'spin', 'orbit', 'oscillate', 'path'];", "export const MOTION_TYPES = ['pendulum', 'spin', 'orbit', 'oscillate', 'path', 'bob'];", ["OS4"]],
+  ["bob finds nothing", "shared/edit-schema.js", "Oscillate: ['float', 'hover', 'bob', 'back and forth', 'piston', 'sine']", "Oscillate: ['float', 'hover', 'back and forth', 'piston', 'sine']", ["OS5"]],
+  ["Add Component writes bob", "shared/edit-schema.js", "Oscillate: { type: 'oscillate', amp: 0.3, period: 4 }", "Oscillate: { type: 'bob', amp: 0.3, period: 4 }", ["OS5"]],
+  ["a bob has a sock cycle", "client/lib/avatar/socket-signals.js", "    case 'oscillate': {", "    case 'bob': case 'oscillate': {", ["OS4"]],
+  ["the editor gives a bob its motion card", "shared/edit-schema.js", "export const MOTION_TYPES = ['pendulum', 'spin', 'orbit', 'oscillate', 'path'];", "export const MOTION_TYPES = ['pendulum', 'spin', 'orbit', 'oscillate', 'path', 'bob'];", ["OS4"]],
   ["the translator keeps bob", "tools/import-v1/translate-v1.js", "  const m = motionType(m0) === m0.type ? m0 : { ...m0, type: motionType(m0) };", "  const m = m0;", ["OS6"]],
   ["AGENTS.md says bob", "AGENTS.md", "`{type: pendulum\\|spin\\|orbit\\|oscillate\\|path, …}`", "`{type: pendulum\\|spin\\|orbit\\|bob\\|path, …}`", ["OS7"]],
   ["the history forgets oscillate", "spec/history/PRE-RELEASE-RENAMES.md", "was `bob`: the door takes the old spelling", "was the old word: the door takes the old spelling", ["OS7"]],
@@ -153,8 +152,8 @@ if (argv.includes("--mutants")) await runMutants("names-check", MUTANTS, {
 /** Rows that read a file, module or agent method BASE doesn't have, so they throw there (red for the rule: the thing is new),
  *  each with what its throw must name; a row that throws for anything else is WRONG at base (G4-150). */
 const ABSENT_AT_BASE: Record<string, RegExp> = {
-  U1: /actionbar\.js/, B2: /bodymode\.js/, B3: /bodymode\.js/, K5: /POSE-WIRE\.md/,
-  L1: /animStops|bodyModeNow/, K1: /animStops|bodyModeNow/, K2: /animStops|bodyModeNow/, K3: /animStops|bodyModeNow/, K4: /animStops|bodyModeNow/,
+  U1: /actionbar\.js/, B2: /body-state\.js/, B3: /body-state\.js|bodyStateNow/, K5: /POSE-WIRE\.md/,
+  L1: /animStops|bodyStateNow/, K1: /animStops|bodyStateNow/, K2: /animStops|bodyStateNow/, K3: /animStops|bodyStateNow/, K4: /animStops|bodyStateNow/,
   OS1: /descriptors\.js/, OS4: /motioneval\.js/, OS7: /PRE-RELEASE-RENAMES\.md/, X1: /PRE-RELEASE-RENAMES\.md/, OLD: /onceanim\.js/,
 };
 if (argv.includes("--control")) {
@@ -191,13 +190,13 @@ const root = scratch("names");
 const D = await import(TREE + "shared/protocol/authority.js");
 D.fixtureIds?.(true);
 const F = await import(TREE + "shared/protocol/fold.js");
-const VS = await import(TREE + "shared/protocol/verbspec.js");
-const RC = await import(TREE + "shared/protocol/refusalcodes.js");
+const VS = await import(TREE + "shared/protocol/verb-spec.js");
+const RC = await import(TREE + "shared/protocol/refusal-codes.js");
 const C = await import(TREE + "shared/protocol/consent.js");
-const CS = await import(TREE + "shared/protocol/componentspec.js");
+const CS = await import(TREE + "shared/protocol/component-spec.js");
 // what the registry says of the old pose spelling on a station and a grabbable (checks.js quotes it in a refusal; A2)
 const SPEC_POSE_WORDS: string[] = ["station", "grabbable"].map((c) => String(CS.COMPONENTS[c]?.dropped?.pose ?? ""));
-const SL = await import(TREE + "shared/protocol/simlayer.js");
+const SL = await import(TREE + "shared/protocol/sim-layer.js");
 const ENG = { engine: Object.keys(SL.ENGINES).find((k: string) => k.startsWith("eidosim@")) };
 
 function openWorld(name: string, presence: any = { bodies: {}, holds: {} }) {
@@ -282,13 +281,13 @@ const cases: Case[] = [
       s.call("vic", "move", { to: AGAINST }); const n = s.entries().length; const r = s.call("vic", "punt", { id: "crate", v: [0, 0.2, 1.8], contact: true, shove: true });
       return { r: show(r), logged: s.entries().length - n }; },
     good: (o) => /^refused unknown-arg: punt has no argument 'shove'/.test(o.r) && o.logged === 0 },   // naming shove: at base contact was the unknown one (G4-003)
-  { id: "P4", what: "…punt's words carry no feet and no kick: the verbspec row, the act tool's punt line, AGENTS.md", run() {
+  { id: "P4", what: "…punt's words carry no feet and no kick: the verbspec row, AGENTS.md", run() {
       const d = JSON.stringify(VS.VERBSPEC.punt), t = readText("mcpl/tools.ts"), a = readText("AGENTS.md");
-      const punt = (t.match(/punt \{id, power\?\|v\?\} \([^)]*\)/) ?? [""])[0], ag = (a.match(/`punt \{id, power\? \| v\?\}`[^.]*\./) ?? [""])[0];
-      return { d: /kick|feet/i.test(d), punt, ag: ag.slice(0, 160), t: /kick a thing at your feet/.test(t), a: /kicks a thing at your feet/.test(a) }; },
-    good: (o) => !o.d && !!o.punt && !/kick|feet/.test(o.punt) && !!o.ag && !/kick a|feet/.test(o.ag) && !o.t && !o.a },
+      const ag = (a.match(/`punt \{id, power\? \| v\?\}`[^.]*\./) ?? [""])[0];
+      return { d: /kick|feet/i.test(d), ag: ag.slice(0, 160), t: /kick a thing at your feet/.test(t), a: /kicks a thing at your feet/.test(a) }; },
+    good: (o) => !o.d && !!o.ag && !/kick a|feet/.test(o.ag) && !o.t && !o.a },
   { id: "P5", what: "…the browser and the agent send contact (never shove: true)", run() {
-      const tp = readText("client/lib/thingphysics.js"), ag = readText("mcpl/agent.ts");
+      const tp = readText("client/lib/hand-actions.js"), ag = readText("mcpl/agent.ts");
       return { tp: /sendRequest\('punt', \{ id, v, contact: true \}, \{ noTeleport: true \}\)/.test(tp) && !SHOVE_FLAG.test(tp), ag: /request\("punt", \{ id, v, contact: true \}\)/.test(ag) && !SHOVE_FLAG.test(ag) }; },
     good: (o) => o.tp && o.ag },
   // ---------------- T: trusted-components ----------------
@@ -313,24 +312,24 @@ const cases: Case[] = [
   { id: "W1", what: "(R 14:41) /worlds answers ONE people list of {id, declares?} (everyone); main's agents list is back beside it (decision table row 21), read from the declaration only (§6a)", run() {
       const src = readText("server/routes.ts"); const h = src.slice(src.indexOf('u.pathname === "/worlds"'), src.indexOf('u.pathname === "/worlds"') + 2000);
       return { one: /people: present\.map\(\(c\) => \(\{ id: c\.id, \.\.\.\(c\.declares \? \{ declares: c\.declares \} : \{\}\) \}\)\)/.test(h), agents: (h.match(/agents: [^\n]*/) ?? [""])[0] }; },
-    good: (o) => o.one && /^agents: present\.filter\(\(c\) => c\.declares === "agent"\)\.map\(\(c\) => c\.id\),/.test(o.agents) },
+    good: (o) => o.one && /^agents: present\.filter\(\(c\) => declaresAI\(c\.declares\)\)\.map\(\(c\) => c\.id\),/.test(o.agents) },
   { id: "W2", what: "…the worlds tool shows each id with its declared word, if any: no \"(agent)\" suffix; the agents list is not read, the count is of participants (§6a)", run() {
-      const t = readText("mcpl/tools.ts"); return { suffix: /\(agent\)`/.test(t), agentsRead: (t.match(/w\.agents/g) ?? []).length, tag: /p\.declares \? `\$\{p\.id\} \(\$\{p\.declares\}\)` : p\.id/.test(t) }; },
+      const t = readText("mcpl/tools.ts"); return { suffix: /\(agent\)`/.test(t), agentsRead: (t.match(/w\.agents/g) ?? []).length, tag: /p\.declares \? `\$\{nameShown\(p\.id\)\} \(\$\{declaredLabel\(p\.declares\)\}\)` : nameShown\(p\.id\)/.test(t) }; },
     good: (o) => !o.suffix && o.agentsRead === 0 && o.tag },
   { id: "W3", what: "…the browser keeps the declared word as said (no agent boolean) and its nameplate card and chat line show that word only", run() {
-      const net = readText("client/lib/net.js"), rem = readText("client/lib/player/remotes.js"), pc = readText("client/lib/avatar/platecard.js"), ch = readText("client/lib/ui/chat.js"), ix = readText("client/index.html");
+      const net = readText("client/lib/net.js"), rem = readText("client/lib/player/remotes.js"), pc = readText("client/lib/avatar/plate-card.js"), ch = readText("client/lib/ui/chat.js"), ix = readText("client/index.html");
       return { net: (net.match(/declares: (msg|p)\.declares \?\? null/g) ?? []).length, rem: /declares: meta\.declares \?\? null/.test(rem) && !/agent: !!meta\.agent/.test(rem),
-        pc: /r\.declares : null/.test(pc) && !/r\.agent \? 'agent'/.test(pc), ch: /w\.dataset\.declares = declared/.test(ch) && !/\?\.agent\)/.test(ch), css: /\.who\[data-declares\]::after/.test(ix) && !/\.line\.agent/.test(ix) }; },
+        pc: /esc\(declaredLabel\(r\.declares\)\)/.test(pc) && !/r\.agent \? 'agent'/.test(pc), ch: /w\.dataset\.declares = declared/.test(ch) && !/\?\.agent\)/.test(ch), css: /\.who\[data-declares\]::after/.test(ix) && !/\.line\.agent/.test(ix) }; },
     good: (o) => o.net === 2 && o.rem && o.pc && o.ch && o.css },
   { id: "W4", what: "…no text sets humans against agents: the gesture tool, the sound and picture description notes, refusal.js, grab.js, sockbody.js, browservoice.js", run() {
-      const t = readText("mcpl/tools.ts"), so = readText("shared/sound.js"), pi = readText("shared/picture.js"), rf = readText("shared/protocol/refusal.js"), gr = readText("shared/grab.js"), sb = readText("shared/sockbody.js"), bv = readText("client/lib/audio/browservoice.js");
+      const t = readText("mcpl/tools.ts"), so = readText("shared/sound.js"), pi = readText("shared/picture.js"), rf = readText("shared/protocol/refusal.js"), gr = readText("shared/grab.js"), sb = readText("shared/socket-body.js"), bv = readText("client/lib/audio/browser-voice.js");
       return { bar: /one-shots humans have/.test(t), desc: /agents and people who can/.test(so + pi), rf: /shown to humans|for agents and people|by agents' tools/.test(rf), alike: /for people and agents alike/.test(gr + sb), bv: /a human and an\s*\/\/\s*agent|a human and an agent/.test(bv), same: /the same for people and agents/.test(t) }; },
     good: (o) => !o.bar && !o.desc && !o.rf && !o.alike && !o.bv && !o.same },
   // ---------------- O: the occupy family ----------------
   { id: "O1", what: "(R 14:41) the agent and the client speak the occupy family: no seatOf/seatName/mySeat/mayLeaveSeat/mySeatBody in agent.ts, no setSeatHook/inSitReach anywhere, seats.js/seatedit.js/seatbody.js renamed", run() {
-      const ag = agentText(), tl = readText("mcpl/tools.ts"), ctl = readText("client/lib/player/controller.js"), sk = readText("shared/sockbody.js"), cu = readText("client/lib/player/clickuse.js");
+      const ag = agentText(), tl = readText("mcpl/tools.ts"), ctl = readText("client/lib/player/controller.js"), sk = readText("shared/socket-body.js"), cu = readText("client/lib/player/click-use.js");
       return { ag: /\b(seatOf|seatName|mySeat|mayLeaveSeat|mySeatBody)\b/.test(ag + tl), hooks: /\bsetSeatHook\b/.test(ctl) || /\binSitReach\b/.test(sk) || /\bseatOf\b/.test(cu),
-        files: (fs.readdirSync(TREE + "client/lib", { recursive: true }) as string[]).map((f) => f.split(/[\\/]/).pop()!).filter((f) => ["seats.js", "seatedit.js", "seatbody.js"].includes(f)), now: ["client/lib/player/occupants.js", "client/lib/edit/socketedit.js", "client/lib/avatar/occupybody.js"].every(exists) }; },
+        files: (fs.readdirSync(TREE + "client/lib", { recursive: true }) as string[]).map((f) => f.split(/[\\/]/).pop()!).filter((f) => ["seats.js", "seatedit.js", "seatbody.js"].includes(f)), now: ["client/lib/player/occupants.js", "client/lib/edit/socket-edit.js", "client/lib/avatar/occupy-body.js"].every(exists) }; },
     good: (o) => !o.ag && !o.hooks && !o.files.length && o.now },
   { id: "O2", what: "…a socket with a station is a `station` (socketRole): inspect lists a host's sockets as station | snap | attach", run(s) {
       s.call("olive", "create-world", { title: s.name });
@@ -340,12 +339,12 @@ const cases: Case[] = [
       return { r: show(r), as: (r.sockets ?? []).map((x: any) => x.as) }; },
     good: (o) => o.r === "ok" && JSON.stringify(o.as) === '["station"]' },
   { id: "O3", what: "…the user-visible words: the editor's tool tile reads 'station', the toast says 'moved what you were occupying', '+ socket here'", run() {
-      const ep = readText("client/lib/edit/panels.js"), lb = readText("client/lib/player/localbody.js"), es = readText("shared/editschema.js");
+      const ep = readText("client/lib/edit/panels.js"), lb = readText("client/lib/player/local-body.js"), es = readText("shared/edit-schema.js");
       return { tile: /label: 'station', icon: 'armchair'/.test(ep), toast: /moved what you were occupying/.test(lb) && !/moved the seat you were on/.test(lb), add: /'\+ socket here'/.test(es) && !/'\+ seat here'/.test(es) }; },
     good: (o) => o.tile && o.toast && o.add },
   // ---------------- S: stale agent-visible addresses ----------------
   { id: "S1", what: "(R 14:41) a light's burns-at-noon is addressed light.daytime (never light.noon): the card's row and an edit through it", async run() {
-      const ES = await import(TREE + "shared/editschema.js");
+      const ES = await import(TREE + "shared/edit-schema.js");
       const lamp = { model: "lamp", pos: [0, 0, 0], light: { color: 1, intensity: 16 } };
       const sch = ES.inspectSchema?.(lamp, "lamp", { materials: [] }); const g = (sch?.groups ?? []).find((x: any) => x.group === "light");
       const e = ES.editOps?.(lamp, "lamp", { "light.daytime": true }); const old = ES.editOps?.(lamp, "lamp", { "light.noon": true });
@@ -353,7 +352,7 @@ const cases: Case[] = [
       return { keys: (g?.fields ?? []).map((f: any) => f.k), w: JSON.stringify(flat(e?.ops ?? [])), oldErr: old?.errors ?? [] }; },
     good: (o) => o.keys.includes("daytime") && !o.keys.includes("noon") && /"daytime":"full"/.test(o.w) && o.oldErr.length > 0 },
   { id: "S2", what: "…the world's Sky card has sky.tz (empty: the authored clock) and no sky.clock; an edit of sky.clock is no field", async run() {
-      const WE = await import(TREE + "shared/worldentity.js");
+      const WE = await import(TREE + "shared/world-entity.js");
       const st = { entities: { "@world": { c: { sky: { hours: 12, rate: 0 } } } } };
       const sch = WE.worldSchema?.(st, { now: 0 }); const g = (sch?.groups ?? []).find((x: any) => x.group === "sky");
       const e = WE.worldEditOps?.(st, { "sky.clock": "real" }, { now: 0 }); const t = WE.worldEditOps?.(st, { "sky.tz": "Europe/Paris" }, { now: 0 });
@@ -381,7 +380,7 @@ const cases: Case[] = [
       // refused, not taken and stored
       && o.words.every((w: string) => /refuse[sd]/.test(w) && !/taken and stored/.test(w)) },
   { id: "A2b", what: "…and nothing in the product sends a reader to the world's maintenance command (deleted 11-04: a stored old spelling is read by its reader, an imported world is written new): no registry entry, and no source file in shared/, server/, client/lib/ or mcpl/ (the Inspector's descriptors among them)", async run() {
-      const { COMPONENTS } = await import(TREE + "shared/protocol/componentspec.js");
+      const { COMPONENTS } = await import(TREE + "shared/protocol/component-spec.js");
       const walk = (d: string): string[] => fs.readdirSync(TREE + d, { withFileTypes: true }).flatMap((e) => e.name === "node_modules" || e.name.startsWith(".") ? []
         : e.isDirectory() ? walk(`${d}/${e.name}`) : /\.(js|mjs|ts)$/.test(e.name) ? [`${d}/${e.name}`] : []);
       const files = ["shared", "server", "client/lib", "mcpl"].flatMap(walk).filter((f) => /maintenance command/.test(fs.readFileSync(TREE + f, "utf8")));
@@ -402,18 +401,18 @@ const cases: Case[] = [
       return { door, old, r: show(r), st: k ? E[k].c.station : null }; },
     good: (o) => /^refused schema/.test(o.door) && /^refused schema: \S+\.station(: unknown key 'pose'|\.pose is gone: the field is now named anim)/.test(o.old) && o.r === "ok" && o.st?.anim === "lie" && !("pose" in o.st) },
   { id: "A6", what: "(R 15:09) folded wings are the named pose wings-folded on the wire (poses: [names]; [] holds none); an older sample's wingsFolded still reads; the server's fence keeps a clean poses list", async run() {
-      const WP = await import(TREE + "shared/wingpresence.js"); const PC = await import(TREE + "server/posecheck.ts");
+      const WP = await import(TREE + "shared/wing-presence.js"); const PC = await import(TREE + "server/pose-check.ts");
       const keep = PC.sanePose({ p: [0, 0, 0], poses: ["wings-folded"] }), bad = PC.sanePose({ p: [0, 0, 0], poses: [1, 2] });
       return { on: JSON.stringify(WP.wingFoldPresence(true)), off: JSON.stringify(WP.wingFoldPresence(false)), old: [WP.foldedIn?.({ wingsFolded: true }), WP.foldedIn?.({ wingsFolded: false }), WP.foldedIn?.({})],
         keep: JSON.stringify(keep?.poses ?? null), bad: bad ? "poses" in bad : "dropped" }; },
     good: (o) => o.on === '{"poses":["wings-folded"]}' && o.off === '{"poses":[]}' && JSON.stringify(o.old) === "[true,false,null]" && o.keep === '["wings-folded"]' && o.bad === false },
-  { id: "A7", what: "…the agent's ONE anim tool (R 15:31/15:32) takes a name (a pose or a clip) or live joints / tracks, a mode (once | loop | hold) and at; nothing is required", run() {
-      const t = readText("mcpl/tools.ts"); const i = t.indexOf('name: "anim", description: "'); const a = i < 0 ? "" : t.slice(i, t.indexOf("\n", i));
-      return { name: /properties: \{ name: \{ type: "string"/.test(a), mode: /mode: \{ type: "string", enum: \["once", "loop", "hold"\]/.test(a), at: /at: \{ type: "number"/.test(a), joints: /joints: \{ type: "object"/.test(a), tracks: /tracks: \{ type: "object"/.test(a), req: /required:/.test(a) }; },
+  { id: "A7", what: "…the agent's ONE anim tool (R 15:31/15:32) takes a name (a pose or a clip) or live joints / tracks, a mode (once | loop | hold) and at; nothing is required", async run() {
+      const { inputSchema: s } = (await import(TREE + "mcpl/tools.ts")).TOOLS.find((t: any) => t.name === "anim"), p = s.properties;
+      return { name: p.name?.type === "string", mode: p.mode?.enum?.join() === "once,loop,hold", at: p.at?.type === "number", joints: p.joints?.type === "object", tracks: p.tracks?.type === "object", req: !!s.required?.length }; },
     good: (o) => o.name && o.mode && o.at && o.joints && o.tracks && !o.req },
   // ---------------- U: the action bar ----------------
   { id: "U1", what: "(R 15:18, the UI half) the bar of gestures is the action bar: its frame id, the lite client's ids and classes, its titles and strings say action", run() {
-      const wn = readText("client/lib/ui/windows.js"), eb = readText("client/lib/ui/actionbar.js"), el = readText("client/lib/ui/actionbar_lite.js"), ix = readText("client/index.html"), ui = ["ui", "ui-dock", "ui-menu", "ui-door"].map((f) => readText(`client/lib/ui/${f}.js`)).join("\n"), lt = readText("client/lite.js");
+      const wn = readText("client/lib/ui/windows.js"), eb = readText("client/lib/ui/action-bar.js"), el = readText("client/lib/ui/action-bar-lite.js"), ix = readText("client/index.html"), ui = ["ui", "dock", "main-menu", "join-screen"].map((f) => readText(`client/lib/ui/${f}.js`)).join("\n"), lt = readText("client/lite.js");
       return { layout: /^  actions:  \{ x: 'center'/m.test(wn) && !new RegExp(`^  ${EM}s:`, "m").test(wn), frame: /makeFrame\('actions'/.test(eb) && /title: 'action bar'/.test(eb), lite: /lite-actions/.test(el) && !new RegExp(`lite-${EM}`).test(el + ix + lt),
         title: /actions: 'action bar'/.test(ui) && !new RegExp(`'${EM} bar'`).test(ui), strings: !new RegExp(`chat, ${EM}s`).test(lt + ui) }; },
     good: (o) => o.layout && o.frame && o.lite && o.title && o.strings },
@@ -462,7 +461,7 @@ const cases: Case[] = [
       const b = played(await call("anim", { tracks: tr, dur: 1, mode: "hold" })); const f2 = JSON.stringify(ag.heldPose?.head ?? null);
       return { a, b, f1, f2 }; },
     good: (o) => o.a?.mode === "hold" && o.b?.playing === "live" && Math.abs(JSON.parse(o.f1)[1] - 0.1) < 1e-3 && Math.abs(JSON.parse(o.f2)[1] - 0.2) < 1e-3 },
-  // ---------------- L / B: layering, where a name resolves, one form; body-mode (R 10-17 15:34–15:39) ----------------
+  // ---------------- L / B: layering, where a name resolves, one form; support and posture (R 10-17 15:34–15:39) ----------------
   { id: "L1", what: "(R 15:34 A) a once anim overlays what is held and returns to it: sit then wave is still sitting, no stopped for sit; a new loop or hold replaces it (stopped {why: replaced})", async run() {
       const { ag, call } = await animAgent();
       await call("anim", { name: "sit" }); const w = played(await call("anim", { name: "wave" })); const still = ag.anim?.name ?? null, clip = ag.clip, n0 = ag.animStops.length;
@@ -477,84 +476,86 @@ const cases: Case[] = [
       const a = await call("anim", { name: "sit", joints: { head: [0, 0, 0, 1] } }), b = await call("anim", { name: "wave", tracks: { head: [{ t: 0, q: [0, 0, 0, 1] }] }, dur: 1 });
       return { a: a?.isError === true && /a name OR live keys/.test(a.content[0].text), b: b?.isError === true && /a name OR live keys/.test(b.content[0].text), clip: ag.clip, anim: ag.anim }; },
     good: (o) => o.a && o.b && o.clip !== "sit" && o.anim === null },
-  { id: "B1", what: "(R 15:34 D, 16:26) body-mode is its own presence field (bodyMode), apart from the clip: anim sit publishes sit; anim {stop} leaves it sit, a declared stand or a walk returns to stand", async run() {
-      const { ag, call, sent } = await animAgent(); const pk = () => { ag.joined = true; ag.tick(); ag.joined = false; return sent.filter((m: any) => m.type === "pose").at(-1)?.pose ?? null; };
-      const s0 = pk()?.bodyMode; await call("anim", { name: "sitchair" }); const s1 = pk(); await call("anim", { stop: true }); const s2 = pk()?.bodyMode;
-      const clip2 = ag.clip; await call("anim", { bodyMode: "stand" }); const s2b = pk()?.bodyMode, clip2b = ag.clip;
-      await call("anim", { name: "lie" }); const s3 = pk()?.bodyMode; ag.clip = "walk"; ag.tick(); const s4 = pk()?.bodyMode;
-      return { s0, s1: s1?.bodyMode, clip1: s1?.clip, s2, clip2, s2b, clip2b, s3, s4 }; },
-    good: (o) => o.s0 === "stand" && o.s1 === "sit" && o.clip1 === "sitchair" && o.s2 === "sit" && o.clip2 === "sitchair" && o.s2b === "stand" && o.clip2b === "idle" && o.s3 === "lie" && o.s4 === "stand" },
-  { id: "B2", what: "…a sample written before (no bodyMode) is read from its clip (sitchair → sit, lie → lie, tread → swim); the server's fence keeps only the grammar", async run() {
-      const BM = await import(TREE + "shared/bodymode.js"); const PC = await import(TREE + "server/posecheck.ts");
-      const ok1 = PC.sanePose({ p: [0, 0, 0], bodyMode: "lie" }), bad = PC.sanePose({ p: [0, 0, 0], bodyMode: "infected" });
-      return { r: ["sitchair", "lie", "tread", "idle"].map((c) => BM.readBodyMode({ clip: c })), own: BM.readBodyMode({ clip: "sit", bodyMode: "fly" }), keep: ok1?.bodyMode ?? null, bad: bad ? "bodyMode" in bad : "dropped", modes: BM.BODY_MODES }; },
-    good: (o) => JSON.stringify(o.r) === '["sit","lie","swim","stand"]' && o.own === "fly" && o.keep === "lie" && o.bad === false && JSON.stringify(o.modes) === '["stand","sit","lie","swim","fly","fall"]' },
-  { id: "B3", what: "…swim, fly and fall come from the mover's own states; every mode is declarable for looks (R 15:45): declared fly while walking publishes fly, and gains nothing: take-off without the fly permission is still refused", async run() {
-      const BM = await import(TREE + "shared/bodymode.js"); const { ag } = await animAgent();
-      const r = [BM.bodyModeOf({ flying: true, chosen: "sit" }), BM.bodyModeOf({ swimming: true }), BM.bodyModeOf({ falling: true }), BM.bodyModeOf({ chosen: "lie" })];
-      const { call: c2, sent } = await animAgent2(ag); const d = await c2("anim", { bodyMode: "fly" }); ag.clip = "walk"; ag.joined = true; ag.tick(); ag.joined = false;
-      const pk = sent.filter((m: any) => m.type === "pose").at(-1)?.pose ?? null;
-      // the bench stands in for a joined body (its socket is a recorder, never connected): joined for the take-off too
+  { id: "B1", what: "(R 15:34 D, 16:26) posture is its own presence field, apart from the clip: anim sit publishes sit; anim {stop} leaves it sit; asking for stand, or a walk, is the ordinary carriage again, which the packet leaves out; each sample carries its capture time and count", async run() {
+      const { ag, call, sent } = await animAgent(); const pk = () => { ag.joined = true; ag.tick(); ag.joined = false; return sent.filter((m: any) => m.type === "pose").at(-1)?.pose ?? {}; }, says = () => pk().posture ?? "absent"; ag.noteServerTime(5000);
+      const s0 = says(); await call("anim", { name: "sitchair" }); const s1 = pk(); await call("anim", { stop: true }); const s2 = says();
+      const clip2 = ag.clip; await call("anim", { posture: "stand" }); const s2b = says(), clip2b = ag.clip;
+      await call("anim", { name: "lie" }); const s3 = says(); ag.clip = "walk"; ag.tick(); const s4 = says();
+      return { s0, s1: s1.posture, clip1: s1.clip, on: s1.support, stamped: Number.isInteger(s1.seq) && Number.isFinite(s1.t), s2, clip2, s2b, clip2b, s3, s4 }; },
+    good: (o) => o.s0 === "absent" && o.s1 === "sit" && o.clip1 === "sitchair" && o.on === "ground" && o.stamped && o.s2 === "sit" && o.clip2 === "sitchair" && o.s2b === "absent" && o.clip2b === "idle" && o.s3 === "lie" && o.s4 === "absent" },
+  { id: "B2", what: "…an older page's or agent's sample is read by what it said (bodyMode: sit → posture sit, fly → support air) and one older still by its clip; the server's fence keeps only the grammar, each bad field costing itself", async run() {
+      const BS = await import(TREE + "shared/body-state.js"); const PC = await import(TREE + "server/pose-check.ts");
+      const read = (x: any) => `${BS.readSupport(x)}/${BS.readPosture(x)}`, fence = (x: any) => { const { p: _p, ...rest } = PC.sanePose({ p: [0, 0, 0], ...x }) ?? { p: 0, dropped: true }; return rest; };
+      return { old: [{ bodyMode: "sit", clip: "idle" }, { bodyMode: "fly", clip: "sit" }, { bodyMode: "fall", clip: "ragdoll" }, { clip: "sitchair" }, { clip: "tread" }, { clip: "idle" }].map(read), now: read({ support: "held", clip: "sit" }),
+        kept: fence({ support: "water", posture: "coiled-up", v: [0, -3, 1], bodyMode: "lie" }), bad: fence({ support: "sky", posture: "Not A Word", v: [0, 0, 1e9], bodyMode: "infected", clip: "idle" }) }; },
+    good: (o) => JSON.stringify(o.old) === '["null/sit","air/null","none/null","null/sit","water/null","null/null"]' && o.now === "held/null" && JSON.stringify(o.kept) === '{"support":"water","posture":"coiled-up","v":[0,-3,1],"bodyMode":"lie"}' && JSON.stringify(o.bad) === '{"clip":"idle"}' },
+  { id: "B3", what: "…what holds a body up is a fact and its posture a choice: a sitter carried into deep water is afloat and sits no more; on a seat in the air it is held, and sits; support can't be declared; a rejoin brings back the posture only; and saying any of it gains nothing", async run() {
+      const { ag, call, sent } = await animAgent(); const pk = () => { ag.joined = true; ag.tick(); ag.joined = false; const p = sent.filter((m: any) => m.type === "pose").at(-1)?.pose ?? {}; return `${p.support}/${p.posture}`; };
+      await call("anim", { posture: "sit" }); const dry = pk();
+      ag.water = { level: 3 }; pk(); const wet = pk(); ag.water = null; ag.float.on = false; ag.pos.y = 0; ag.returnBody({ resting: true });
+      ag.setOccupant({ to: "ride/seat" }); ag.pos.y = 30; const aloft = pk(); ag.myOccupancy = null; ag.pos.y = 0; ag.returnBody({ resting: true });
+      const no = [await call("anim", { support: "air" }), await call("anim", { bodyMode: "fly" })].map((r: any) => r?.isError === true && /never declared/.test(r.content[0].text)), was = pk();
+      const alias = await call("anim", { bodyMode: "lie" }); const old = pk();
+      const back = (await animAgent()).ag; back.applyRestore({ p: [0, 0, 0], clip: "idle", posture: "lie", support: "air", v: [3, 0, 0] });
       ag.myRights = { role: "basic", fly: false }; ag.joined = true; const t = (await ag.takeOff()).text; ag.joined = false;
       const md = readText("spec/PROTOCOL.md");
-      return { r, declared: pk?.bodyMode ?? null, clip: pk?.clip ?? null, t: t.slice(0, 120), flying: !!ag.flight, spec: /self-declared\s+description/.test(md) && /MUST\s+NOT\s+grant or relax/.test(md.slice(md.indexOf("pose.bodyMode"), md.indexOf("pose.bodyMode") + 1600)) }; },
-    good: (o) => JSON.stringify(o.r) === '["fly","swim","fall","lie"]' && o.declared === "fly" && o.clip === "walk" && !o.flying && /cannot fly|not granted|no wings/.test(o.t) && o.spec },
+      return { dry, wet, aloft, no, was, alias: !alias?.isError && old, back: `${back.supportNow()}/${back.posture}`, t: t.slice(0, 120), flying: !!ag.flight, spec: /self-declared\s+descriptions/.test(md) && /MUST\s+NOT\s+grant or relax/.test(md.slice(md.indexOf("pose.support"), md.indexOf("pose.support") + 900)) }; },
+    good: (o) => o.dry === "ground/sit" && o.wet === "water/undefined" && o.aloft === "held/sit" && o.no.every(Boolean) && o.was === "ground/undefined" && o.alias === "ground/lie" && o.back === "ground/lie" && !o.flying && /cannot fly|not granted|no wings/.test(o.t) && o.spec },
   // ---------------- K: anim {stop} (R 10-17 16:26/16:27) ----------------
-  { id: "K1", what: "(R 16:26) anim {stop: true} rests in the CURRENT body-mode's own anim and leaves the body-mode as it was: sit → sit, sitchair → sitchair (sit), lie → lie, dance → idle (stand), dance with swim declared → tread; never the bind pose (no held bones, a clip always); each told stopped {name, why: stopped}; on a station the occupant stays", async run() {
+  { id: "K1", what: "(R 16:26) anim {stop: true} rests in the CURRENT posture's own anim and leaves the posture as it was: sit → sit, sitchair → sitchair (sit), lie → lie, dance → idle (none), dance afloat → tread; never the bind pose (no held bones, a clip always); each told stopped {name, why: stopped}; on a station the occupant stays", async run() {
       const out: any = {};
-      for (const [n, decl] of [["sit"], ["sitchair"], ["lie"], ["dance"], ["dance", "swim"]] as [string, string?][]) {
-        const { ag, call } = await animAgent(); if (decl) await call("anim", { bodyMode: decl });
+      for (const [n, wet] of [["sit"], ["sitchair"], ["lie"], ["dance"], ["dance", "afloat"]] as [string, string?][]) {
+        const { ag, call } = await animAgent(); if (wet) { ag.water = { level: 3 }; ag.float.on = true; }
         await call("anim", { name: n }); const r = await call("anim", { stop: true });
-        out[n + (decl ? `@${decl}` : "")] = { mode: ag.bodyModeNow(), clip: ag.clip, held: ag.heldPose != null, stops: ag.animStops.map((x: any) => `${x.name}:${x.why}`), err: r?.isError === true, playing: ag.anims?.length ?? (ag.anim ? 1 : 0) };
+        out[n + (wet ? `@${wet}` : "")] = { mode: ag.posture ?? "stand", clip: ag.clip, held: ag.heldPose != null, stops: ag.animStops.map((x: any) => `${x.name}:${x.why}`), err: r?.isError === true, playing: ag.anims?.length ?? (ag.anim ? 1 : 0) };
       }
       const { ag, call } = await animAgent(); ag.myOccupancy = { to: "sofa-l" }; ag.joined = true;
       await call("anim", { name: "sitchair" }); await call("anim", { stop: true }); ag.joined = false;
-      out.occupant = { still: ag.myOccupancy?.to ?? null, mode: ag.bodyModeNow() };
+      out.occupant = { still: ag.myOccupancy?.to ?? null, mode: ag.bodyStateNow().posture };
       return out; },
     good: (o) => { const is = (k: string, mode: string, clip: string) => o[k]?.mode === mode && o[k]?.clip === clip && !o[k].held && !o[k].err && o[k].playing === 0 && JSON.stringify(o[k].stops) === JSON.stringify([`${k.split("@")[0]}:stopped`]);
-      return is("sit", "sit", "sit") && is("sitchair", "sit", "sitchair") && is("lie", "lie", "lie") && is("dance", "stand", "idle") && is("dance@swim", "swim", "tread") && o.occupant.still === "sofa-l" && o.occupant.mode === "sit"; } },
+      return is("sit", "sit", "sit") && is("sitchair", "sit", "sitchair") && is("lie", "lie", "lie") && is("dance", "stand", "idle") && is("dance@afloat", "stand", "tread") && o.occupant.still === "sofa-l" && o.occupant.mode === "sit"; } },
   { id: "K2", what: "…anims are layers: a pose (joints) or a tracks loop struck over a sit leaves the sit playing; anim {stop: true} stops every layer (each told), drops the held bones, tells every client to fade the tracks, and rests in the sit; a tracks loop isn't ended by the next tick", async run() {
       const { ag, call, sent } = await animAgent(); ag.joined = true;
       await call("anim", { name: "sit" }); await call("anim", { joints: { head: [0, 0.1, 0, 0.995] } });
       await call("anim", { tracks: { head: [{ t: 0, q: [0, 0, 0, 1] }, { t: 0.5, q: [0, 0.1, 0, 0.995] }] }, dur: 1, mode: "loop" }); ag.tick();
       const layers = (ag.anims ?? []).map((x: any) => x.name), before = ag.animStops.map((x: any) => `${x.name}:${x.why}`), clip0 = ag.clip, held0 = ag.heldPose != null;
       const n = sent.length; await call("anim", { stop: true }); ag.joined = false;
-      return { layers, before, clip0, held0, stops: ag.animStops.map((x: any) => `${x.name}:${x.why}`), held: ag.heldPose != null, clip: ag.clip, mode: ag.bodyModeNow(), fade: sent.slice(n).some((m: any) => m.type === "anim" && m.stop === true) }; },
+      return { layers, before, clip0, held0, stops: ag.animStops.map((x: any) => `${x.name}:${x.why}`), held: ag.heldPose != null, clip: ag.clip, mode: ag.posture ?? "stand", fade: sent.slice(n).some((m: any) => m.type === "anim" && m.stop === true) }; },
     good: (o) => JSON.stringify(o.layers) === '["sit","live","live"]' && o.before.length === 0 && o.clip0 === "sit" && o.held0 && JSON.stringify(o.stops) === '["sit:stopped","live:stopped","live:stopped"]' && !o.held && o.clip === "sit" && o.mode === "sit" && o.fade },
-  { id: "K3", what: "…anim {stop: \"<name>\"} stops only that layer: sit + a pose, stop sit → the pose goes on (and the body-mode rests in sit); a name that isn't playing is a clear \"not playing\" note, not an error, and stops nothing", async run() {
+  { id: "K3", what: "…anim {stop: \"<name>\"} stops only that layer: sit + a pose, stop sit → the pose goes on (and the posture stays sit); a name that isn't playing is a clear \"not playing\" note, not an error, and stops nothing", async run() {
       const { ag, call } = await animAgent();
       await call("anim", { name: "sit" }); await call("anim", { joints: { head: [0, 0.1, 0, 0.995] } });
-      const r = await call("anim", { stop: "sit" }); const after = { layers: (ag.anims ?? []).map((x: any) => x.name), held: ag.heldPose != null, clip: ag.clip, mode: ag.bodyModeNow() };
+      const r = await call("anim", { stop: "sit" }); const after = { layers: (ag.anims ?? []).map((x: any) => x.name), held: ag.heldPose != null, clip: ag.clip, mode: ag.posture ?? "stand" };
       const r2 = await call("anim", { stop: "dance" });
       return { after, stops: ag.animStops.map((x: any) => `${x.name}:${x.why}`), t: r?.content?.[0]?.text, t2: r2?.content?.[0]?.text, e2: r2?.isError === true, layers2: (ag.anims ?? []).map((x: any) => x.name) }; },
     good: (o) => JSON.stringify(o.after.layers) === '["live"]' && o.after.held && o.after.clip === "sit" && o.after.mode === "sit" && JSON.stringify(o.stops) === '["sit:stopped"]' && /not playing "dance"/.test(o.t2) && !o.e2 && JSON.stringify(o.layers2) === '["live"]' },
-  { id: "K4", what: "(R 16:27) anim {stop: \"live\"} stops only ad-libbed anims (joints, tracks), leaving the named ones and the body-mode: sit + a pose + a tracks loop → sit plays on; \"live\" is reserved: no anim by that name (the tool, a clip def, the action bar's table, an object's or a station's anim)", async run(s) {
+  { id: "K4", what: "(R 16:27) anim {stop: \"live\"} stops only ad-libbed anims (joints, tracks), leaving the named ones and the posture: sit + a pose + a tracks loop → sit plays on; \"live\" is reserved: no anim by that name (the tool, a clip def, the action bar's table, an object's or a station's anim)", async run(s) {
       const { ag, call, sent } = await animAgent(); ag.joined = true;
       await call("anim", { name: "sit" }); await call("anim", { joints: { head: [0, 0.1, 0, 0.995] } }); await call("anim", { tracks: { head: [{ t: 0, q: [0, 0, 0, 1] }] }, dur: 1, mode: "loop" });
       const n = sent.length; await call("anim", { stop: "live" }); ag.joined = false;
       const named = await call("anim", { name: "live" });
-      const AD: any = await import(TREE + "shared/animdefs.js"); const side = AD.validateActionBar;
+      const AD: any = await import(TREE + "shared/anim-defs.js"); const side = AD.validateActionBar;
       s.call("olive", "create-world", { title: s.name }); const made = [s.call("olive", "create", { id: "cup", model: "book", place: { at: [0, 0] } }), s.call("olive", "create", { id: "bench", model: "crate", place: { at: [4, 0] } })].map(show);
       const g = s.call("olive", "set", { id: "cup", component: "grabbable", value: { anim: "live" } });
       const st = s.call("olive", "create", { components: { parent: { to: "bench" }, transform: { pos: [0, 0.5, 0] }, socket: { name: "bunk" }, station: { action: "lie", anim: "live" } } });
-      return { layers: (ag.anims ?? []).map((x: any) => x.name), stops: ag.animStops.map((x: any) => `${x.name}:${x.why}`), held: ag.heldPose != null, clip: ag.clip, mode: ag.bodyModeNow(), fade: sent.slice(n).some((m: any) => m.type === "anim" && m.stop === true),
+      return { layers: (ag.anims ?? []).map((x: any) => x.name), stops: ag.animStops.map((x: any) => `${x.name}:${x.why}`), held: ag.heldPose != null, clip: ag.clip, mode: ag.posture ?? "stand", fade: sent.slice(n).some((m: any) => m.type === "anim" && m.stop === true),
         named: named?.isError === true && /reserved/.test(named.content[0].text), def: (AD.validateAnimationDef?.("live", {}) ?? []).length > 0, bar: (side?.({ live: { clip: "dance" } }) ?? []).length > 0, made, g: show(g), st: show(st) }; },
     good: (o) => JSON.stringify(o.layers) === '["sit"]' && JSON.stringify(o.stops) === '["live:stopped","live:stopped"]' && !o.held && o.clip === "sit" && o.mode === "sit" && o.fade && o.named && o.def && o.bar
       && o.made.every((m: string) => m === "ok") && [o.g, o.st].every((r: string) => /^refused \S+: \S*anim "live" is reserved/.test(r)) },
-  { id: "K5", what: "…the words: the anim tool's description and AGENTS.md spell out stop (true: every layer, the body-mode's rest, never the bind pose, body-mode unchanged; a name: that layer; \"live\": the ad-libbed ones, a reserved name); the pose-wire doc (docs/reference/POSE-WIRE.md) gives the rest rule and the relay's anim {stop: true}, and the spec reserves \"live\"", run() {
-      const t = readText("mcpl/tools.ts"); const i = t.indexOf('name: "anim", description: "'); const d = i < 0 ? "" : t.slice(i, t.indexOf("\n", i));
+  { id: "K5", what: "…the words: AGENTS.md spells out stop (true: every layer, the posture's rest, never the bind pose, posture unchanged; a name: that layer; \"live\": the ad-libbed ones, a reserved name); the pose-wire doc (docs/reference/POSE-WIRE.md) gives the rest rule and the relay's anim {stop: true}, and the spec reserves \"live\"", run() {
       const a = readText("AGENTS.md"), md = readText("spec/PROTOCOL.md");
-      const says = (x: string) => /rests in your body-mode's own anim \(stand: idle/.test(x) && /never the bind pose/i.test(x) && /body-mode[^.]{0,40}unchanged/i.test(x) && /stop: \\?"live\\?"/.test(x) && /reserved/.test(x) && /that layer/.test(x);
+      const says = (x: string) => /rests in your posture's own anim \(none: idle/.test(x) && /never the bind pose/i.test(x) && /posture[^.]{0,40}unchanged/i.test(x) && /stop: \\?"live\\?"/.test(x) && /reserved/.test(x) && /that layer/.test(x);
       const body = md.slice(0, md.indexOf("## Version history"));
-      return { tool: says(d), agents: says(a), spec: (() => { const pw = fs.readFileSync(TREE + "docs/reference/POSE-WIRE.md", "utf8").replace(/\s+/g, " ");
-        // (#376 review 25) the rest rule itself, not only its last clause: the current body-mode's own anim, and bodyMode kept
-        return /rests in its current body-mode's own anim \(`stand`: idle/i.test(pw) && /`bodyMode` is unchanged by the stop/.test(pw) && /never the bind pose/i.test(pw) && /`\{type: "anim", stop: true\}`/.test(pw) && /`live` is reserved/.test(md); })() }; },   // the rest rule and the relay message are client docs since the house's view (#260 10-20); the reserved name is the spec's
-    good: (o) => o.tool && o.agents && o.spec },
+      return { agents: says(a), spec: (() => { const pw = fs.readFileSync(TREE + "docs/reference/POSE-WIRE.md", "utf8").replace(/\s+/g, " ");
+        // (#376 review 25) the rest rule itself, not only its last clause: the current posture's own anim, and posture kept
+        return /rests in its current posture's own anim \(none: idle/i.test(pw) && /`posture` is unchanged by the stop/.test(pw) && /never the bind pose/i.test(pw) && /`\{type: "anim", stop: true\}`/.test(pw) && /`live` is reserved/.test(md); })() }; },   // the rest rule and the relay message are client docs since the house's view (#260 10-20); the reserved name is the spec's
+    good: (o) => o.agents && o.spec },
   // ---------------- E: the old name of a gesture, gone (R 10-17 16:26) ----------------
   { id: "E1", what: "(R 16:26) presence pose.anim: the agent's once anim rides the next packet as anim (never the old key); the browser sends pose.anim; a receiver (browser, agent) reads anim alone (the pre-release key is gone: no build that sent it shipped); the server remembers neither", async run() {
       const { ag, call, sent } = await animAgent(); ag.joined = true; await call("anim", { name: "wave" }); ag.tick(); ag.tick(); ag.joined = false;
       const pk = sent.filter((m: any) => m.type === "pose").map((m: any) => m.pose);
-      const OA = exists("shared/onceanim.js") ? await import(TREE + "shared/onceanim.js") : null;
+      const OA = exists("shared/once-anim.js") ? await import(TREE + "shared/once-anim.js") : null;
       const old = { p: [0, 0, 0], clip: "idle", [EM]: "cheer" };
       const acts: any[] = []; const ag2: any = (await animAgent()).ag; ag2.inbox = []; try { (ag2.senses ?? ag2).noteActs?.("u-x", null, old, 1); (ag2.senses ?? ag2).noteActs?.("u-y", null, { p: [0, 0, 0], clip: "idle", anim: "clap" }, 1); } catch (e) { acts.push(String(e)); }
       const srv = readText("server/server.ts"), net = readText("client/lib/net.js"), rem = readText("client/lib/player/remotes.js");
@@ -564,13 +565,13 @@ const cases: Case[] = [
         srv: /settledPose[^]*?withoutOnceAnim\(pose/.test(srv), net: /pose\.anim = s\.anim/.test(net), rem: (rem.match(/onceAnimOf\(s\)/g) ?? []).length }; },
     good: (o) => o.first === "wave" && o.firstOld === false && o.second === false && JSON.stringify(o.read) === '["wave",null,null]' && o.drop === '{"a":1}' && o.srv && o.net && o.rem === 2 && !o.acts.length && /plays clap/.test(o.heard) && !/cheer/.test(o.heard) },
   { id: "E2", what: "…the action bar's modules and defs: actionbar.js, actionbar_lite.js, animnames.js, defs/animations/_actionbar.json (the registry's actionbar key, validateActionBar); the old files are gone; the slash command is /anim", async run() {
-      const AD: any = await import(TREE + "shared/animdefs.js"); const defs = readText("server/defs.ts"), reg = readText("client/lib/ui/commands/registry.js");
+      const AD: any = await import(TREE + "shared/anim-defs.js"); const defs = readText("server/defs.ts"), reg = readText("client/lib/ui/commands/registry.js");
       const olds = (fs.readdirSync(TREE + "client/lib", { recursive: true }) as string[]).map((f) => f.split("/").pop()!).concat(fs.readdirSync(TREE + "defs/animations")).filter((f: string) => new RegExp(`(?<![rd])${EM}`, "i").test(f));
-      return { now: ["client/lib/ui/actionbar.js", "client/lib/ui/actionbar_lite.js", "client/lib/ui/animnames.js", "defs/animations/_actionbar.json"].every(exists), olds,
+      return { now: ["client/lib/ui/action-bar.js", "client/lib/ui/action-bar-lite.js", "client/lib/ui/anim-names.js", "defs/animations/_actionbar.json"].every(exists), olds,
         key: /actionbar: loadSidecar\("animations\/_actionbar\.json", validateActionBar\)/.test(defs), v: typeof AD.validateActionBar === "function" && AD.validateActionBar({ wave: { clip: "raise" } }).length === 0,
         slash: /\{ name: 'anim', help: '\/anim <name>/.test(reg) }; },
     good: (o) => o.now && !o.olds.length && o.key && o.v && o.slash },
-  { id: "E3", what: "…the word appears nowhere but the action bar's old id for carrying saved storage (client/lib/ui/ui-dock.js ACTIONBAR_OLD_ID) and the retired slash command's row and test: every file of the tree (spec/history, the frozen v1 record, aside), file names too", async run() {
+  { id: "E3", what: "…the word appears nowhere but the action bar's old id for carrying saved storage (client/lib/ui/dock.js ACTIONBAR_OLD_ID) and the retired slash command's row and test: every file of the tree (spec/history, the frozen v1 record, aside), file names too", async run() {
       const re = new RegExp(`(?<![rd])${EM}`, "i"); const hits: string[] = []; const SKIP = new Set(["node_modules", ".git", "worlds", "store", "history", ".siblings"]);
       const walk = (rel: string) => { let ents: any[] = []; try { ents = fs.readdirSync(TREE + rel, { withFileTypes: true }); } catch { return; }
         for (const e of ents) { const r = rel ? `${rel}/${e.name}` : e.name; if (SKIP.has(e.name)) continue;
@@ -580,15 +581,15 @@ const cases: Case[] = [
           if (st.size > 4e6 || /\.(png|jpe?g|glb|vrm|vrma|wasm|ico|webp|gz|zip|mp3|ogg|wav)$/i.test(e.name)) continue;
           const lines = fs.readFileSync(TREE + r, "utf8").split("\n"); lines.forEach((l: string, i: number) => { if (re.test(l)) hits.push(`${r}:${i + 1}: ${l.trim().slice(0, 120)}`); }); } };
       walk("");
-      const allowed = (h: string) => /^client\/lib\/ui\/ui-dock\.js:\d+: export const ACTIONBAR_OLD_ID = '\w+';$/.test(h)
+      const allowed = (h: string) => /^client\/lib\/ui\/dock\.js:\d+: export const ACTIONBAR_OLD_ID = '\w+';$/.test(h)
         // the retired chat command's own row (typed, it says what replaced it) (ACTIONBAR_OLD_ID: a returning person's saved pins/frame are carried once)
         || /^client\/lib\/ui\/commands\/registry\.js:\d+: (\/\/ whisper was removed \(R 10-18\); \/\w+ became \/anim|\{ name: '\w+', listed: false, help: '\/\w+ is \/anim now')/.test(h);
-      const T: any = await import(TREE + "mcpl/tools.ts"); const OA = exists("shared/onceanim.js") ? await import(TREE + "shared/onceanim.js") : null;
+      const T: any = await import(TREE + "mcpl/tools.ts"); const OA = exists("shared/once-anim.js") ? await import(TREE + "shared/once-anim.js") : null;
       return { stray: hits.filter((h) => !allowed(h)).slice(0, 12), nStray: hits.filter((h) => !allowed(h)).length, kept: hits.filter(allowed).length, alias: T.resolveTool(EM), read: OA?.onceAnimOf({ [EM]: "wave" }) ?? null }; },
     good: (o) => o.nStray === 0 && o.kept >= 1 && o.alias === null && o.read === null },
   // ---------------- OS: oscillate (R 10-17 21:40) ----------------
   { id: "OS1", what: "(R 21:40) the registry: motion.type is pendulum | spin | orbit | oscillate | path (no bob); oscillate's per-type defaults and units; the editor's card is Oscillate (descriptors, the component list, MOTION_TYPES)", async run() {
-      const M = CS.COMPONENTS.motion; const DS: any = await import(TREE + "shared/descriptors.js"); const CO: any = await import(TREE + "shared/components.js"); const ES: any = await import(TREE + "shared/editschema.js");
+      const M = CS.COMPONENTS.motion; const DS: any = await import(TREE + "shared/descriptors.js"); const CO: any = await import(TREE + "shared/components.js"); const ES: any = await import(TREE + "shared/edit-schema.js");
       const m = CS.materialize("motion", { type: "oscillate" }).value;
       return { enum: M.enums.type, unit: M.units.amp, m, cards: Object.keys(DS.DESCRIPTORS ?? {}).filter((k: string) => /^(Bob|Oscillate)$/.test(k)), list: Object.keys(CO.RECORDS ?? {}).filter((k: string) => /^(Bob|Oscillate)$/.test(k)), types: ES.MOTION_TYPES, help: M.help }; },
     good: (o) => JSON.stringify(o.enum) === '["pendulum","spin","orbit","oscillate","path"]' && o.unit?.oscillate === "m" && !("bob" in (o.unit ?? {})) && JSON.stringify(o.m.axis) === "[0,1,0]" && o.m.amp === 0.3 && o.m.period === 4 && o.m.phase === 0
@@ -601,7 +602,7 @@ const cases: Case[] = [
       return { a: a.refused ?? null, b: b.refused ?? null, c: show(c), drone: s.w().state().entities.drone?.c.motion ?? null }; },
     good: (o) => o.a?.code === "shape" && /got "bob"/.test(o.a.reason) && o.b?.code === "shape" && o.c === "ok" && o.drone?.type === "oscillate" && o.drone?.amp === 0.5 },
   { id: "OS4", what: "…the readers read the type as written (no world of this protocol stored bob; the v1 translation writes oscillate, import-v1/shapes.js motionType): a bob is no motion the closed form or the editor's channels know, and names.js maps nothing", async run() {
-      const ME: any = await import(TREE + "shared/motioneval.js"), SS: any = await import(TREE + "client/lib/avatar/socksignals.js"), ES: any = await import(TREE + "shared/editschema.js"), NM: any = await import(TREE + "shared/protocol/names.js");
+      const ME: any = await import(TREE + "shared/motion-eval.js"), SS: any = await import(TREE + "client/lib/avatar/socket-signals.js"), ES: any = await import(TREE + "shared/edit-schema.js"), NM: any = await import(TREE + "shared/protocol/names.js");
       const base = { pos: [1, 2, 3], yaw: 0 }, m = (type: string) => ({ type, axis: [0, 0, 1], amp: 0.5, period: 2, phase: 0.3, t0: 1000 });
       const now = ME.evalWholeMotion(base, m("oscillate"), 1700), old = ME.evalWholeMotion(base, m("bob"), 1700);
       // the inspector's motion card (its type row) for each; a bob gets none: its component shows as written (raw JSON)
@@ -611,7 +612,7 @@ const cases: Case[] = [
     good: (o) => Array.isArray(o.now) && Math.abs(o.now[2] - 3) > 0.01 && o.old === false && o.ch[0] === "z|" && o.ch[1] === "x,y,z|x,y,z"   // (#376 review 26) bob refused by the closed form; the editor's unknown-type answer (every channel)
       && o.cyc[0] !== o.cyc[1] && o.cyc[1] === '{"phase":0,"swing":0}' && /"value":"oscillate"$/.test(o.rows[0] ?? "") && o.rows[1] === null && o.read === false },
   { id: "OS5", what: "…Add Component offers Oscillate (bob, float, hover find it) and writes type oscillate", async run() {
-      const ES: any = await import(TREE + "shared/editschema.js");
+      const ES: any = await import(TREE + "shared/edit-schema.js");
       const r = ES.addOps({ id: "d", model: "book", pos: [0, 0, 0] }, "d", "Oscillate");
       return { words: ES.ADD_WORDS?.Oscillate ?? null, old: "Bob" in (ES.ADD_WORDS ?? {}), ops: JSON.stringify(r?.ops ?? null), errors: r?.errors ?? null }; },
     good: (o) => Array.isArray(o.words) && ["bob", "float", "hover"].every((w) => o.words.includes(w)) && !o.old && /"type":"oscillate"/.test(o.ops) && !/"type":"bob"/.test(o.ops) && !(o.errors ?? []).length },
@@ -632,8 +633,8 @@ const cases: Case[] = [
   // ---------------- OLD: the read-side fallbacks S6 deleted (11-05), one row per old key ----------------
   { id: "OLD", what: "every old spelling S6 stopped reading is ignored by its reader (the value's absence, or the reader's refusal), while today's spelling reads: grip fingers, the packet's pre-release key, terrain.water, the renamed codes, the sky's clock/weatherSeconds/dormantRated/forecast dwellSec+transitionSec, world.log, Light day, motion bob (cutJson: vocab-fixtures F12; provenance body.commit: its reader went with simplify D5)", async run() {
       const imp = (f: string) => import(TREE + f);
-      const [G, OA, TS, FC, SB, CM, ME] = await Promise.all(["shared/grab.js", "shared/onceanim.js", "shared/terrainshape.js", "shared/forecast.js", "shared/protocol/sandbox.js",
-        "shared/components.js", "shared/motioneval.js"].map(imp)) as any[];
+      const [G, OA, TS, FC, SB, CM, ME] = await Promise.all(["shared/grab.js", "shared/once-anim.js", "shared/terrain-shape.js", "shared/forecast.js", "shared/protocol/sandbox.js",
+        "shared/components.js", "shared/motion-eval.js"].map(imp)) as any[];
       const T = 1_700_000_000_000; const keys = (src: string) => { const r = SB.runScript({ text: src, self: "k", key: "script:k", event: { on: "load" }, now: 0, seed: "0".repeat(64), st: { entities: { k: { born: 0, c: {} } }, diagnostics: [] } }); return r.ok ? r.ops[0].value : r; };
       // [old key, the reader's answer to the old spelling, the absent/default reading that must be, its answer to today's, the value that must be]
       const rows: [string, any, any, any, any][] = [

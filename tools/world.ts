@@ -3,25 +3,25 @@ import crypto from "node:crypto";
 import path from "node:path";
 import { ROOT, WORLDS_DIR } from "../server/config.ts";
 import { directoryFor } from "../server/directory.ts";
-import { foundWorld, isWorldSaved } from "../server/worldlog.ts";
+import { foundWorld, isWorldSaved } from "../server/world-log.ts";
 import { syncDir, syncTree } from "../server/durable.ts";
 import { translateV1World, reportV1World, warmHulls, guardsNamed, approvalProblem, makeApproval, ownerWarning, ownerRecognised, oldOwners, ownerlessRefusal, NO_FOUNDER, translatorProvenance, type Approval } from "./import-v1/world.ts";
-import { contentAddressOf } from "../server/eidoindex.ts";
+import { contentAddressOf } from "../server/eido-index.ts";
 import { nameShown, escapedText } from "../shared/protocol/names.js";
 import { custodyAt } from "../server/custody.ts";
-import { custodyFileIn } from "../server/keyfiles.ts";
-import { openLive, isWorldDir, SWAP_MARKER, isSwapUnfinished, worldDirConflict, isWorldBearing } from "../server/livehost.ts";
+import { custodyFileIn } from "../server/key-files.ts";
+import { openLive, isWorldDir, SWAP_MARKER, isSwapUnfinished, worldDirConflict, isWorldBearing } from "../server/live-host.ts";
 import { digest, keyOk } from "../shared/protocol/fold.js";
-import { ENGINE_CATALOGUE } from "../server/modelcatalogue.ts";
+import { ENGINE_CATALOGUE } from "../server/model-catalogue.ts";
 import { backupWorld, type Backup } from "../server/backups.ts";
-import { isCacheFile } from "../server/statecache.ts";
-import { shellWord, forOperator, CLAIMER } from "../server/oldworlds.ts";
+import { isCacheFile } from "../server/state-cache.ts";
+import { shellWord, forOperator, CLAIMER } from "../server/old-worlds.ts";
 import { acquireWorldRootMaintenance, acquireWorldRootWriter, WorldRootBusy } from "../server/world-root-lease.ts";
 import { MANAGED_RECOVERY_VERSION, readRecoveryInput, reviewManagedRecovery, verifyManagedRecovery } from "./import-v1/managed-recovery.ts";
 import { MANAGED_IDENTITY_VERSION, IdentityRefusal, readIdentityInput, reviewManagedIdentity, applyManagedIdentity, verifyManagedIdentity } from "./operator/managed-identity.ts";
-import { frameAtExit } from "../server/oneshot.ts";
-import { WORLD_CLI_RE, WORLD_CREATE_RE, caseVariantsIn } from "../shared/worldname.js";
-import { caseCollidedOperatorText } from "../server/collided.ts";
+import { frameAtExit } from "../server/one-shot.ts";
+import { WORLD_CLI_RE, WORLD_CREATE_RE, caseVariantsIn } from "../shared/world-name.js";
+import { caseConflictOperatorText } from "../server/role-conflict.ts";
 
 const [cmd, ...argv0] = process.argv.slice(2);
 const DD = argv0.indexOf("--"), rest = DD < 0 ? argv0 : argv0.slice(0, DD), AFTER_DD = DD < 0 ? [] : argv0.slice(DD + 1);
@@ -100,7 +100,7 @@ function dryRun(D: string, name: string, words = name) {
   console.log(`dry-run report of "${name}" (nothing written to the world; this host's custody key is minted on first use, and a key file still under its pre-2026-10-07 name is renamed once):`); console.log(JSON.stringify(report, null, 1));
   console.log(`trial period: ${report.trial}`);
   sayPeople(report.people);
-  for (const b of report.bans ?? []) console.log(b.account ? `banned ${b.name}: holds against their account (${b.account}:…, from ${b.from})${b.check ? `; check it: ${b.check}` : ""}` : `banned ${b.name} has no account yet (${b.why}), so the ban holds against no one who signs in: bind with ${forOperator(b.bind, WORLDS_DIR)}`);
+  for (const b of report.bans ?? []) console.log(b.account ? `banned ${nameShown(b.name)}: holds against their account (${b.account}:…, from ${b.from})${b.check ? `; check it: ${b.check}` : ""}` : `banned ${nameShown(b.name)} has no account yet (${b.why}), so the ban holds against no one who signs in: bind with ${forOperator(b.bind, WORLDS_DIR)}`);
   if (report.ownerWarning) console.log(`WARNING: ${forOperator(escapedText(report.ownerWarning), WORLDS_DIR)}`);
   console.log(`report-hash ${hash}`);
   if (rest.includes("--json")) console.log(`report-json ${JSON.stringify({ report, hash })}`);
@@ -480,7 +480,7 @@ if (cmd === "managed-identity") {
       if (variants.length) die(`"${src}" isn't on disk in ${WORLDS_DIR} (did you mean ${variants.map((v) => `"${v}"`).join(" or ")}?) — world names are exact-case. Nothing was changed.`);
     } else {
       const worldVariants = variants.filter((v) => isWorldBearing(path.join(WORLDS_DIR, v)));
-      if (worldVariants.length) die(`${caseCollidedOperatorText(src, [src, ...worldVariants].sort())} Nothing was changed.`);
+      if (worldVariants.length) die(`${caseConflictOperatorText(src, [src, ...worldVariants].sort())} Nothing was changed.`);
     }
   } else {
     const conflict = worldDirConflict(WORLDS_DIR, dest);

@@ -1,32 +1,34 @@
 import { THREE, scene, camera, renderer } from '../core.js';
-import { makeCapsuleVrm } from './capsulebody.js';
-import { FADE_PRESS } from './locomotion_clip.js';
+import { makeCapsuleVrm } from './capsule-body.js';
+import { FADE_PRESS } from './locomotion-clip.js';
 import { report, angleDelta } from '../base.js';
-import { swimPose, usesSwimPose } from '../../../shared/swimpose.js';
+import { swimPose, usesSwimPose } from '../../../shared/swim-pose.js';
 import { defsRegistry } from '../defs.js';
-import { bodyRuntimeFor, bodyDefFor, capEmissive } from './bodyruntime.js';
-import { measureChain, solveChain } from './reachbone.js';
-import { solveTaggedChain, solveAimChain } from '../../../shared/bodyreach.js';
+import { bodyRuntimeFor, bodyDefFor, capEmissive } from './body-runtime.js';
+import { measureChain, solveChain, limbOf, palmOf } from './reach-bone.js';
+import { solveTaggedChain, solveAimChain, floatingLimb } from '../../../shared/body-reach.js';
 import { REACH_CHAINS } from '../../../shared/joints.js';
-import { attachLamps, releaseOwner, updateRequest, glowScale } from '../render/lightrig.js';
-import { setBodyShadows } from '../render/materials.js';
+import { attachLamps, releaseOwner, updateRequest, glowScale, registerCaster, releaseCaster, casterCasting, shadowsOn, lampCasts, sunOrSpotReaches } from '../render/light-rig.js';
+import { RENDER_LAYER_BODY } from '../render/casters.js';
+import { setBodyShadows, BODY_NO_CAST } from '../render/materials.js';
 import { BREATH } from '../../../shared/breath.js';
 import {
   loadVRM, clipFor, vrmaBytes, loadTrack, loadDone,
   CLIP_SLOTS, CLIP_SPEED, releaseVRM, vrmWarmed, markVrmWarmed,
 } from '../assets.js';
-import { beginWork, idleYield, nextFrame, loadNote } from '../render/loadwork.js';
-import { warm, P_GATE } from '../render/warmqueue.js';
+import { beginWork, idleYield, nextFrame, loadNote } from '../render/load-work.js';
+import { warm, P_GATE } from '../render/warm-queue.js';
 import { heightAt } from '../terrain.js';
 import { surfaceUnder } from '../colliders.js';
+import { buildGroundPatch, groundDecalMaterial, receiversAt, receiverKey, takeRebuild, DECAL } from './ground-decal.js';
 import { DRIVEN_BONES } from '../ragdoll/ragdoll.js';
 import { Nameplate } from './nameplate.js';
-import { clampBodyScale, clampPlateY, clipRate } from '../../../shared/bodyscale.js';
+import { clampBodyScale, clampPlateY, clipRate } from '../../../shared/body-scale.js';
 import { CORE_RADIUS_M } from '../../../shared/protocol/consent.js';
-import { SEAT_CLIP_FILE } from '../../../shared/seatcore.js';
-import { planReaches } from '../../../shared/reachorder.js';
+import { SEAT_CLIP_FILE } from '../../../shared/seat-core.js';
+import { planReaches } from '../../../shared/reach-order.js';
 import { poseChannels } from '../../../shared/humanoid.js';
-import { swimTargets, SWIM_CLIPS } from '../../../shared/swimpose.js';
+import { swimTargets, SWIM_CLIPS } from '../../../shared/swim-pose.js';
 import { Wings } from './wings.js';
 import { Face } from './face.js';
 
@@ -42,7 +44,7 @@ export const LIMP_SPRINGS = {
 };
 
 const CORE_CLIPS = ['idle', 'walk'];
-const LATER_CLIPS = CLIP_SLOTS.filter((s) => !CORE_CLIPS.includes(s));
+const CLIP_RETRY_MS = 5000;
 const CLIP_FALLBACK = {
   run: 'walk', jump: 'idle', climb: 'walk',
   sit: 'idle', lie: 'idle', sitchair: 'sit',
@@ -50,16 +52,14 @@ const CLIP_FALLBACK = {
   swim: 'idle', tread: 'idle',
 };
 
-import { ANIM_CLIPS, ANIM_ORDER, ANIM_ICONS, hydrateAnimNames } from '../ui/animnames.js';
+import { ANIM_CLIPS, ANIM_ORDER, ANIM_ICONS, hydrateAnimNames } from '../ui/anim-names.js';
 export { ANIM_CLIPS, ANIM_ORDER, ANIM_ICONS, hydrateAnimNames };
-const SEAT_CLIPS = { ground: 'sitting_on_ground', chair: SEAT_CLIP_FILE };
 
 const _pq = new THREE.Quaternion();
 const _rq = new THREE.Quaternion();
 const _rq2 = new THREE.Quaternion();
 const _rq3 = new THREE.Quaternion();
 const _rv = new THREE.Vector3();
-const _rv2 = new THREE.Vector3();
 const _rv3 = new THREE.Vector3();
 const _rv4 = new THREE.Vector3();
 const _Y2 = new THREE.Vector3(0, 1, 0);
@@ -74,7 +74,8 @@ const _ONE = new THREE.Vector3(1, 1, 1);
 const _sa1 = new THREE.Vector3(), _sa2 = new THREE.Vector3();
 const _sl1 = new THREE.Quaternion(), _sl2 = new THREE.Quaternion(), _sl3 = new THREE.Quaternion();
 const CLIP_NAME_RE = /^[A-Za-z][A-Za-z0-9_-]{0,47}$/;
-const HYDRATED = new Set([...CORE_CLIPS, ...LATER_CLIPS, 'sitchair']);
+const clipFile = (slot) => (slot === 'sitchair' ? SEAT_CLIP_FILE : slot);
+const hasFile = (slot) => typeof slot === 'string' && CLIP_NAME_RE.test(slot) && slot !== 'ragdoll' && !SWIM_CLIPS.includes(slot);   // those are simulated or drawn
 
 const LAMP_FLOOR = 0.03;
 const LAMP_PEAK = 0.62;
@@ -98,6 +99,7 @@ function clipTakeoff(clip) {
   clip.userData.takeoff = out;
   return out;
 }
+const _wearerAt = new THREE.Vector3();
 function restoreReachNodes(av) {
   if (!av?._reach?.size) return;
   for (const r of av._reach.values()) {
@@ -128,6 +130,16 @@ function makeGhostMarker() {
   return m;
 }
 
+let waiting = [];
+/** Finish the frames that waited, once every body has moved. A tracked arm is drawn first: the other hand comes to it. Then
+ *  the limbs that meet, then those that reach for somebody whose own arm may be one of them. */
+export function settleMeetings() {
+  const all = waiting.sort((a, b) => a.turn - b.turn); waiting = [];
+  for (const { av, dt, now } of all) {
+    if (!av._disposed) try { av.settle(dt, now); } catch (e) { report('reach', e); }   // one body's trouble doesn't hold up the others'
+  }
+}
+
 export class Avatar {
   static _seq = 0;
 
@@ -138,7 +150,7 @@ export class Avatar {
     this.root.userData.isBody = true;
     this.root.userData.who = id;
     this.root.add(vrm.scene);
-    this.userScale = 1; this.plateY = 0; this._puppet = 1; this._bodyHidden = false; this._shadowWant = true; this._ghost = null;
+    this.userScale = 1; this.plateY = 0; this._puppet = 1; this._bodyHidden = false; this._shadowWant = true; this._decalWant = false; this._ghost = null;
     vrm.scene.scale.setScalar(1);
     this._lampOwner = `body:${id}:${++Avatar._seq}`;
     this._lamps = [];
@@ -146,14 +158,23 @@ export class Avatar {
       try { this._lamps = attachLamps(vrm.scene, this._lampOwner, { shadows: true }) ?? []; }
       catch { }
     }
+    // A body meets the ground as things do: a lamp-wearer casts always (its lamp's own shadow); every other body is a
+    // caster in the one budget (casters.js), ranked with the things around it. Its blob stands in only while it casts
+    // no real shadow (Godot and EEVEE ground characters with the same shadow maps).
+    this._casterId = null;
     if (this._lamps.length) {
-      try { setBodyShadows(vrm.scene, true); }
+      // on the body layer like every body, so world point lamps leave it out; its own lamp's map takes every layer (lightrig aimPlaces)
+      try { setBodyShadows(vrm.scene, true); vrm.scene.traverse((o) => { if (o.isMesh) o.userData.renderLayers = RENDER_LAYER_BODY; }); }
       catch { }
+    } else {
+      this._casterId = `${this._lampOwner}:caster`;
+      try { registerCaster(this._casterId, vrm.scene, { body: true, skip: BODY_NO_CAST }); }
+      catch { this._casterId = null; }
     }
 
     this.mixer = new THREE.AnimationMixer(vrm.scene);
     this._gestureMixer = new THREE.AnimationMixer(vrm.scene);
-    this.actions = {};
+    this.actions = Object.create(null);   // keyed by names off the wire
     this.extraClips = new Map();
     for (const [slot, clip] of Object.entries(clips)) {
       const a = this.mixer.clipAction(clip);
@@ -185,6 +206,16 @@ export class Avatar {
     this._composed = new Map();
     this.shadow = makeBlobShadow();
     this.root.add(this.shadow);
+    // the ground cue: a projected decal (ground-decal.js, Godot's Decal on three's DecalGeometry) where it can be built,
+    // the flat sprite above only past the decal's triangle cap. In world space, seen only while the body is.
+    this.groundDecal = new THREE.Mesh(new THREE.BufferGeometry(), groundDecalMaterial(this.shadow.material.map));
+    this.groundDecal.renderOrder = 1; this.groundDecal.matrixAutoUpdate = false;   // world-space patch; culled by its sphere
+    this.groundDecal.userData.noWet = this.groundDecal.userData.noCloudShadow = true;   // a cue, not a surface: the sky's rain/cloud wrap would rebuild its program when a sky arrives (render-real SH4)
+    this._decal = { patch: null, sig: '', tick: 0, ok: false };
+    { const root = this.root; let show = false;
+      Object.defineProperty(this.groundDecal, 'visible', { get: () => show && root.visible, set: (v) => { show = !!v; }, configurable: true }); }
+    this.groundDecal.visible = false;
+    scene.add(this.groundDecal);
 
     scene.add(this.root);
   }
@@ -286,14 +317,14 @@ export class Avatar {
     if (this.onceAnim && speed > 0.05) this.cancelOnce();
     if (this.onceAnim) return;
     if (this._sb) return;
-    if (!this.actions[slot] && !CLIP_FALLBACK[slot] && !HYDRATED.has(slot)) this.ensureClip(slot);
+    if (!this.actions[slot]) this.ensureClip(slot);
     let use = slot;
     while (!this.actions[use] && CLIP_FALLBACK[use]) use = CLIP_FALLBACK[use];
     if (!this.actions[use]) use = this.actions.idle ? 'idle' : use;
     this._setAction(this.actions[use], use, fade, ease);
     const a = this.actions[use];
     if (!a) return;
-    a.timeScale = slot === 'swim' || slot === 'tread' ? 1 : clipRate(speed, CLIP_SPEED[slot], this.userScale);
+    a.timeScale = slot === 'swim' || slot === 'tread' ? 1 : clipRate(speed, CLIP_SPEED[use] ?? CLIP_SPEED[slot], this.userScale);
   }
 
   /** Look up a scene node by glTF node index first (surviving Three.js name sanitization of `Mitten.L`, spaces,
@@ -389,25 +420,17 @@ export class Avatar {
     this.currentSlot = slot;
   }
 
-  /** Fill in the clips that weren't needed to stand up, one at a time in idle moments. Safe to call twice. */
-  async hydrateClips() {
+  /** Prepare clips before they're needed, one at a time in idle moments. My own body does this (my-body.js), so that my
+   *  first jump is instant; anybody else's prepares a clip when they first use it (setClip). Safe to call twice. */
+  async hydrateClips(slots = [...CLIP_SLOTS, 'sitchair']) {
     if (!this.vrm.humanoid) return;
-    if (this._hydrating) return this._hydrating;
-    this._hydrating = (async () => {
-      for (const [slot, name] of [...LATER_CLIPS.map((s) => [s, s]), ['sitchair', SEAT_CLIPS.chair]]) {
-        if (this.actions[slot]) continue;
-        await idleYield();
-        try {
-          const clip = await clipFor(this.vrm, name);
-          const a = this.mixer.clipAction(clip);
-          a.enabled = true; a.setEffectiveWeight(0); a.play();
-          this.actions[slot] = a;
-        } catch (e) {
-          if (slot !== 'sitchair') console.warn(`clip ${slot} unavailable`, e);
-        }
-      }
-    })();
-    return this._hydrating;
+    for (const slot of slots) {
+      if (this.actions[slot]) continue;
+      await idleYield();
+      if (this._disposed) return;
+      this.ensureClip(slot);
+      await this._clipLoads?.get(slot);
+    }
   }
 
   /** Play a gesture over locomotion. Creator-authored clips play as layered overlays (un-animated joints keep the
@@ -506,7 +529,7 @@ export class Avatar {
     if (table?.[node.name]) {
       const P = new THREE.Matrix4();
       let o = node.parent;
-      while (o && o.isBone && table[o.name]) { P.premultiply(local(o)); o = o.parent; }
+      while (o && o !== this.vrm.scene && table[o.name]) { P.premultiply(local(o)); o = o.parent; }
       if (o && o !== this.vrm.scene) {
         this.vrm.scene.updateMatrixWorld(true);
         P.premultiply(this.vrm.scene.matrixWorld.clone().invert().multiply(o.matrixWorld));
@@ -627,9 +650,13 @@ export class Avatar {
       lastWrist: prev?.lastWrist ?? null,
       relation: opts.relation ?? null,
       palm: opts.palm !== false,
+      meets: opts.meets ?? null,
       owner: opts.owner ?? null,
       hint: opts.hint ?? null,
       _nu: prev?._nu, _nl: prev?._nl, _nh: prev?._nh,
+      _tagStart: prev?._tagStart ?? null,
+      _tagNodes: prev?._tagNodes ?? null,
+      _tagRestPos: prev?._tagRestPos ?? null,
     });
     return true;
   }
@@ -643,8 +670,38 @@ export class Avatar {
   /** What each live reach achieved last frame (a hand may not have got there). */
   reachStatus() {
     const out = {};
-    for (const [k, r] of this._reach ?? []) out[k] = { weight: r.weight, gap: r.gap ?? null, bound: r.bound, penetration: r.penetration ?? null, palmResidual: r.palmResidual ?? null };
+    for (const [k, r] of this._reach ?? []) out[k] = { weight: r.weight, gap: (this.trackedArms?.[k] ? this._trackedGap(k, r) : r.gap) ?? null, bound: r.bound, penetration: r.penetration ?? null, palmResidual: r.palmResidual ?? null };
     return out;
+  }
+
+  /** An arm a headset tracks isn't where its reach was solved: how far its palm is from what it reaches for. */
+  _trackedGap(key, r) {
+    const to = typeof r.target === 'function' ? r.target() : r.target, at = this.palmNow(key)?.pos;
+    return to && at ? Math.hypot(...(to.pos ?? to).map((v, i) => v - at[i])) : null;
+  }
+
+  /** Does one of my limbs meet somebody else's (reach-net.js)? */
+  meeting() {
+    if (!this._limp) for (const r of this._reach?.values() ?? []) if (r.meets?.()) return true;
+    return false;
+  }
+
+  /** Note where my meeting limbs are without the reach, for both sides to work out the place from. */
+  _noteFreeLimbs() {
+    restoreReachNodes(this);
+    this.root.updateMatrixWorld(true);
+    for (const [key, r] of this._reach) r.free = r.meets?.() ? this._limbNow(key) : null;
+  }
+  /** A limb at this instant's pose, as shared/reach-meet.js takes it, or null for one that can't go to a given place. */
+  _limbNow(key) {
+    const ch = this._measureChain(key), tag = !ch && this.bodyTags?.ok ? this.bodyTags.chains?.[key] : null;
+    if (ch) return limbOf(ch);
+    return tag ? floatingLimb(tag, tag.nodes.map((nm, i) => this._nodeByName(nm, tag.nodeIndices?.[i])?.getWorldPosition(new THREE.Vector3()).toArray())) : null;
+  }
+  /** My palm as drawn, {pos, normal}, or a floating limb's tip, {pos}; null for a limb without one. */
+  palmNow(key) {
+    const ch = this._measureChain(key), tip = ch ? null : this._limbNow(key)?.tip;
+    return ch ? palmOf(ch) : tip ? { pos: tip } : null;
   }
 
   _applyReach(dt, now) {
@@ -693,8 +750,9 @@ export class Avatar {
           name: tagChain.nodes[i],
           pos: n.getWorldPosition(new THREE.Vector3()).applyMatrix4(invRoot).toArray(),
         }));
-        const out = solveTaggedChain(tagChain, joints, localTarget, { targetNormal: localNormal });
+        const out = solveTaggedChain(tagChain, joints, localTarget, { targetNormal: localNormal, start: r._tagStart ?? null });
         if (!out.ok) { r.bound = [out.why]; continue; }
+        if (!out.floating) r._tagStart = out.joints.map((sj) => sj.q);
         r.bound = out.bound; r.gap = out.gap; r.penetration = 0; r.palmResidual = null;
         r.solved = { hand: this.root.localToWorld(_rv4.set(...out.tip)).toArray(), mode: out.mode, stretched: out.stretched };
         const applyPos = out.floating || (typeof out.stretched === 'number' && out.stretched > 1.0001);
@@ -735,7 +793,7 @@ export class Avatar {
       const palm = (r.palm !== false && normal && normal.length === 3 && normal.every(Number.isFinite))
         ? { dir: [-normal[0], -normal[1], -normal[2]] } : null;
       const hint = typeof r.hint === 'function' ? r.hint() : r.hint;
-      const out = solveChain(ch, this, tw, r.lastElbow, { palm, lastPick: r.lastPick, lastSwivel: r.lastSwivel, lastTwist: r.lastTwist, lastWrist: r.lastWrist, lastGap: r.lastGap, dt,
+      const out = solveChain(ch, this, tw, r.lastElbow, { palm, lastPick: r.lastPick, lastSwivel: r.lastSwivel, lastTwist: r.lastTwist, lastWrist: r.lastWrist, lastGap: r.lastGap, dt, meet: raw?.meet === true,
         ...(Array.isArray(hint) && hint.length === 3 && hint.every(Number.isFinite) ? { hintWorld: hint } : {}) });
       if (!out.ok) { r.bound = [out.why]; continue; }
       r.bound = out.res.bound; r.gap = out.res.gap; r.lastPick = out.pick ?? null; r.lastSwivel = out.swivelUsed ?? null; r.penetration = out.penetration ?? 0; r.lastElbow = out.elbowOffset;
@@ -772,23 +830,29 @@ export class Avatar {
 
   clearPose() { if (this._override) this._override.wantWeight = 0; }
 
-  /** The action for a clip name, loading it from the animation library on first ask (null until it lands). Slot
-   *  names (idle, walk, sit, sitchair, lie…) come from hydrateClips; every other name is a library file. */
+  /** The action for a clip name (a slot, or a library file), loading it on first ask: null until it lands. */
   ensureClip(name) {
     if (this.actions[name]) return this.actions[name];
-    if (HYDRATED.has(name) || !CLIP_NAME_RE.test(String(name))) return null;
+    if (!this.vrm.humanoid || !hasFile(name)) return null;
     this._clipLoads ??= new Map();
     if (!this._clipLoads.has(name)) {
-      this._clipLoads.set(name, clipFor(this.vrm, name).then((clip) => {
+      this._clipLoads.set(name, clipFor(this.vrm, clipFile(name)).then((clip) => {
         if (this._disposed) return;
         const a = this.mixer.clipAction(clip);
         a.enabled = true; a.setEffectiveWeight(0); a.play();
         this.actions[name] = a;
-      }).catch((e) => { console.warn(`[clips] '${name}' unavailable — the nearest posture stands in`, e?.message ?? e); }));
+      }).catch((e) => { console.warn(`[clips] '${name}' unavailable — the nearest posture stands in`, e?.message ?? e); setTimeout(() => this._clipLoads.delete(name), CLIP_RETRY_MS); }));
     }
     return null;
   }
 
+  /** The action that plays `name` in a seat: its own once loaded (asking for it starts the download), until then its
+   *  nearest loaded posture. */
+  _seatAction(name) {
+    let a = this.ensureClip(name);
+    while (!a && CLIP_FALLBACK[name]) { name = CLIP_FALLBACK[name]; a = this.actions[name]; }
+    return a ?? this.actions.idle;
+  }
   /** Hold a socket's pose: `clips` = [[name, weight]] (weights sum to 1), `phase` = null (clips play at their own
    *  rate) or 0..1 (every clip's time is that fraction of its length: locked to the thing's motion, or to an enter's
    *  progress). Called every frame while seated; null lets go, and the body's own clip comes back. A clip still loading
@@ -802,9 +866,10 @@ export class Avatar {
       return;
     }
     if (!this._sb) {
-      if (this.current && this.current !== this.onceAnim?.action) this.current.fadeOut(0.25);
+      const was = this.current, stays = was && clips.some(([n]) => this._seatAction(n) === was);   // already in the seat's clip, or in what stands in for it: it keeps its weight
+      if (was && !stays && was !== this.onceAnim?.action) was.fadeOut(0.25);
+      this._sb = { w: new Map(stays ? [[was, was.getEffectiveWeight()]] : []), want: [], phase: null };
       this.current = null; this.currentSlot = null; this._xfade = null;
-      this._sb = { w: new Map(), want: [], phase: null };
     }
     this._sb.want = clips; this._sb.phase = Number.isFinite(phase) ? phase : null;
   }
@@ -817,23 +882,14 @@ export class Avatar {
     for (const [n, act] of Object.entries(this.actions)) if (act === best) return n;
     return null;
   }
-  /** What the seat blend is doing (probes and the agent's eye): [[clip, weight, time]] as the mixer has it. */
-  seatBlendState() {
-    if (!this._sb) return null;
-    return { phase: this._sb.phase, clips: [...this._sb.w].map(([a, w]) => [a._seatName, +w.toFixed(4), +a.time.toFixed(4)]).filter((x) => x[1] > 1e-3) };
-  }
   _applySeatBlend(dt) {
     const sb = this._sb;
     const target = new Map();
     for (const [name, w] of sb.want) {
-      let use = name, a = this.ensureClip(name) ?? this.actions[name];
-      while (!a && CLIP_FALLBACK[use]) { use = CLIP_FALLBACK[use]; a = this.actions[use]; }
-      a ??= this.actions.idle;
-      if (!a) continue;
-      a._seatName ??= name;
-      target.set(a, (target.get(a) ?? 0) + w);
+      const a = this._seatAction(name);
+      if (a) target.set(a, (target.get(a) ?? 0) + w);
     }
-    for (const a of target.keys()) if (!sb.w.has(a)) { a.stopFading(); sb.w.set(a, a === this.current ? a.getEffectiveWeight() : 0); a.enabled = true; if (sb.phase == null) a.reset(); a.play(); }
+    for (const a of target.keys()) if (!sb.w.has(a)) { a.stopFading(); sb.w.set(a, 0); a.enabled = true; if (sb.phase == null) a.reset(); a.play(); }
     const over = this.onceAnim ? 1 - Math.min(1, this.onceAnim.action.getEffectiveWeight()) : 1;
     const k = Math.min(1, 10 * dt);
     for (const [a, cur] of sb.w) {
@@ -863,7 +919,7 @@ export class Avatar {
     for (const [node, q] of h.nodes) if (!mine.has(node) && !reach?.has(node)) this._writeBone(node, [q.x, q.y, q.z, q.w], h.w);
   }
 
-  /** What holding a thing does to this body (grabbable, client/lib/thingphysics.js): sparse normalized-bone rotations, the
+  /** What holding a thing does to this body (grabbable, client/lib/hand-actions.js): sparse normalized-bone rotations, the
    *  fingers of each holding hand (a grip's preset) and, for a body without tracked hands, the arms' hold pose. Every
    *  client sets the same from the door's hold record and the thing's component: presence, never streamed. It applies
    *  after a seat's hold (a held thing wins its hand) and yields to the person's own held pose and reach. Null lets go. */
@@ -948,6 +1004,13 @@ export class Avatar {
    *  stay at rest while limp (_park). True when something moved. */
   bakeHipsIntoRoot({ clip = false } = {}) {
     let moved = false;
+    // in a headset the body hangs from the head by this offset (xr/xr-body.js): a limp one must not, or its sim measures the hips from the wrong height
+    const off = this.vrm.scene?.position;
+    if (off && off.lengthSq() > 1e-8) {
+      this.root.position.add(_hv.copy(off).applyQuaternion(this.root.quaternion));
+      off.set(0, 0, 0);
+      moved = true;
+    }
     const o = this._override;
     if (o?.kind === 'pose' && o.hipsT && o.hipsNode) {
       o.hipsNode.parent.updateWorldMatrix(true, false);
@@ -987,7 +1050,7 @@ export class Avatar {
   setLimp(on, { bake = false } = {}) {
     on = !!on;
     if (on === this._limp) return;
-    if (on && bake) this.bakeHipsIntoRoot();
+    if (on && bake) { this.setPuppetScale(1); this.bakeHipsIntoRoot(); }   // it lies at the size everyone else draws, not the one a headset fits to you
     const hipsNode = on ? this.vrm.humanoid?.getNormalizedBoneNode('hips') : null;
     const clipHips = hipsNode?.position.clone() ?? null;
     if (on && bake) this.bakeHipsIntoRoot({ clip: true });
@@ -1188,14 +1251,14 @@ export class Avatar {
     }
   }
 
-  /** This body's chosen size (bodyscale.js). True when it changed. */
+  /** This body's chosen size (body-scale.js). True when it changed. */
   setUserScale(u) {
     const v = clampBodyScale(u);
     if (v === (this.userScale ?? 1)) return false;
     this.userScale = v; this._applyBodyScale();
     return true;
   }
-  /** The VR device fit (xr-scale.js puppetScale, 1/k), composed under the chosen size. xrbody.js sets it while
+  /** The VR device fit (xr-scale.js puppetScale, 1/k), composed under the chosen size. xr-body.js sets it while
    *  presenting; xr.js puts it back to 1 when the session ends. */
   setPuppetScale(p) {
     const v = p > 0 && Number.isFinite(p) ? p : 1;
@@ -1213,7 +1276,7 @@ export class Avatar {
     this.plate._ownClear = null;
     if (this._chains) for (const key of [...this._chains.keys()]) this._chains.set(key, measureChain(this, key));
   }
-  /** Metres the nameplate hangs over the measured crown, at the authored size (bodyscale.js plateLift). 0 = auto. */
+  /** Metres the nameplate hangs over the measured crown, at the authored size (body-scale.js plateLift). 0 = auto. */
   setPlateY(m) {
     const v = clampPlateY(m);
     if (v === (this.plateY ?? 0)) return false;
@@ -1251,13 +1314,14 @@ export class Avatar {
   }
 
   /** Hide/show this avatar's body mesh, lamps, and ground shadow while keeping its nameplate and a small ghost-diamond
-   *  marker visible so nobody is ever completely invisible (distanceguard.js, #559). */
+   *  marker visible so nobody is ever completely invisible (distance-guard.js, #559). */
   setBodyHidden(hidden) {
     const next = !!hidden;
     if (next === this._bodyHidden) return;
     this._bodyHidden = next;
     if (this.vrm?.scene) this.vrm.scene.visible = !next;
     if (this.shadow) this.shadow.visible = !next && this._shadowWant;
+    if (this.groundDecal) this.groundDecal.visible = !next && this._decalWant;
     if (next) {
       for (const { key } of this._lamps ?? []) updateRequest(key, { intensity: 0 });
       if (!this._ghost) {
@@ -1344,6 +1408,7 @@ export class Avatar {
     if (!this.vrm.lookAt && !this._limp && this.face?._hasGaze && this.face.gazeGoal) {
       const gazeNode = this.tagNode('gaze') ?? this.tagNode('head');
       if (gazeNode) {
+        this._composeBegin(gazeNode);   // from the clip's pose, never from last frame's look
         this.root.updateMatrixWorld(true);
         const inv = this.root.matrixWorld.clone().invert();
         const origin = gazeNode.getWorldPosition(new THREE.Vector3()).applyMatrix4(inv).toArray();
@@ -1383,6 +1448,15 @@ export class Avatar {
     if (this._seatHold && !this._limp) this._applySeatHold(dt);
     if (this._holdPose && !this._limp) this._applyHoldPose(dt);
 
+    const meets = this.meeting(), waits = meets || (!this._limp && [...this._reach?.values() ?? []].some((r) => r.relation?.who && r.relation.who !== this._reachOwner));
+    if (meets) this._noteFreeLimbs();
+    if (waits) waiting.push({ av: this, dt, now, turn: this.trackedArms ? 0 : meets ? 1 : 2 }); else this.settle(dt, now);
+  }
+
+  /** The rest of the frame, from the reach on. A body that reaches for another waits for it until every body has its pose
+   *  (settleMeetings). */
+  settle(dt, now) {
+    const BC = globalThis.__ewBC ?? (() => {});
     BC('av:reach');
     if (this._reach?.size && !this._limp) this._applyReach(dt, now);
     else if (this._limp && this._reach?.size) { restoreReachNodes(this); this._reach.clear(); }
@@ -1436,7 +1510,12 @@ export class Avatar {
       const k = THREE.MathUtils.clamp(1 - gap / 3, 0, 1);
       this.shadow.scale.setScalar((0.55 + 0.45 * k) * (this.userScale ?? 1));
       this.shadow.material.opacity = k * k;
-      this._shadowWant = k > 0.02;
+      this.groundDecal.material.userData.decal.opacity.value = k * k;
+      const cue = k > 0.02 && !this.castsRealShadow();
+      if (cue) this._placeDecal(rp.x, gy, rp.z, 0.5 * BLOB_SIZE * (0.55 + 0.45 * k) * (this.userScale ?? 1), now);
+      this._decalWant = cue && this._decal.ok;
+      this._shadowWant = cue && !this._decal.ok;
+      this.groundDecal.visible = !this._bodyHidden && this._decalWant;
       this.shadow.visible = !this._bodyHidden && this._shadowWant;
     }
 
@@ -1446,14 +1525,47 @@ export class Avatar {
     this.plate.update(dt, now);
   }
 
+  /** Point the decal at (x, ground y, z) at size `half` (uniforms: no rebuild), and rebuild its surface patch only when the
+   *  body has left it (DECAL.slack across, DECAL.regroundY up or down), outgrown it, or (checked every 20 updates) a receiver
+   *  under it appeared, went, moved or changed shape; at most DECAL.rebuildsPerFrame rebuilds a frame across every body.
+   *  `ok` false: past the triangle cap, so the flat sprite stands in. */
+  _placeDecal(x, y, z, half, frame) {
+    const d = this._decal, u = this.groundDecal.material.userData.decal;
+    u.at.value.set(x, y, z); u.half.value = half;
+    const p = d.patch;
+    const left = !p || Math.hypot(x - p.x, z - p.z) > DECAL.slack * 0.8 || Math.abs(y - p.gy) > DECAL.regroundY || half > p.half + DECAL.slack * 0.2;
+    if (!left && ++d.tick % 20 !== 0) return;
+    const receivers = receiversAt(x, z, half + DECAL.slack);
+    const sig = receivers.map(receiverKey).join('|');
+    if (!left && sig === d.sig) return;
+    if (!takeRebuild(frame)) return;   // this frame's rebuilds are spent: next frame
+    d.sig = sig;
+    const geo = buildGroundPatch(x, y, z, half, receivers);
+    d.ok = !!geo;
+    d.patch = geo ? geo.userData.patch : { x, gy: y, z, half };
+    if (geo) { this.groundDecal.geometry.dispose(); this.groundDecal.geometry = geo; }
+  }
+
+  /** Whether this body throws a real shadow now: its lamp's, or a seat in the caster budget, with shadows on. */
+  castsRealShadow() {
+    if (!shadowsOn()) return false;
+    if (this._lamps.length) {   // a wearer always draws into the sun's and spots' maps (no caster seat): its lamps, or the sun or a spot reaching it
+      if (this._lamps.some(({ key }) => lampCasts(key))) return true;
+      this.root.getWorldPosition(_wearerAt); _wearerAt.y += 0.9; return sunOrSpotReaches(_wearerAt, 1);
+    }
+    return !!this._casterId && casterCasting(this._casterId);
+  }
+
   dispose() {
     if (this._disposed) return;
     this._disposed = true;
     releaseOwner(this._lampOwner);
+    if (this._casterId) releaseCaster(this._casterId);
     for (const { m, base } of this._lampMats ?? []) m.emissiveIntensity = base;
     if (this._ghost) { this.root.remove(this._ghost); this._ghost = null; }
     scene.remove(this.root);
     scene.remove(this.gaze);
+    if (this.groundDecal) { scene.remove(this.groundDecal); this.groundDecal.geometry.dispose(); this.groundDecal.material.dispose(); }
     this.plate.dispose();
     for (const node of this._rawComposed?.keys() ?? []) this._rawRelease(node);
     this._rawComposed?.clear();
@@ -1471,52 +1583,46 @@ export class Avatar {
 }
 
 let blobTex = null;
+const BLOB_SIZE = 1.15;
 function makeBlobShadow() {
   if (!blobTex) {
     const c = document.createElement('canvas');
     c.width = c.height = 128;
     const ctx = c.getContext('2d');
     const g = ctx.createRadialGradient(64, 64, 4, 64, 64, 62);
-    g.addColorStop(0, 'rgba(0,0,0,0.5)');
-    g.addColorStop(0.6, 'rgba(0,0,0,0.22)');
+    // strong enough to read as contact on flat ground through the decal's fades (0.5 / 0.22 gave ~2 % on a step)
+    g.addColorStop(0, 'rgba(0,0,0,0.75)');
+    g.addColorStop(0.6, 'rgba(0,0,0,0.32)');
     g.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = g; ctx.fillRect(0, 0, 128, 128);
     blobTex = new THREE.CanvasTexture(c);
   }
   const m = new THREE.Mesh(
-    new THREE.PlaneGeometry(1.15, 1.15).rotateX(-Math.PI / 2),
+    new THREE.PlaneGeometry(BLOB_SIZE, BLOB_SIZE).rotateX(-Math.PI / 2),
     new THREE.MeshBasicMaterial({ map: blobTex, transparent: true, depthWrite: false }),
   );
   m.position.y = 0.02;
-  m.renderOrder = 1;
+  m.renderOrder = 1; m.userData.noWet = m.userData.noCloudShadow = true;
   return m;
 }
 
-/** The body of last resort (capsulebody.js): a real Avatar over a capsule puppet — labels, gestures, the XR arm
+/** The body of last resort (capsule-body.js): a real Avatar over a capsule puppet — labels, gestures, the XR arm
  *  solver and the wire all work on it. Never throws; never waits on the network (its clips are fetched best-effort). */
-export function makeCapsuleAvatar(id) {
-  const av = new Avatar(id, makeCapsuleVrm(), {});
+export function makeCapsuleAvatar(id, { hidden = false } = {}) {
+  const av = new Avatar(id, makeCapsuleVrm({ grey: hidden }), {});
+  if (hidden) av.plate.setLabel('blocked by you');
   av.isCapsule = true;
-  (async () => {
-    for (const slot of CORE_CLIPS) {
-      try { const clip = await clipFor(av.vrm, slot); if (av._disposed) return;
-        const a = av.mixer.clipAction(clip); a.enabled = true; a.setEffectiveWeight(0); a.play(); av.actions[slot] = a; }
-      catch (e) { console.warn(`capsule clip ${slot} unavailable`, e); }
-    }
-    if (av._disposed) return;
-    av.setClip(av.currentSlot ?? 'idle');
-    av.hydrateClips().catch(() => {});
-  })();
+  av.hydrateClips(CORE_CLIPS).then(() => { if (!av._disposed) av.setClip(av.currentSlot ?? 'idle'); });
   return av;
 }
-export async function makeAvatar(id, libPath, { full = false, urgent = false } = {}) {
+/** `posture` says which clip they're in when the body is ready, so that somebody already sitting doesn't appear standing. */
+export async function makeAvatar(id, libPath, { urgent = false, posture = null } = {}) {
   loadTrack(`avatar:${id}`, `${id} materializing`);
   const work = beginWork(`avatar ${id}`);
   const priority = urgent ? 2 : 1;
   try {
-    const slots = full ? CLIP_SLOTS : CORE_CLIPS;
     work.phase('body');
-    const [vrm] = await Promise.all([loadVRM(libPath, { priority }), ...slots.map(vrmaBytes)]);
+    const [vrm] = await Promise.all([loadVRM(libPath, { priority }), ...CORE_CLIPS.map(vrmaBytes)]);
     const bodyDef = await bodyDefFor(libPath).catch(() => null);
     const bodyRuntime = await bodyRuntimeFor(libPath, (m, e) => report(`${id} ${m}`, e), bodyDef);
     bodyRuntime?.init(vrm);
@@ -1532,19 +1638,21 @@ export async function makeAvatar(id, libPath, { full = false, urgent = false } =
       const anim = byAnimName.get(clipName);
       if (anim) clips[slot] = anim;
     }
+    const now = posture?.();
     if (vrm.humanoid) {
-      for (const slot of slots) {
+      for (const slot of CORE_CLIPS) {
         if (clips[slot]) continue;
         try { clips[slot] = await clipFor(vrm, slot, { priority }); } catch (e) { report(`clip ${slot}`, e); }
       }
+      if (hasFile(now) && !clips[now]) try { clips[now] = await clipFor(vrm, clipFile(now), { priority }); } catch { }   // setClip asks again, and says so
     }
     work.phase('compile');
     if (vrmWarmed(vrm)) {
-      loadNote(`avatar ${id}: compile skipped — pooled body, pipelines already warm`);
+      loadNote(`avatar ${id}`, 'compile skipped — pooled body, pipelines already warm');
     } else {
-      // through the warm conductor (warmqueue.js), mesh by mesh with a frame between: the body's MToon set in one
+      // through the warm conductor (warm-queue.js), mesh by mesh with a frame between: the body's MToon set in one
       // gulp is a compile stall. frustumCulled off defeats the compile walk's culling while the body is detached.
-      await warm(`avatar ${id}`, async () => {
+      await warm(`avatar ${id}`, async (alive) => {
         const meshes = [];
         vrm.scene.traverse((o) => { if (o.isMesh) meshes.push(o); });
         for (const mesh of meshes) {
@@ -1552,14 +1660,14 @@ export async function makeAvatar(id, libPath, { full = false, urgent = false } =
           mesh.frustumCulled = false;
           try { await renderer.compileAsync(mesh, camera, scene).catch(() => {}); }
           finally { mesh.frustumCulled = culled; }
-          await nextFrame();
+          await nextFrame(); alive();
         }
       }, { p: urgent ? P_GATE : undefined });
       markVrmWarmed(vrm);
     }
     const av = new Avatar(id, vrm, clips, { lamps: bodyDef?.def?.lamps !== false });
     av.bodyRuntime = bodyRuntime;
-    if (!full && vrm.humanoid) av.hydrateClips();
+    if (now && Object.hasOwn(clips, now)) av.setClip(now, 0, { fade: 0 });
     return av;
   } finally { loadDone(`avatar:${id}`); work.end(); }
 }

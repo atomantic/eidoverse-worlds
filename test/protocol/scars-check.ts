@@ -7,8 +7,8 @@
 //   bun test/protocol/scars-check.ts --mutants       remove each fix in turn (a copy of those four): its rows must go red; a
 //                                                    no-op control mutation must stay green
 // Rows:
-//   L   a refused request appends nothing (older logs' refused entries are legacy, PROTOCOL §1 request): the values go
-//       to an in-memory ring, a refused write still costs its asker rate, and history never lists a legacy one (L9)
+//   L   a refused request appends nothing (older logs' refused entries are legacy, PROTOCOL §1 request), a refused
+//       write still costs its asker rate, and history never lists a legacy one (L9)
 //   K   look: a viewer sees their own consent table and who touches them; nobody else's
 //   O   sitting is consent, standing up is the exit (scars r8 M1): an edit by someone else that would move a seat
 //       (transform, parent, motion) lands and lets each occupant go; the seat's own reaction or script is the occupant exemption; moving
@@ -28,14 +28,14 @@ import { readLogBytes, appendDurable, putBlobFile } from "../../server/durable.t
 import { custodyAt, modLogAt } from "../../server/custody.ts";
 import { labClock, pinned } from "../gate/clock.ts";
 import { suite } from "../gate/suite.ts";
-import { LAB_CATALOGUE, MODELS as LAB_MODELS } from "../harness/labmodels.js";
+import { LAB_CATALOGUE, MODELS as LAB_MODELS } from "../harness/lab-models.js";
 
 const argv = process.argv.slice(2);
 const opt = (k: string) => { const i = argv.indexOf(`--${k}`); return i >= 0 ? argv[i + 1] : undefined; };
 
 // [name, file under shared/, find, replace, rows]
 const MUTANTS: [string, string, string, string, string[]][] = [
-  ["a refused request is appended", "protocol/authority.js", "    countRefused(w, actor);\n", "    countRefused(w, actor); w.append(actEntry(w, actor, verb, { refused: { code, args } }));\n", ["L1"]],
+  ["a refused request is appended", "protocol/authority.js", "    countRefused(w, actor);\n", "    countRefused(w, actor); w.append(requestEntry(w, actor, verb, { refused: { code, args } }));\n", ["L1"]],
   ["a refused write costs no rate", "protocol/authority.js", "    countRefused(w, actor);\n", "", ["L8"]],
   ["a refusal's rate is forgotten at once", "protocol/authority/gate.js", "  return { acts: acts + refused, says, bytes: bytes + refused * REFUSED_BYTES };", "  return { acts, says, bytes };", ["L8"]],
   ["a refused presence act costs rate", "protocol/authority.js", "    if (PRESENCE_VERBS.has(verb) || (verb", "    if ((verb", ["L8"]],
@@ -44,7 +44,6 @@ const MUTANTS: [string, string, string, string, string[]][] = [
   ["a legacy refused request is the latest act", "protocol/authority/undo.js", " && !isRetiredRefusal(e)) x.lastAct = i;", ") x.lastAct = i;", ["L9"]],
   ["only a rights refusal is retired", "protocol/refusal.js", "typeof e.body?.refused === \"object\" && e.body.refused !== null;", "e.body?.refused?.code === \"rights\";", ["L9"]],
   ["only a refused set is retired", "protocol/refusal.js", "typeof e.body?.refused === \"object\" && e.body.refused !== null;", "typeof e.body?.refused === \"object\" && e.body.refused !== null && e.verb === \"set\";", ["L9"]],
-  ["the refusal ring", "protocol/authority.js", "  ring.push(rec); if (ring.length > REFUSAL_RING) ring.splice(0, ring.length - REFUSAL_RING);", "", ["L3"]],
   ["look shows everyone's table", "protocol/authority/reads.js", "...(id === actor ? { shield: shieldOf(P, id) } : {}),", "shield: shieldOf(P, id),", ["K1"]],
   ["look shows who touches whom", "protocol/authority/reads.js", ".filter(([k, r]) => r.to === id && (id === actor || k === actor)).map(([k]) => k) }));", ".filter(([k, r]) => r.to === id).map(([k]) => k) }));", ["K2"]],
   ["edits unseat no one", "protocol/authority/gate.js", "const vacate = CTX.forking ? [] : vacatesFor(w, st, who, norm);", "const vacate = [];", ["O1", "O2", "O7", "O8"]],
@@ -55,9 +54,9 @@ const MUTANTS: [string, string, string, string, string[]][] = [
   ["entryBy reads a purged cause act", "protocol/authority/rights.js", "if (b === null) return { seq: e.seq, by, rights: null };", "if (b === null) return { seq: e.seq, by, rights: by };", ["Q2"]],
   ["readback ignores the purge index", "protocol/authority/storage.js", "if (purgedSeqs(w).has(seq)) return null;", "", ["Q3"]],
   ["undo's act index reads a purged body", "protocol/authority/undo.js", "const b = x.purged.has(i) ? null : e.body;", "const b = e.body;", ["Q3"]],
-  ["an unregistered refusal code", "protocol/authority/scriptrun.js", "refuse(\"stale\", `${a.id}.${key}", "refuse(\"stale-x\", `${a.id}.${key}", ["G1"]],
+  ["an unregistered refusal code", "protocol/authority/script-run.js", "refuse(\"stale\", `${a.id}.${key}", "refuse(\"stale-x\", `${a.id}.${key}", ["G1"]],
   ["an unregistered single-quoted code on a path the suite never runs", "protocol/authority/gate.js", "export function seniorOwnerOf(w) { const st = w.state(); let best = null, at = Infinity;", "if (globalThis.__never) refuse('zz-unregistered', 'x');\nexport function seniorOwnerOf(w) { const st = w.state(); let best = null, at = Infinity;", ["G1"]],
-  ["a verb without a row", "protocol/verbspec.js", "  inbox: {", "  inbox_gone: {", ["V1"]],
+  ["a verb without a row", "protocol/verb-spec.js", "  inbox: {", "  inbox_gone: {", ["V1"]],
   ["a reserved request is just unknown", "protocol/authority.js", "if (!h && Object.hasOwn(RESERVED_VERBS, verb)) refuse(\"reserved\"", "if (false) refuse(\"reserved\"", ["X4"]],
   ["CONTROL (no-op: must stay green)", "protocol/authority/gate.js", "export function seniorOwnerOf(w) { const st = w.state(); let best = null, at = Infinity;", "export function  seniorOwnerOf(w) { const st = w.state(); let best = null, at = Infinity;", []],
 ];
@@ -111,26 +110,19 @@ const read = (p: string) => fs.readFileSync(path.join(TREE, p), "utf8");
 type Case = { id: string; what: string; run: (s: any) => any; good: (o: any) => boolean };
 const cases: Case[] = [
   // ---------------- L: a refused request appends nothing ----------------
-  { id: "L1", what: "a refused write appends nothing: the asker is answered, the log is unchanged, and the value a participant typed is nowhere in it (only the in-memory ring, L3)", run(s) { cast(s);
+  { id: "L1", what: "a refused write appends nothing: the asker is answered, the log is unchanged, and the value a participant typed is nowhere in it", run(s) { cast(s);
       s.call("olive", "create", { id: "lamp", model: "crate", place: { at: [0, 0] } });
       const n0 = s.entries().length;
       const r = s.call("vic", "set", { id: "lamp", component: "label", value: "my phone is 555-0100" });
       const v = s.call("vic", "zz-no-such-verb", { secret: "555-0100" });
       return { r: code(r), v: code(v), appended: s.entries().length - n0, log: JSON.stringify(s.entries()).includes("555-0100") }; },
     good: (o) => o.r === "rights" && o.v === "unknown-verb" && o.appended === 0 && !o.log },
-  { id: "L3", what: "…the values go to the authority's in-memory ring (never persisted), capped", run(s) { cast(s);
-      s.call("olive", "create", { id: "lamp", model: "crate", place: { at: [0, 0] } });
-      s.call("vic", "set", { id: "lamp", component: "label", value: "hello there" });
-      const ring = D.refusalRing ? D.refusalRing(s.w()) : [];
-      const big = s.call("vic", "set", { id: "lamp", component: "label", value: "x".repeat(5000) }); const ring2 = D.refusalRing ? D.refusalRing(s.w()) : [];
-      return { last: ring.at(-1), bigLen: JSON.stringify(ring2.at(-1) ?? {}).length, reopened: D.refusalRing ? D.refusalRing(s.reopen()).length : -1, big: code(big) }; },
-    good: (o) => o.last?.verb === "set" && o.last?.actor === "vic" && o.last?.code === "rights" && /hello there/.test(o.last?.args ?? "") && o.bigLen < 2600 && o.reopened === 0 },
   { id: "L7", what: "one consent per body, and nothing around it (recut A2, house plan #260 10-20; two gates and two lists, R 10-28): what consent grants lands in presence fields (poseBy, draggedBy, tumble, the reaches a relay caches), and the authority and the relay write them in bodyconsent.js alone, where every path (a request, a script's world.pose, a seat, a stream) is decided first; a write anywhere else in shared/ or server/ is a path around the gates", run() {
       const walk = (d: string): string[] => fs.readdirSync(path.join(TREE, d), { withFileTypes: true }).flatMap((e) => e.isDirectory() ? (e.name === "node_modules" ? [] : walk(path.join(d, e.name))) : /\.(js|ts|mjs)$/.test(e.name) ? [path.join(d, e.name)] : []);
       const WRITE = /\.(poseBy|poseSponsor|draggedBy|dragSponsor|tumble)\s*(=[^=]|\?\?=)|reaches\s*\?\?=|\.reaches\)?\[[^\]]+\]\s*=[^=]/;
       const files = [...walk("shared"), ...walk("server")];
-      const around = files.filter((f) => !f.endsWith(path.join("authority", "bodyconsent.js"))).flatMap((f) => read(f).split("\n").map((l, i) => [f, i + 1, l] as const).filter(([, , l]) => WRITE.test(l) && !/^\s*\/\//.test(l)).map(([f, n]) => `${f}:${n}`));
-      const inside = read("shared/protocol/authority/bodyconsent.js").split("\n").filter((l) => WRITE.test(l)).length;
+      const around = files.filter((f) => !f.endsWith(path.join("authority", "body-consent.js"))).flatMap((f) => read(f).split("\n").map((l, i) => [f, i + 1, l] as const).filter(([, , l]) => WRITE.test(l) && !/^\s*\/\//.test(l)).map(([f, n]) => `${f}:${n}`));
+      const inside = read("shared/protocol/authority/body-consent.js").split("\n").filter((l) => WRITE.test(l)).length;
       return { files: files.length, around, inside }; },
     good: (o) => o.files > 50 && o.around.length === 0 && o.inside >= 4 },
   { id: "L6", what: "a consented pose keeps who posed you (poseBy: the 'who posed me' answer and the revoke read it), never the pose itself: the authority sends no body's pose, so a copy of it was write-only (recut A4, house plan #260 10-20)", run(s) { cast(s);
@@ -264,11 +256,11 @@ const cases: Case[] = [
   { id: "Q1", what: "an owner named the engine's version; its cause act's body is purged (in memory, and as the stored {commitment} stub): the server never restamps it", run(s) { cast(s);
       const OLD = "eidosim@0.9.0";   // a version this server doesn't carry, of an engine it does: restampable unless the owner chose it
       const set = s.call("olive", "set", { id: "@world", component: "physics-engine", value: { engine: OLD } });
-      const actSeq = s.entries().findLastIndex((e: any) => e.kind === "request" && e.verb === "set");
-      const w = s.w(); clock.advance(100); w.append({ kind: "redaction", actor: "system", body: { values: [{ seq: actSeq }] } });
+      const requestSeq = s.entries().findLastIndex((e: any) => e.kind === "request" && e.verb === "set");
+      const w = s.w(); clock.advance(100); w.append({ kind: "redaction", actor: "system", body: { values: [{ seq: requestSeq }] } });
       s.reopen(); s.call("olive", "look", {});
       const restamp1 = s.entries().filter((e: any) => e.verb === "restamp-engine").length;
-      const w2 = s.reopen(); w2.entries[actSeq].body = { commitment: "0".repeat(64) }; s.call("olive", "look", {});
+      const w2 = s.reopen(); w2.entries[requestSeq].body = { commitment: "0".repeat(64) }; s.call("olive", "look", {});
       const restamp2 = s.entries().filter((e: any) => e.verb === "restamp-engine").length;
       const spec = s.w().state().entities["@world"].c["physics-engine"];
       return { set: show(set), restamp1, restamp2, engine: spec.engine }; },
@@ -320,7 +312,7 @@ const cases: Case[] = [
         wearer: /stored in the wearer's log, never the world's/.test(dir), ladder: spec.includes("consent > body owner and grantees > world") || dir.includes("consent > body owner and grantees > world"), b4out: /\*\*B4 [\s\S]{0,120}?taken out\*\*/.test(dir) }; },
     good: (o) => o.bone && o.noRules && o.pointer && o.sealed && !o.moved.length && o.stamped && o.grant && o.wearer && !o.ladder && o.b4out },
   { id: "X4", what: "the names the guard rails use are held: body-owner, edit-grant, avatar-deny reserved in the registry; the request arrive {wearing} refused as reserved; the refusal code body registered", async run(s) { cast(s);
-      const CS = await import(TREE + "shared/protocol/componentspec.js"); const VS = (globalThis as any).__VS; const RC = (globalThis as any).__REG?.REFUSAL_CODES ?? {};
+      const CS = await import(TREE + "shared/protocol/component-spec.js"); const VS = (globalThis as any).__VS; const RC = (globalThis as any).__REG?.REFUSAL_CODES ?? {};
       const arrive = s.call("vic", "arrive", { wearing: { avatar: "x", hash: "sha256:" + "0".repeat(64) } });
       const squat = s.call("olive", "set", { id: "@world", component: "avatar-deny", value: { ids: ["u-x"] } });
       return { comps: ["body-owner", "edit-grant", "avatar-deny"].map((n) => CS.statusOf?.(n) ?? null), arrive: code(arrive), wearing: !!VS?.RESERVED_VERBS?.arrive?.args?.wearing, body: !!RC.body?.reserved, squat: code(squat) }; },
@@ -358,9 +350,9 @@ const cases: Case[] = [
 }
 
 const SUITE = suite("scars-check", { cap: 900 });
-try { (globalThis as any).__REG = await import(TREE + "shared/protocol/refusalcodes.js"); } catch { /* G1 says so */ }
-(globalThis as any).__VS = await import(TREE + "shared/protocol/verbspec.js");
-(globalThis as any).__VC = await import(TREE + "shared/protocol/verbclasses.js");
+try { (globalThis as any).__REG = await import(TREE + "shared/protocol/refusal-codes.js"); } catch { /* G1 says so */ }
+(globalThis as any).__VS = await import(TREE + "shared/protocol/verb-spec.js");
+(globalThis as any).__VC = await import(TREE + "shared/protocol/verb-classes.js");
 for (const c of [...cases.filter((x) => x.id !== "G1"), ...cases.filter((x) => x.id === "G1")]) {   // G1 last: it reads what every other row met
   if (ONLY && !ONLY.includes(c.id)) continue;
   let o: any; try { o = await c.run(session()); } catch (e) { o = { threw: String(e?.stack ?? e).slice(0, 600) }; }

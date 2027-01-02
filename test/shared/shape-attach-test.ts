@@ -4,10 +4,10 @@
 //   usage: BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 bun test/shared/shape-attach-test.ts
 // @ts-nocheck
 import "../harness/fixture-ids.ts";   // fixtures seed the ids they read (R 10-17: writers never choose ids)
-import { scratchWorld } from '../harness/scratchworld.ts';
-import { COMPONENTS, statusOf, pinOf, refsOf, mapRefs, materialize } from '../../shared/protocol/componentspec.js';
+import { scratchWorld } from '../harness/scratch-world.ts';
+import { COMPONENTS, statusOf, pinOf, refsOf, mapRefs, materialize } from '../../shared/protocol/component-spec.js';
 import { legacyHosts, liftHostOps } from '../../tools/import-v1/shapes.js';
-import { evalLookAt } from '../../shared/lookat.js';
+import { evalLookAt } from '../../shared/look-at.js';
 import { toWorld, toLocal } from '../../shared/places.js';
 import { translate } from '../../tools/import-v1/translate-v1.js';
 
@@ -137,7 +137,7 @@ tryRow('MS', () => {
   check('LK1 lock true is taken and stored as true (recut B2: its strength is its setter\'s rank, read at check time)', k.ok && W.state().entities.box.c.lock === true, [k.refused, W.state().entities.box.c.lock]);
   check('LK2 lock is on things only', COMPONENTS.lock.on === 'thing');
   check('FA1 hidden, disabled, clickthrough, openable say false reads as absent', ['hidden', 'disabled', 'clickthrough'].every((n) => /false reads (the same )?as absent/i.test(COMPONENTS[n].help)) && /false reads (the same )?as absent/i.test(COMPONENTS.openable.docs.open + COMPONENTS.openable.docs.locked));
-  const RES = ['anim-clip', 'anim-states', 'camera', 'spring-joint', 'link', 'tags'];   // video was promoted to trial (10-21)
+  const RES = ['anim-clip', 'anim-states', 'camera', 'spring-joint', 'link'];   // video (10-21) and tags (12-28) promoted to trial
   // R 10-27: material left the held names (trial: {node, texture, description?, lit?}; shape-render-test MA rows)
   check('RN1 the held names are registered reserved', RES.every((n) => statusOf(n) === 'reserved'), RES.map((n) => [n, statusOf(n)]));
   check('RN2 …and a write of one is refused as reserved', RES.every((n) => code(W.call('set', { id: 'box', component: n, value: {} })) === 'reserved'));

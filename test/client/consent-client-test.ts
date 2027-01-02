@@ -1,9 +1,9 @@
 // consent-client-test — my body's two gates and two lists (client/lib/player/consent.js, R 10-28) are what the authority decides
 // by, an older stored setting is carried into the gates never wider, and a sync that fails is heard, then retried.
 //   BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 bun test/client/consent-client-test.ts
-// Mutation (must go red): in client/lib/player/consentsync.js drop the `on('hydrated', …)` line, or the timer retry, or the toast.
+// Mutation (must go red): in client/lib/player/consent-sync.js drop the `on('hydrated', …)` line, or the timer retry, or the toast.
 import { setConsent, decide, tableOf, migratePresence, worldGates, DEFAULT_GATES } from '../../shared/protocol/consent.js';
-import { makeConsentSync } from '../../client/lib/player/consentsync.js';
+import { makeConsentSync } from '../../client/lib/player/consent-sync.js';
 
 let pass = 0, fail = 0;
 // the sync's sends are promises with no timer behind them: a few microtask turns settle them (never a wall-clock wait)
@@ -20,7 +20,7 @@ const landed = (from: string, cls: string) => { const P: any = {}; const t = C.b
   return decide(P, from, 'me', cls).mode; };
 
 // 0. (review F2, R 10-28) a fresh client never chose: its sync leaves the authority's lists and the world's default alone.
-// Mutation (must go red): in consentsync.js send a gate whenever held !== want, or unlist every held id the client doesn't name.
+// Mutation (must go red): in consent-sync.js send a gate whenever held !== want, or unlist every held id the client doesn't name.
 /** an authority with Bob blocked by migration and a world default of move off; `send` is the authority's own consent verb */
 const authority = () => { const P: any = { consent: { me: { switch: 'accept', over: { 'u-bob': { shove: { mode: 'deny' } } } } }, consentShape: 3, bodyDefault: { move: false } }; migratePresence(P);
   delete P.consent.me.move;   // as if 'me' never chose a gate, so the world default answers
@@ -41,13 +41,24 @@ const authority = () => { const P: any = { consent: { me: { switch: 'accept', ov
   const removed = C.setListed('u-mig', null); await s.sync();
   check('…and removing it records an unlist and sends it: the authority no longer blocks them, the panel no longer lists them', removed && C.bodyTable().unlist.includes('u-mig') && A.sent.some((a) => a.unlist === 'u-mig') && !tableOf(A.P, 'me').block.includes('u-mig') && !C.listed('block').some((p: any) => p.id === 'u-mig'), JSON.stringify(A.sent)); }
 
+// 0b. hidden in world A, unhidden in world C: no block is left at either's authority (client/lib/hidden.js).
+// Mutation (must go red): in hidden.js setHidden, call setListed(id, on ? 'block' : null, name).
+{ const { CONFIG } = await import('../../client/lib/base.js') as any, H: any = await import('../../client/lib/hidden.js'), at = { A: authority(), C: authority() };
+  const enter = async (w: 'A' | 'C') => { CONFIG.world = w; C.useWorld(w); const s = makeConsentSync({ table: C.bodyTable, send: at[w].send, toast: () => {}, on: () => {}, later: () => {}, held: (C as any).noteHeld, landed: C.landed }); await s.sync(); return s; };
+  const blocks = (w: 'A' | 'C') => tableOf(at[w].P, 'me').block.includes('u-pest'), meet = () => H.metPerson({ id: 'pest', actorId: 'u-pest' });
+  let here = true; H.useIdentities((n: string) => (n === 'pest' && here ? 'u-pest' : null));
+  let s = await enter('A'); meet(); H.setHidden('u-pest', 'hide', true, 'pest'); await s.sync();
+  here = false; s = await enter('C'); await s.sync(); here = true; meet(); await s.sync(); H.setHidden('u-pest', 'hide', false, 'pest'); await s.sync();
+  check('hidden elsewhere, not here yet when I come in, then here and unhidden: on no list here', !blocks('C') && C.listOf('u-pest') === null, JSON.stringify(tableOf(at.C.P, 'me')));
+  s = await enter('A'); check('…nor where I hid them, when I go back', !blocks('A') && C.listOf('u-pest') === null, JSON.stringify(tableOf(at.A.P, 'me'))); C.useWorld(''); }
+
 // 1. the gates and lists, as the authority takes them
 check('a fresh client: Allow being moved on, Allow being posed and touched off (the defaults)', C.gate('move') && !C.gate('touch') && landed('pal', 'shove') === 'allow' && landed('pal', 'pose') === 'deny');
-for (const [g, on, cls, want] of [['move', false, 'shove', 'deny'], ['move', false, 'displace', 'deny'], ['touch', true, 'pose', 'allow'], ['touch', true, 'intimate', 'allow']] as const) {
+for (const [g, on, cls, want] of [['move', false, 'shove', 'deny'], ['move', false, 'displace', 'deny'], ['touch', true, 'pose', 'allow'], ['touch', true, 'intimate', 'deny']] as const) {
   C.setGate(g, on); check(`${g} ${on ? 'on' : 'off'} lands: a stranger's ${cls} is ${want}`, landed('pal', cls) === want, landed('pal', cls)); }
 check('…and touch on never opens move (pose is touch, a shove is move)', landed('pal', 'pose') === 'allow' && landed('pal', 'shove') === 'deny');
 C.setGate('move', false); C.setGate('touch', false);
-check('Always allow: a person on my allow list may, with both switches off', C.setListed('u-wren', 'allow', 'Wren') && landed('u-wren', 'shove') === 'allow' && landed('u-wren', 'pose') === 'allow' && landed('pal', 'pose') === 'deny');
+check('Always allow: a person on my allow list may, with both switches off', C.setListed('u-wren', 'allow', 'Wren') && landed('u-wren', 'shove') === 'allow' && landed('u-wren', 'pose') === 'allow' && landed('u-wren', 'intimate') === 'allow' && landed('pal', 'pose') === 'deny');
 C.setGate('move', true); C.setGate('touch', true);
 check('Never allow: a person on my block list may not, with both switches on', C.setListed('u-wren', 'block', 'Wren') && landed('u-wren', 'shove') === 'deny' && landed('u-wren', 'pose') === 'deny' && landed('pal', 'pose') === 'allow');
 check('…and a person is on one list at a time (block took Wren off allow)', C.listOf('u-wren') === 'block' && C.listed('allow').length === 0 && JSON.stringify(C.listed('block')) === JSON.stringify([{ id: 'u-wren', name: 'Wren' }]));
@@ -57,6 +68,18 @@ check('it is remembered under ew-body-consent, lists and names too', (C.setListe
 // (bot #143) main's keys mirror the gates: a client rolled back to ew-pushable/ew-posable reads the current choice. Mutation (must go red): drop the mirror loop in consent.js save
 check('a gate choice is mirrored to main\'s keys (move off → ew-pushable 0; touch on → ew-posable 1; touch off → 0)', (C.setGate('move', false), store.get('ew-pushable') === '0') && (C.setGate('move', true), store.get('ew-pushable') === '1') && (C.setGate('touch', true), store.get('ew-posable') === '1') && (C.setGate('touch', false), store.get('ew-posable') === '0'), JSON.stringify([store.get('ew-pushable'), store.get('ew-posable')]));
 
+// 1a. who set which bone (shared/posed-by.js): saying no to one person lets go of theirs alone. The bodies' own rows:
+// test/mcpl/other-body-pose-test.ts (an agent), client-check A1b (a browser)
+{ const { makePosedBy } = await import('../../shared/posed-by.js');
+  let kept: any = null; const L = makePosedBy(null, (v: any) => { kept = JSON.parse(JSON.stringify(v)); });
+  const a = [0, 0, 0, 1], b = [0, 0, 1, 0], c = [1, 0, 0, 0], names = (p: any) => Object.keys(p ?? {}).sort().join();
+  const held = { head: a, spine: b, leftHand: c, rightHand: a };
+  L.note('u-wren', { head: a, spine: b }, held); L.note('u-kit', { leftHand: c }, held);
+  const now = { ...held, spine: c };   // I set my spine since, with nothing said to the ledger
+  const back = makePosedBy(kept), r = back.letGo(now, (w: string) => w === 'u-wren');   // over a reload
+  check('saying no to one of two people who posed me drops only the bones that are still as they set them', names(r.pose) === 'leftHand,rightHand,spine' && r.from.join() === 'u-wren', JSON.stringify(r));
+  check('…and nobody denied leaves the pose the same object (nothing to redraw or resend)', back.letGo(now, () => false).pose === now); }
+
 // 1b. an older stored setting (main's two keys, the body switch) is carried into the gates never wider; one that can't carry is told once
 const was = (kv: Record<string, string>) => C.readStored((k: string) => kv[k] ?? null);
 const g2 = (s: any) => `${(s.move ?? true) ? 'move' : '-'}/${(s.touch ?? false) ? 'touch' : '-'}`;   // never chosen shows as the defaults
@@ -64,10 +87,10 @@ for (const [kv, want, why] of [
   [{ 'ew-body-switch': 'refuse' }, '-/-', 'switch refuse → both off'],
   [{ 'ew-body-switch': 'ask' }, '-/-', 'switch ask → both off (F3, R 10-28 16:02: ask was no until yes)'],
   [{ 'ew-body-switch': 'accept' }, 'move/-', 'switch accept → Move on, Touch its default (off)'],
-  [{ 'ew-body-switch': 'accept', 'ew-posable': '1' }, 'move/-', 'switch accept with main\'s posable on → Touch off (posable was posing only; Allow being posed and touched is touch and intimate too)'],
+  [{ 'ew-body-switch': 'accept', 'ew-posable': '1' }, 'move/-', 'switch accept with main\'s posable on → Touch off (posable was posing only; Allow being posed and touched is touch too)'],
   [{ 'ew-body-switch': 'refuse', 'ew-posable': '1', 'ew-pushable': '1' }, '-/-', 'switch refuse beats main\'s on keys: an opt-out is never lost'],
   [{ 'ew-pushable': '0' }, '-/-', 'main pushable off → Move off'],
-  [{ 'ew-posable': '1' }, 'move/-', 'main posable on → Touch off (never wider: main\'s posable never opened touch or intimate)'],
+  [{ 'ew-posable': '1' }, 'move/-', 'main posable on → Touch off (never wider: main\'s posable never opened touch)'],
   [{ 'ew-pushable': '0', 'ew-posable': '1' }, '-/-', 'main pushable off, posable on → Move off, Touch off'],
   [{ 'ew-pushable': '1' }, 'move/-', 'main pushable on → Move on (as main: shove and drag), Touch its default'],
   [{}, 'move/-', 'nothing stored → the defaults'],
@@ -77,7 +100,7 @@ check('migration: a key never present is a gate never chosen (main posable alone
 check('migration carries no lists from the old keys (the switch kept per-person answers only at the authority)', JSON.stringify(was({ 'ew-body-switch': 'accept' }).allow) === '{}');
 // (fixF) main's posable '1' can't carry over (wider), so the person is told once, in plain words, and how to turn it on
 { const words = (C as any).TOUCH_NOTICE ?? '';
-  check('the notice says the old setting could not carry over, why, and where Allow being posed and touched is', /allow posing/.test(words) && /couldn't carry over/.test(words) && /intimate/.test(words) && /Settings ▸ body/.test(words) && /Allow being posed and touched/.test(words), words);
+  check('the notice says the old setting could not carry over, why, and where Allow being posed and touched is', /allow posing/.test(words) && /couldn't carry over/.test(words) && /lets people touch you/.test(words) && /Settings ▸ Body/.test(words) && /Allow being posed and touched/.test(words), words);
   check('migration: a notice is due only where main\'s posable on was not carried (not for switch refuse, not for posable off, not for nothing stored)', was({ 'ew-posable': '1' }).notice === true && was({ 'ew-body-switch': 'accept', 'ew-posable': '1' }).notice === true
     && !was({ 'ew-body-switch': 'refuse', 'ew-posable': '1' }).notice && !was({ 'ew-posable': '0' }).notice && !was({}).notice && !was({ 'ew-body-switch': 'accept' }).notice);
   const saved = store.get('ew-body-consent'); store.clear(); store.set('ew-posable', '1');
@@ -91,7 +114,15 @@ check('migration carries no lists from the old keys (the switch kept per-person 
   const M4 = await import('../../client/lib/player/consent.js?fixF=unseen2');   // a reload before anything took the notice
   check('…a notice not yet taken survives a reload (said once, never zero times)', M4.takeNotice?.() === words && M3 !== M4, store.get('ew-body-consent'));
   store.clear(); if (saved) store.set('ew-body-consent', saved); }
-{ const src = await Bun.file(new URL('../../client/lib/player/localbody.js', import.meta.url)).text();
+// touch used to open intimate places to everybody: whoever chose touch on before 12-27 is told once what changed, and nobody else
+{ const saved = store.get('ew-body-consent'), page = async (kv: Record<string, string>, tag: string) => { store.clear(); for (const [k, v] of Object.entries(kv)) store.set(k, v); return import(`../../client/lib/player/consent.js?intimate=${tag}`); };
+  const on = { 'ew-body-consent': '{"v":4,"touch":true,"allow":{},"block":{}}' }, A = await page(on, 'a'), first = A.takeNotice(), again = A.takeNotice();
+  const A2 = await import('../../client/lib/player/consent.js?intimate=a2'), off = await page({ 'ew-body-consent': '{"v":4,"touch":false,"allow":{},"block":{}}' }, 'b'), fresh = await page({}, 'c');
+  const offSaid = off.takeNotice(), freshSaid = fresh.takeNotice(); fresh.setGate('touch', true); const later = await import('../../client/lib/player/consent.js?intimate=c2');
+  check('somebody with touch on is told once that intimate places are now for people they always allow; not again after a reload, nor with touch off, nor who turns it on from now on', first === A.INTIMATE_NOTICE && /intimate/.test(first) && /always allow/.test(first)
+    && again === null && A2.takeNotice() === null && A2.gate('touch') && offSaid === null && freshSaid === null && later.takeNotice() === null, JSON.stringify([first, again, offSaid, freshSaid]));
+  store.clear(); if (saved) store.set('ew-body-consent', saved); }
+{ const src = await Bun.file(new URL('../../client/lib/player/local-body.js', import.meta.url)).text();
   check('…and the page says it: localbody takes the notice at start and toasts it (not on a renderer)', /if \(!\(CONFIG\.renderer \|\| CONFIG\.spectate\)\) \{ const told = takeNotice\(\); if \(told\) toast\(told,/.test(src)); }
 
 // 2. a refused sync is heard (toast) and retried: on the next hydration, and on a timer before that
@@ -143,16 +174,18 @@ const run = async (reply: (n: number) => any, want = T({ move: false })) => {
   await s.sync(); check('a bodiless client sends nothing', sent.length === 0); }
 
 // 3. (house review of #260, client/lib I1) an act the authority delivered ({type: 'body', kind, spec}: the body verb, which
-// my lists and gates allowed) is APPLIED to my body: it becomes the puppet message localbody.js applies.
-// Mutation (must go red): in bodyact.js bodyActAsPuppet return null for every kind.
+// my lists and gates allowed) is APPLIED to my body: it becomes the puppet message local-body.js applies.
+// Mutation (must go red): in body-act.js bodyActAsPuppet return null for every kind.
 {
-  const { bodyActAsPuppet, reachRefusedWords } = await import('../../client/lib/player/bodyact.js');
+  const { bodyActAsPuppet, reachRefusedWords } = await import('../../client/lib/player/body-act.js');
   // (12-13) a browser's own refused reach was never said to it: now it is, by name, with the rule and this browser's key
   const said = reachRefusedWords?.({ type: 'reach-refused', to: 'u-wren', class: 'touch', code: 'consent', why: "u-wren isn't taking touch right now", fix: 'x' }, () => 'Wren', 'Ctrl K');
   // …built here, never from the server's text: an old server's cool-down named my own actor id, and an unknown name isn't an id
   const old = reachRefusedWords?.({ type: 'reach-refused', to: 'u-wren', class: 'touch', code: 'cool-down', why: 'u-me is on a cool-down for touch', fix: 'this lifts by itself' }, () => null, 'Ctrl K');
   check('my refused reach is said to me: by name, then the rule with my own key (never their state, never a raw id or a cool-down)',
     said === "your hand toward Wren wasn't shown to anyone: Wren isn't taking touch right now. Touch is opt-in here. Opt in with Settings ▸ Body, or search 'touch' (Ctrl K)." && old === said.replace(/Wren/g, 'someone'), `${said} | ${old}`);
+  const other = [[{ type: 'reach-revoked', by: 'u-wren' }, true], [{ type: 'reach-refused', to: 'u-wren', code: 'out-of-range', why: 'Wren is 9.0 m away' }, false]].map(([m, had]: any) => reachRefusedWords(m, () => 'Wren', 'Ctrl K', had));
+  check('…and any other no says its own cause, never consent', JSON.stringify(other) === JSON.stringify(["your hand toward Wren isn't shown any more: Wren let go of it", "your hand toward Wren wasn't shown to anyone: Wren is 9.0 m away"]), other.join(' | '));
   const q = [0, 0, 0.38, 0.92];
   const pose = bodyActAsPuppet({ type: 'body', from: 'u-wren', kind: 'pose', cls: 'pose', consent: 'allowed', spec: { head: q } });
   check('a delivered pose (spec: bones) is a replacing puppet pose', JSON.stringify(pose) === JSON.stringify({ pose: { head: q }, merge: false }), JSON.stringify(pose));
@@ -224,12 +257,12 @@ const run = async (reply: (n: number) => any, want = T({ move: false })) => {
 // review delta-260 L-F: a block's 30 days are said where the lists are (Settings ▸ body, and the toast when I block someone)
 { const fs = await import('node:fs'), w = String((C as any).BLOCK_FOLLOW_WORDS ?? '');
   check('L-F the panel and the toast say a block follows into other worlds for 30 days', /30 days/.test(w) && C.BLOCK_FOLLOW_MS === 30 * 86_400_000
-    && /BLOCK_FOLLOW_WORDS/.test(fs.readFileSync(new URL('../../client/lib/ui/consentpanel.js', import.meta.url), 'utf8')) && /BLOCK_FOLLOW_WORDS/.test(fs.readFileSync(new URL('../../client/lib/ui/people.js', import.meta.url), 'utf8')), w); }
+    && /BLOCK_FOLLOW_WORDS/.test(fs.readFileSync(new URL('../../client/lib/ui/consent-panel.js', import.meta.url), 'utf8')) && /BLOCK_FOLLOW_WORDS/.test(fs.readFileSync(new URL('../../client/lib/ui/people.js', import.meta.url), 'utf8')), w); }
 
 // review 1.3: the switches show the gate in force: mine, else the authority's read (my table's, else the world's body-default), else the built-in
 { store.clear(); const G = await import('../../client/lib/player/consent.js?gates=world');
   const P: any = { consent: Object.create(null), bodyDefault: { touch: true } };
-  const send = async (_: string, a: any) => Object.keys(a).length ? setConsent(P, 'me', a) : { ok: true, table: tableOf(P, 'me'), world: { ...DEFAULT_GATES, ...worldGates(P.bodyDefault) } };   // bodyconsent.js's read
+  const send = async (_: string, a: any) => Object.keys(a).length ? setConsent(P, 'me', a) : { ok: true, table: tableOf(P, 'me'), world: { ...DEFAULT_GATES, ...worldGates(P.bodyDefault) } };   // body-consent.js's read
   const s = makeConsentSync({ table: G.bodyTable, send, toast: () => {}, on: () => {}, later: () => {}, held: G.noteHeld, landed: G.landed });
   check('1.3 before any read, a never-chosen Allow being posed and touched shows the built-in (off)', !G.gate('touch'));
   await s.sync();

@@ -96,19 +96,9 @@ export function normalizeContactTags(raw) {
 }
 
 /**
- * Normalize one authored contact point spec from glTF `extras.eidoverse.contacts` (or per-node `contact`).
- *
- * Public asset schema (unknown fields such as future `shape`, `sense`, or `pressure` are ignored):
- * - Anchor: `bone` (VRM humanoid bone name) or `node` (glTF node name; implicit on node-level `contact`), else root.
- * - `offset`: `[x, y, z]` metres in anchor local frame (default `[0, 0, 0]`, finite, `<= 20 m`).
- * - `normal`: `[x, y, z]` outward surface normal (default `[0, 1, 0]`, normalized).
- * - `radius`: receiver sphere radius in metres (clamped to `[MIN_RECEIVER_RADIUS, MAX_RECEIVER_RADIUS]`).
- * - `tier`: `'social' | 'familiar' | 'intimate'` (omitted/unrecognized fails closed to `'intimate'`).
- *   A tier is the author's default label; the wearer's gates decide, and a wearer may override a tier on a body they wear.
- * - `tags`: string[] (known built-in VRChat-aligned body-part tags plus author-defined tags).
- *
- * Internal landmark raycast hints (`from`, `toward`, `along`, `extendFrom`, `atBone`, `fallbackOffset`) are reserved for
- * the built-in 27 `CONTACT_POINTS` only and are ignored in authored glTF assets.
+ * Normalize one authored glTF contact spec (`extras.eidoverse.contacts` or per-node `contact`).
+ * Anchor: `bone`, `node` (or implicit node), else root; `offset` (<= 20 m), `normal`, `radius` (clamped), `tags`.
+ * Missing/unknown `tier` fails closed to `'intimate'` (wearer gates decide); internal raycast hints are ignored.
  */
 export function normalizeContactSpec(raw, { defaultNode = null, defaultNodeIndex = undefined } = {}) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
@@ -137,14 +127,17 @@ export function normalizeContactSpec(raw, { defaultNode = null, defaultNodeIndex
 }
 
 /** @typedef {{name: string, pts: number[][], radius: number, cls: 'touch'|'intimate'}} ContactReceiver */
-/** @typedef {{humanoid: boolean, receivers: ContactReceiver[], meshBox?: {min: number[], max: number[]} | null}} BodyBounds */
+/** @typedef {{humanoid: boolean, receivers: ContactReceiver[], meshBox?: {min: number[], max: number[]} | null, height?: number, top?: number, ownClips?: boolean, unread?: boolean}} BodyBounds
+ *  `height`: a humanoid's height by its bones; `top`: the top of what is drawn (hair, ears, a hat), never below it, and at most twice
+ *  it: a packed or centimetre file's raw numbers can say far more. */
 
 const clampNum = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 
 /** Fail-closed body extent covering the full body clamp: returned when a body asset file exists on disk
- *  but fails to parse, so coordinate gating refuses touches anywhere in the clamp instead of failing open. */
+ *  but fails to parse, so a coordinate anywhere in the clamp counts as intimate (`unread`) instead of failing open. */
 export const FAIL_CLOSED_BODY_BOUNDS = Object.freeze({
   humanoid: false,
+  unread: true,
   receivers: Object.freeze([]),
   meshBox: Object.freeze({
     min: Object.freeze([-MAX_CONTACT_EXTENT_M, MIN_CONTACT_Y_M, -MAX_CONTACT_EXTENT_M]),
@@ -314,19 +307,10 @@ export function boundsFallbackContacts(gltf, meshBounds = undefined) {
   return out;
 }
 
-/**
- * Parse a body's advertised contact points from its glTF JSON (`asset.extras.eidoverse.contacts`
- * and/or per-node `nodes[i].extras.eidoverse.contact(s)`).
- *
- * Merge rules:
- * - Humanoid VRMs start with the 27 default `CONTACT_POINTS`; declared entries override defaults and
- *   explicit `null` hides a default.
- * - Non-humanoid GLBs use only their declared entries, or fall back to root/bounds `{ center, top, front, back }`
- *   when none are declared.
- * - Declared points with no `tier` fail closed to `'intimate'`.
- *
- * @returns {Record<string, ContactPoint>}
- */
+/** Parse advertised contacts from `asset.extras.eidoverse.contacts` and per-node `contact(s)`.
+ *  Humanoids start from `CONTACT_POINTS` (declared entries override, `null` hides); non-humanoids fall back
+ *  to bounds `{ center, top, front, back }` if none declared. Missing `tier` fails closed to `'intimate'`.
+ *  @returns {Record<string, ContactPoint>} */
 export function contactsFromGltf(gltf, { meshBounds = undefined } = {}) {
   const humanoid = !!(gltf && typeof gltf === 'object' && humanBones(gltf));
   /** @type {Array<[string, ContactPoint | null]>} */
@@ -382,11 +366,8 @@ const receiverRadius = (spec) => (typeof spec?.radius === 'number' && Number.isF
   ? clampNum(spec.radius, MIN_RECEIVER_RADIUS, MAX_RECEIVER_RADIUS)
   : DEFAULT_RECEIVER_RADIUS);
 
-/** Parse both a body's advertised contacts and its browser-frame contact receivers from glTF JSON in one pass.
- *  Requires `anchorCtx` (from `shared/rig.js:contactAnchorCtxForGltf` / `makeContactAnchorCtx`) so there is a single
- *  headless-rig frame implementation across server and MCPL. Coordinate hits are clamped to the body box at query time
- *  in `pointClass()`, and radii are clamped to `<= 0.35 m`. Non-humanoids always keep their clamped `meshBox` (or core
- *  cylinder fallback when meshless) alongside declared receivers.
+/** Parse advertised contacts and browser-frame receivers from glTF JSON in one pass using `anchorCtx`
+ *  from `shared/rig.js`. Non-humanoids keep their clamped `meshBox` alongside declared receivers.
  *  @returns {{ contacts: Record<string, ContactPoint>, bounds: BodyBounds | null }} */
 export function bodyProfileFromGltf(gltf, anchorCtx, { strict = anchorCtx?.strict ?? true } = {}) {
   if (!anchorCtx || typeof anchorCtx.localToWorld !== 'function') {
@@ -409,6 +390,13 @@ export function bodyProfileFromGltf(gltf, anchorCtx, { strict = anchorCtx?.stric
   /** @type {ContactReceiver[]} */
   const receivers = [];
   for (const [name, spec] of Object.entries(contacts)) {
+    // where a point that isn't on the body itself is, in the body's frame at rest (server/reach-gate.ts `touched`). A standard point on
+    // an arm or a leg is left out: it is wherever that limb is
+    const spot = spec && (spec.how === 'declared' || !/^(left|right)/.test(spec.bone ?? '')) ? contactAnchorPosition(spec, anchorCtx)?.at : null;
+    if (spot && !(humanoid && Math.hypot(spot[0], spot[2]) <= 0.3)) {
+      const tip = contactAnchorPosition({ ...spec, offset: (spec.offset ?? [0, 0, 0]).map((v, i) => v + (spec.normal?.[i] ?? 0)) }, anchorCtx)?.at;
+      spec.at = spot; spec.out = normVec3(tip?.map((v, i) => v - spot[i])) ?? [0, 0, 0];   // the way a standoff goes
+    }
     const include = spec?.how === 'declared' || (!humanoid && spec?.how === 'bounds');
     if (!include) continue;
     if (!spec.bone && !spec.node && spec.nodeIndex === undefined && !fin3(spec.offset)) continue;
@@ -446,11 +434,13 @@ export function bodyProfileFromGltf(gltf, anchorCtx, { strict = anchorCtx?.stric
   const meshBox = !humanoid && scene.meshBounds
     ? { min: scene.meshBounds.min.slice(), max: scene.meshBounds.max.slice() }
     : null;
-  const bounds = (humanoid && receivers.length === 0) ? null : { humanoid, receivers, ...(meshBox ? { meshBox } : {}) };
+  const height = (humanoid && (anchorCtx.stature?.() || (scene.meshBounds?.max[1] > 4 ? Math.min(8, scene.meshBounds.max[1]) : 0))) || null;
+  const ownClips = Object.keys(gltf?.asset?.extras?.eidoverse?.body?.clips ?? {}).length > 0;   // its idle may be anything
+  const bounds = (humanoid && receivers.length === 0 && !height && !ownClips) ? null
+    : { humanoid, receivers, ...(ownClips ? { ownClips } : {}), ...(meshBox ? { meshBox } : {}), ...(height ? { height, top: Math.min(Math.max(height, scene.meshBounds?.max[1] ?? 0), 2 * height) } : {}) };
   return { contacts, bounds };
 }
 
-/** Return point names from `specs` whose tags intersect any requested tag. */
 export function contactsMatchingTags(specs, tags) {
   const want = new Set(normalizeContactTags(tags));
   if (!want.size || !specs) return [];

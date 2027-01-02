@@ -1,14 +1,6 @@
 // Used outside this repo: Orrery's avatar push runs this file by path; move it only together with Orrery.
-// glb2vrm — turn a rigged humanoid GLB (Tripo-style skeleton) into a VRM 1.0 avatar the client can wear.
-// VRM 1.0 is glTF + a VRMC_vrm extension, so this edits the JSON chunk in place (normalizing rewrites the BIN's inverse bind matrices). Three transformations:
-//  1. T-pose: Tripo exports A-pose; rest joints are rotated while inverse bind matrices are kept, so the mesh follows.
-//  2. Scale: a uniform scale baked on the Armature (an ancestor of every skin joint).
-//  3. Facing: VRM avatars face +Z; forward is measured from foot→toe and a yaw baked on the Armature if needed.
-// Usage:
-//   bun tools/glb2vrm.ts input.glb --name cosplay [--height 1.65] [--head-pitch -20] [--out path]
-//   bun tools/glb2vrm.ts <input.glb or input.vrm> --measure   # just report pose/facing (a Tripo rig, or a VRM 1.0)
-// Bone names are Tripo's (Hip/Pelvis/Spine01/L_Upperarm/...). Another generator needs more than TRIPO_MAP: the forward
-// measure, T-pose chains and head pitch below name Tripo bones directly.
+// glb2vrm — convert a Tripo-rigged humanoid GLB to VRM 1.0 (T-pose, scale, +Z facing; Tripo bone names are hardcoded).
+// Usage: bun tools/glb2vrm.ts <in.glb> --name <name> [--height 1.65] [--head-pitch -20] [--out path]  |  <in.glb|vrm> --measure
 
 import * as THREE from "../client/node_modules/three/src/Three.js";
 import { resolve, join, basename } from "node:path";
@@ -185,7 +177,7 @@ const TRIPO_MAP: Record<string, string> = {
 };
 
 // Finger bones are optional (many rigs have none), so they live outside the fail-fast TRIPO_MAP; a missing one is skipped.
-// ammodoll.js asks for these exact joints for finger physics. Tripo's *0 is the metacarpal: VRM has a slot for the
+// ammo-ragdoll.js asks for these exact joints for finger physics. Tripo's *0 is the metacarpal: VRM has a slot for the
 // thumb's only, so Index0/Middle0/Ring0/Pinky0 stay unmapped and Index1 is the proximal. VRM says "Little" for "Pinky".
 const TRIPO_DIGITS: Record<string, string> = (() => {
   const m: Record<string, string> = {};

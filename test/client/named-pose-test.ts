@@ -1,7 +1,7 @@
-// named-pose-test: every registered pose name (plus a synthetic one on the wire rows) through every owner and reader; shared/wingpresence.js.
+// named-pose-test: every registered pose name (plus a synthetic one on the wire rows) through every owner and reader; shared/wing-presence.js.
 // Run: BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 bun test/client/named-pose-test.ts (the browser parts re-run this file with --part, for their own mocks)
 import { noWorldUrl } from "../harness/no-world.ts";
-import { FOLD_RELEASED, WING_NAMES } from "../../shared/flightbody.js";
+import { FOLD_RELEASED, WING_NAMES } from "../../shared/flight-body.js";
 import { join } from "node:path";
 import { helloOf } from "../../shared/protocol/hello.js";
 
@@ -9,7 +9,7 @@ const part = process.argv.includes("--part") ? process.argv[process.argv.indexOf
 const { mkCheck } = await import("../harness/harness.ts");
 const { until: waitUntil } = await import("../gate/wait.ts");
 const { check, tally } = mkCheck();
-const WP: any = await import("../../shared/wingpresence.js");
+const WP: any = await import("../../shared/wing-presence.js");
 const { WINGS_FOLDED, MAX_NAMED_POSES, POSE_NAME_RE, cleanPoses, foldedIn, wingFoldPresence, applyWingFoldPresence, applyOwnedWingFold } = WP;
 const eq = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const SYNTHETIC = "held-synthetic";   // a valid name no owner strikes: the wire must carry it like any other
@@ -57,12 +57,12 @@ async function wirePart() {
   const { WorldAgent } = await import("../../mcpl/agent.ts");
   ({ handleTool } = await import("../../mcpl/tools.ts"));
   const { scratchSequencer } = await import("../harness/harness.ts");
-  const { fixture, postureFixture } = await import("../fixtures/body-fixture.ts");
+  const { fixture, glbOf, postureFixture } = await import("../fixtures/body-fixture.ts");
   const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
 
   console.log("\nREGISTRY");
-  const { ANIM_MODES } = await import("../../mcpl/tools.ts");
+  const { ANIM_MODES } = await import("../../shared/anim-modes.js");
   const known = Object.entries(ANIM_MODES).filter(([, m]) => m === "hold").map(([n]) => n);   // a named pose is the door's held anim
   check("every pose the door holds by name has a row here", known.length > 0 && eq([...known].sort(), REGISTERED.map((r) => r.name).sort()), JSON.stringify(known));
   for (const n of WIRE_NAMES) check(`${n}: a name in the wire grammar`, POSE_NAME_RE.test(n));
@@ -105,6 +105,7 @@ async function wirePart() {
   { const st: any = { pos: { y: 0, set() {} } }, pose = { head: [0, 0, 0, 1] };
     require("../../client/lib/player/restore.js").restoreMyBody({ p: [0, 0, 0], yaw: 0, clip: "idle", pose }, { myState: st, setCamYaw() {}, setPosture() {}, holdHeightUntilSolid() {}, setFolded() {} });
     check("a restore's enacted pose is put back on my body", st.pose === pose, JSON.stringify(st.pose)); }
+  camViewRows();
   // restore.js is pure, so its one wire is main.js handing net.js's onRestore to it, with every dep it destructures
   // (whole-line comments dropped first: a commented-out call must not stand in for the live one, bot #391 33)
   { const src: string = require("node:fs").readFileSync(join(import.meta.dir, "..", "..", "client", "main.js"), "utf8").replace(/^\s*\/\/.*$/gm, "");
@@ -157,7 +158,10 @@ async function wirePart() {
   mkdirSync(join(lib, "defs/animations"), { recursive: true });
   writeFileSync(join(lib, "fixtures/idle.vrma"), postureFixture("idle"));
   writeFileSync(join(lib, "defs/animations/idle.json"), JSON.stringify({ vrma: "fixtures/idle.vrma" }));
-  writeFileSync(join(lib, "fixtures/body.vrm"), fixture());
+  // the body's file has the wings: an agent reads its bones from it, and a body found to have none lets a held fold go
+  const winged = JSON.parse(fixture().subarray(20).toString());
+  for (const name of WING_BONES) winged.nodes[0].children.push(winged.nodes.push({ name }) - 1);
+  writeFileSync(join(lib, "fixtures/body.vrm"), glbOf(winged));
   const AVATAR = "fixtures/body.vrm", WORLD = "pose-test";
   const h = await scratchSequencer("named-pose", { worlds: [WORLD], serverEnv: { EIDOVERSE_DIR: lib, DEFS_DIR: join(lib, "defs"), SKIP_OPT_SWEEP: "1", TRUST_NAMES: "1" }, portFrom: 9640 });
   const WS = h.BASE.replace("http", "ws") + "/ws";
@@ -220,8 +224,6 @@ async function wirePart() {
     console.log("\nTHE HEADLESS OWNER (every registered name)");
     for (const r of REGISTERED) {
       const owner: any = await agent(`headless-${r.name}`);
-      owner.bodyBoneNames = ["Hip", "Spine02", "Head", ...WING_BONES];
-      owner.loadBodyBones = async () => owner.bodyBoneNames;
       owner.myRights = { role: "basic", fly: false };
       await r.headless.strike(owner);
       owner.tick();
@@ -233,11 +235,11 @@ async function wirePart() {
       owner.close();
       await settle(() => !peer.people.has(owner.name), `${r.name} headless gone`);
       const again: any = await agent(owner.name);
-      check(`${r.name}: a headless reconnect restores its own held pose`, r.headless.held(again));
+      await again.loadBodyBones();   // the restore began this read; its end is when a fold the body can't hold would go
+      check(`${r.name}: a headless reconnect restores its own held pose, and keeps it once its body is read`, r.headless.held(again));
       again.tick();
       await settle(() => sampleOf(peer, again.name)?.poses?.includes(r.name), `${r.name} after reconnect`);
       check(`${r.name}: …and its next tick still carries it`, sampleOf(peer, again.name).poses.includes(r.name));
-      again.bodyBoneNames = owner.bodyBoneNames; again.loadBodyBones = owner.loadBodyBones;
       await r.headless.release(again);
       again.tick();
       await settle(() => eq(sampleOf(peer, again.name)?.poses, []), `${r.name} headless release`);
@@ -251,6 +253,19 @@ async function wirePart() {
   }
 
   for (const p of ["browser-owner", "remote"]) await child(p);
+}
+
+/** A refresh keeps the camera (client/lib/player/cam-view.js): once, for the same world, on a reload only. */
+function camViewRows() {
+  const { keepCamView, takeCamView } = require("../../client/lib/player/cam-view.js");
+  const box = new Map<string, string>(); let gone = () => {};
+  const win: any = { sessionStorage: { getItem: (k: string) => box.get(k) ?? null, setItem: (k: string, v: string) => box.set(k, v), removeItem: (k: string) => box.delete(k) }, addEventListener: (_: string, fn: () => void) => { gone = fn; } };
+  const view = { yaw: 1, pitch: 0.7, dist: 9 }, take = (world: string, isReload = true) => takeCamView({ world, win, isReload: () => isReload });
+  keepCamView({ world: () => "a", camView: () => view, win });
+  gone(); const kept = take("a"); check("a refresh gives the camera back as it was", kept?.yaw === 1 && kept?.pitch === 0.7 && kept?.dist === 9, JSON.stringify(kept));
+  check("…once", take("a") === null);
+  gone(); check("…not in another world", take("b") === null);
+  gone(); check("…not on an arrival that is no reload", take("a", false) === null);
 }
 
 /** client/main.js's onRestore body (client/lib/player/restore.js restoreMyBody), run against stubs; calls setFolded. */
@@ -279,7 +294,7 @@ async function child(p: string) {
 async function browserOwnerPart() {
   const { GlobalRegistrator } = await import("@happy-dom/global-registrator");
   GlobalRegistrator.register();
-  globalThis.fetch = (async () => new Response("[]")) as any;   // mybody.js's roster read
+  globalThis.fetch = (async () => new Response("[]")) as any;   // my-body.js's roster read
   const { mock } = await import("bun:test");
   const THREE = await import("../../client/node_modules/three/build/three.module.js");
   const TSL = await import("../../client/node_modules/three/build/three.tsl.js");
@@ -303,15 +318,15 @@ async function browserOwnerPart() {
   mock.module(base + "terrain.js", () => ({ heightAt: () => 0, setWaterField() {}, rainSurfaceAt: () => 0 }));
   mock.module(base + "colliders.js", () => ({ resolveColliders: () => 0, lastBlockedTop: () => 0, findSeat: () => null, raySegment: () => null, bodyRoom: () => ({ inside: false, room: true }),
     frameOf: () => null, lastContacts: () => [], colliders: new Map() }));
-  mock.module(base + "arrivalhold.js", () => ({ heightHeld: () => false, heldFloor: () => null, holdHeightUntilSolid() {}, releaseHeightHold() {} }));   // the arrival hold reads the models realizer, which is not under test
+  mock.module(base + "arrival-hold.js", () => ({ heightHeld: () => false, heldFloor: () => null, holdHeightUntilSolid() {}, releaseHeightHold() {} }));   // the arrival hold reads the models realizer, which is not under test
   mock.module(base + "assets.js", () => ({ forgetBytes() {}, primeFiles: async () => {} }));
   mock.module(base + "world.js", () => ({ avatarMounts: new Map() }));
   mock.module(base + "state.js", () => ({ state: { st: { entities: {}, roles: {}, recentChat: [] }, lastSeq: -1, hydrated: false }, hydrate() {}, applyView() {}, reset() {}, onWorldChange: () => () => {} }));
   mock.module(base + "render/scheduler.js", () => ({ pending: new Map(), P: {} }));
   mock.module(base + "player/remotes.js", () => ({ remotes: new Map(), ensureRemote: async () => null, dropRemote: () => null, pushPose() {}, noteServerTime() {}, noteSpeaking() {} }));
-  mock.module(base + "player/reachnet.js", () => ({ myReachBag: () => undefined }));
+  mock.module(base + "player/reach-net.js", () => ({ myReachBag: () => undefined }));
   mock.module(base + "ui/chat.js", () => ({ chat: {}, logChat() {}, noteTyping() {}, noteHistoryContext() {}, async resyncChatAfter() {}, moderatorHeader: (w) => `From a moderator of world ‹${w}›, not from Eidoverse` }));
-  mock.module(base + "avatar/fp_view.js", () => ({ resolveFirstPersonAnchor: () => null, FP_FORWARD: 0, FP_EYE_LIFT: 0, FP_GAZE_AHEAD: 0, FP_GAZE_DROP: 0, composeFirstPerson() {}, poseFirstPersonCamera() {} }));
+  mock.module(base + "avatar/fp-view.js", () => ({ resolveFirstPersonAnchor: () => null, FP_FORWARD: 0, FP_EYE_LIFT: 0, FP_GAZE_AHEAD: 0, FP_GAZE_DROP: 0, composeFirstPerson() {}, poseFirstPersonCamera() {} }));
   mock.module(base + "boot.js", () => ({ markPhase() {}, refuseBoot() {}, waitBoot() {} }));
   const { html } = await import(base + "ui/markup.js");
   mock.module(base + "ui/ui.js", () => ({ isOverlayOpen: () => false, flashHint: (s: any) => hints.push(String(s)), toast() {}, html }));
@@ -321,14 +336,13 @@ async function browserOwnerPart() {
   mock.module(base + "avatar/avatar.js", () => ({ makeAvatar: async () => body(WING_BONES) }));
   const stamped: any[] = [];   // contributeThumbnail's calls: the avatar rank's stamp at a switch (the call site; avatar-stamp-test holds the stamp)
   mock.module(base + "avatar/avatar-thumbnail.js", () => ({ contributeThumbnail: (...a: any[]) => { stamped.push(a); } }));
-  mock.module(base + "render/materials.js", () => ({ applyOwnBodyShadow: async () => {} }));
-  let onSwitch: any = null;   // catalog.js's switch seam, as it is: one handler, mybody.js's
+  let onSwitch: any = null;   // catalog.js's switch seam, as it is: one handler, my-body.js's
   const catalog = { setMyAvatarPath() {}, wireAvatarSwitch(fn: any) { onSwitch = fn; }, switchAvatar: (p: string, n: string) => onSwitch?.(p, n) };
   mock.module(base + "edit/catalog.js", () => catalog);
 
   const controller: any = await import("../../client/lib/player/controller.js");
   const netmod: any = await import("../../client/lib/net.js");
-  const mybody: any = await import("../../client/lib/player/mybody.js");
+  const mybody: any = await import("../../client/lib/player/my-body.js");
   let owner: any = body(WING_BONES);
   controller.setMeHook(() => owner);
   controller.setRightsHook(() => ({ role: "basic", can: [] }));
@@ -353,7 +367,7 @@ async function browserOwnerPart() {
     check(`${r.name}: releasing it publishes an explicit empty list`, !r.browser.held() && eq(off?.poses, []), JSON.stringify(off?.poses));
   }
 
-  console.log("\nSWAPPED BODIES (client/lib/player/mybody.js, every registered name)");
+  console.log("\nSWAPPED BODIES (client/lib/player/my-body.js, every registered name)");
   for (const r of REGISTERED) {
     r.browser.toggle();
     const first = body(WING_BONES); mybody.setMe(first); owner = first;
@@ -467,10 +481,10 @@ async function remotePart() {
   const camera = new THREE.PerspectiveCamera();
   const avatar = () => ({ root: new THREE.Object3D(), wingsFolded: false, dispose() {}, resetTransients() {}, setTyping() {}, playAnimation() {},
     setClip() {}, setPose() {}, clearPose() {}, setLimp() {}, playOnce() {}, setGazeTarget() {}, update() {}, setSeatApprox() {} });
-  for (const m of ["assets", "world", "ui/chat", "avatar/fp_view", "boot", "ui/ui", "xr/xrbody"]) mock.module(`${lib}${m}.js`, () => stubs);
+  for (const m of ["assets", "world", "ui/chat", "avatar/fp-view", "boot", "ui/ui", "xr/xr-body"]) mock.module(`${lib}${m}.js`, () => stubs);
   mock.module(`${lib}core.js`, () => ({ ...stubs, camera }));
   mock.module(`${lib}avatar/avatar.js`, () => ({ ...stubs, makeAvatar: async () => avatar(), makeCapsuleAvatar: () => avatar() }));
-  mock.module(`${lib}avatar/occupybody.js`, () => ({ releaseOccupied() {},
+  mock.module(`${lib}avatar/occupy-body.js`, () => ({ releaseOccupied() {},
     driveOccupied: () => ({ pos: new THREE.Vector3(), q: new THREE.Quaternion(), clip: "sitchair", sw: { seatState: "ok", host: "chair", slot: "seat" } }) }));
   const { remotes, ensureRemote, pushPose, updateRemotes } = await import("../../client/lib/player/remotes.js") as any;
   let t = 1000;

@@ -1,31 +1,34 @@
 import { keyFromVersion, negotiate, lodFromVersion } from '../../shared/ktx2.js';
-import { tierOf, askFor } from './render/lod_policy.js';
-import { awaitBodyGate, bodyGateArmed, bodyGateOpen } from './render/bodygate.js';
+import { tierOf, askFor } from './render/lod-policy.js';
+import { awaitBodyGate, bodyGateArmed, bodyGateOpen } from './render/body-gate.js';
 const BODY_FIRST = CONFIG.params.get('bodyfirst') !== '0';
 import { THREE, renderer, camera, scene } from './core.js';
 import { report, bus, CONFIG } from './base.js';
 import { versionReady } from './version.js';
 import { textureAnisotropy, statedAnisotropy } from './render/anisotropy.js';
+import { gatherDeviceInputs, graphicsMemoryLimit } from './render/device-class.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
 import { VRMLoaderPlugin, VRMMetaLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
 import { MToonMaterialLoaderPlugin } from '@pixiv/three-vrm-materials-mtoon';
 import { MToonNodeMaterial } from '@pixiv/three-vrm-materials-mtoon/nodes';
-import { parsePoseAnimation, retargetPoseAnimation } from './avatar/poseclips.js';
-import { CLIP_SLOTS, CLIP_FILES, CLIP_SPEED } from '../../shared/clipdefs.js';
-export { CLIP_SLOTS, CLIP_FILES, CLIP_SPEED } from '../../shared/clipdefs.js';
+import { parsePoseAnimation, retargetPoseAnimation } from './avatar/pose-clips.js';
+import { CLIP_SLOTS, CLIP_FILES, CLIP_SPEED } from '../../shared/clip-defs.js';
+export { CLIP_SLOTS, CLIP_FILES, CLIP_SPEED } from '../../shared/clip-defs.js';
+import { cullAsOneBody } from './avatar/body-bounds.js';
 import { clone as skeletonClone } from 'three/addons/utils/SkeletonUtils.js';
-import { beginWork, enqueue, nextFrame, loadNote } from './render/loadwork.js';
-import { warm } from './render/warmqueue.js';
+import { beginWork, enqueue, nextFrame, loadNote } from './render/load-work.js';
+import { warm } from './render/warm-queue.js';
+import { lightFeatures } from './render/light-features.js';
 import { prepareObject } from './render/materials.js';
 import { registerFoliage } from './vegetation/foliage.js';
 import { setKeeper, discardNow } from './render/discard.js';
-import { markDrawBatchSource } from './render/draw_batches.js';
+import { markDrawBatchSource } from './render/draw-batches.js';
 import { libRelOf, modelWord } from '../../shared/eido.js';
 import { contactsFromGltf, bodyHalfWidthFromGltf } from '../../shared/contact.js';
-import { bodyTagsFromGltf } from '../../shared/bodytags.js';
-import { rigPosesOf } from '../../shared/rigposes.js';
+import { bodyTagsFromGltf } from '../../shared/body-tags.js';
+import { rigPosesOf } from '../../shared/rig-poses.js';
 
 const loads = new Map();
 const bytes = { done: 0, total: 0 };
@@ -144,7 +147,7 @@ export function resolveLoadRequest(libPath, tier = 'full') {
   const ask = askFor({ libPath: libRelOf(libPath), key: ktx2Key, capable: !!ktx2.workerConfig, recipe: lodRecipe, tier });
   return { url: ask.url, tier: ask.tier, glbKey: ask.tier === 'lod' ? `${libPath}#lod` : libPath };
 }
-/** GPU memory against the proto budget — the policy's "device pressure". */
+/** Graphics memory against this device's limit: the policy's "device pressure". */
 export const gpuPressure = () => (renderer.info?.memory?.total ?? 0) / GPU_BUDGET;
 async function negotiated(path, eligible) {
   const key = eligible && ktx2.workerConfig ? await ktx2KeyReady : null;
@@ -186,6 +189,12 @@ function textureUploadBytes(t) {
   if (!w || !h) return 4 * 1024 * 1024;
   return w * h * 4 * (t.generateMipmaps === false ? 1 : 1.33);
 }
+/** three r186 counts every compressed texture as 1 byte, so no limit on them could act. r188 counts them (mrdoob/three.js#35291). */
+export function countCompressed(info) {
+  const plain = info?._getTextureMemorySize;
+  if (plain) info._getTextureMemorySize = (t, ...rest) => (t.isCompressedTexture ? textureUploadBytes(t) : plain.call(info, t, ...rest));
+}
+countCompressed(renderer.info);
 async function primeTextures(obj, work) {
   let spent = 0;
   const aniso = textureAnisotropy(renderer);
@@ -229,7 +238,7 @@ export async function loadVRM(libPath, { priority = 1 } = {}) {
   const t0 = performance.now();
   const pooled = takePooledVrm(libPath);
   if (pooled) {
-    loadNote(`vrm ${libPath.split('/').pop()}: pool-hit — ${Math.round(performance.now() - t0)}ms`);
+    loadNote(`vrm ${libPath.split('/').pop()}`, `pool-hit — ${Math.round(performance.now() - t0)}ms`);
     return pooled;
   }
   const work = beginWork(`vrm ${libPath.split('/').pop()}`);
@@ -290,9 +299,10 @@ export async function loadVRM(libPath, { priority = 1 } = {}) {
       await work.yield();
       work.phase('skeleton');
       let hasSkinned = false;
-      vrm.scene.traverse((o) => { if (o.isSkinnedMesh) { hasSkinned = true; o.frustumCulled = false; } });
+      vrm.scene.traverse((o) => { if (o.isSkinnedMesh) { hasSkinned = true; o.frustumCulled = false; } });   // cullAsOneBody, below
       if (hasSkinned) VRMUtils.combineSkeletons(vrm.scene);
       if (isVrm) VRMUtils.rotateVRM0(vrm);
+      cullAsOneBody(vrm.scene, renderer);
       prepareObject(vrm.scene, { kind: 'body' });
       await work.yield();
       work.phase('textures');
@@ -408,7 +418,7 @@ export const libLabels = new Map();
 export const modelName = (model) => modelWord(model, (m) => libLabels.get(m) ?? null);
 
 const glbCache = new Map();
-export async function loadGLB(libPath, { tier = 'full' } = {}) {
+export async function loadGLB(libPath, { tier = 'full', beforeCompile = null } = {}) {
   await negotiationReady;
   const req = resolveLoadRequest(libPath, tier);
   tier = req.tier;
@@ -452,32 +462,36 @@ export async function loadGLB(libPath, { tier = 'full' } = {}) {
   const obj = skeletonClone(proto);
   keepWhenDropped(obj, glbKey);
   registerFoliage(obj);
-  // all three compile paths go through the warm conductor (warmqueue.js): a bare compileAsync starves rAF
-  if (compiledLibs.has(glbKey)) {
-    await warm(`compile ${short}`, () => renderer.compileAsync(obj, camera, scene).catch(() => {}));
-    return obj;
-  }
-  if (!libCompiles.has(glbKey)) {
+  const meshesNow = () => { const list = []; obj.traverse((o) => { if (o.isMesh) list.push(o); }); return list; };
+  const plain = meshesNow().map((m) => m.material);
+  beforeCompile?.(obj);
+  const meshes = meshesNow(), dressed = meshes.length !== plain.length || meshes.some((m, i) => m.material !== plain[i]);
+  if (dressed) dressedClones.add(obj);
+  // every compile goes through the warm conductor (warm-queue.js): a bare compileAsync starves rAF
+  const compile = (roots) => warm(`compile ${short}`, async (alive) => {
+    let t0 = performance.now();
+    for (const root of roots) {
+      if (performance.now() - t0 >= 4) { await nextFrame(); alive(); t0 = performance.now(); }
+      const culled = []; root.traverse((o) => { if (o.isMesh && o.frustumCulled) culled.push(o); });
+      for (const m of culled) m.frustumCulled = false;   // three skips what is out of view, and looks before its first await
+      const made = renderer.compileAsync(root, camera, scene).catch(() => {});
+      for (const m of culled) m.frustumCulled = true;
+      await made;
+    }
+  });
+  if (dressed) { await compile([obj]); return obj; }
+  // an undressed copy shares the pipelines of the first (kept alive by the keeper): one compiles, the rest wait for that one
+  // and look again, as the lights may have changed meanwhile
+  for (let key; compiledLibs.get(glbKey)?.key !== (key = compileStateKey());) {
+    if (libCompiles.has(glbKey)) { await libCompiles.get(glbKey); continue; }
     loadTrack(`compile:${glbKey}`, `⚙ ${short}`);
-    const p = warm(`compile ${short}`, async () => {
-      const meshes = [];
-      obj.traverse((o) => { if (o.isMesh) meshes.push(o); });
-      for (const mesh of meshes) {
-        const culled = mesh.frustumCulled;
-        mesh.frustumCulled = false;
-        try { await renderer.compileAsync(mesh, camera, scene).catch(() => {}); }
-        finally { mesh.frustumCulled = culled; }
-        await nextFrame();
-      }
-    })
-      .then(() => compiledLibs.add(glbKey))
+    const p = compile(meshes)
+      .then(() => { compiledLibs.set(glbKey, { key, holder: obj }); })
       .finally(() => { libCompiles.delete(glbKey); loadDone(`compile:${glbKey}`); });
     libCompiles.set(glbKey, p);
     await p;
-    return obj;
+    break;
   }
-  await libCompiles.get(glbKey).catch(() => {});
-  await warm(`compile ${short}`, () => renderer.compileAsync(obj, camera, scene).catch(() => {}));
   return obj;
   } finally {
     const n = (loadsInFlight.get(glbKey) ?? 1) - 1;
@@ -513,11 +527,19 @@ export function keepWhenDropped(obj, key) {
 }
 setKeeper((root) => {
   const key = keyOf.get(root);
-  if (key === undefined || !drawn.has(root) || (!String(key).startsWith('@') && !glbCache.has(key))) return false;
+  const rec = key !== undefined ? compiledLibs.get(key) : null;
+  if (!drawn.has(root)) {
+    if (rec?.holder === root) compiledLibs.delete(key);   // the copy that compiled went undrawn: its pipelines go with it
+    return false;
+  }
+  if (key === undefined || (!String(key).startsWith('@') && !glbCache.has(key))) return false;
   const was = parked.get(key);
   if (was === root) return true;
   parked.set(key, root);
-  if (was) discardNow(was);
+  if (was) {
+    if (rec?.holder === was) { if (dressedClones.has(root)) compiledLibs.delete(key); else rec.holder = root; }
+    discardNow(was);
+  }
   return true;
 });
 export const parkedCount = () => parked.size;
@@ -525,7 +547,13 @@ export const parkedClones = () => parked.values();
 export const isParked = (o) => [...parked.values()].includes(o);
 export const wasDrawn = (o) => drawn.has(o);
 
-const compiledLibs = new Set();
+const dressedClones = new WeakSet();
+const compiledLibs = new Map();   // glbKey → { key: compileStateKey, holder: Object3D holding the plain pipelines }
+/** What of the scene a lit program's name depends on: when it changes, a model compiles again. */
+const compileStateKey = () => [
+  scene.environment?.uuid, scene.environmentNode?.id, scene.fogNode?.id, renderer.shadowMap?.enabled, renderer.shadowMap?.type,
+  [...lightFeatures].sort(), (scene.children ?? []).filter((c) => c.isLight).map((c) => c.type + c.castShadow),
+].join('|');
 const libCompiles = new Map();
 const loadsInFlight = new Map();
 
@@ -535,7 +563,8 @@ export function releaseGLB(lib) {
   const n = (libRefs.get(lib) ?? 0) - 1;
   if (n <= 0) libRefs.delete(lib); else libRefs.set(lib, n);
 }
-const GPU_BUDGET = 1_500_000_000;
+// ?gpumb=250 tries another device's limit here
+const GPU_BUDGET = (+CONFIG.params.get('gpumb') || graphicsMemoryLimit(gatherDeviceInputs(renderer))) * 1e6;
 export async function evictIdleProtos() {
   if ((renderer.info?.memory?.total ?? 0) < GPU_BUDGET) return 0;
   let evicted = 0;
@@ -577,8 +606,9 @@ export const protoStats = () => ({
 });
 
 const vrmaCache = new Map();
+const fileOf = (slot) => (Object.hasOwn(CLIP_FILES, slot) ? CLIP_FILES[slot] : slot);
 const vrmaSha = new Map();
-export function vrmaShaLoaded(slot) { return vrmaSha.get(slot) ?? null; }
+export function vrmaShaLoaded(file) { return vrmaSha.get(file) ?? null; }
 // ?v=<mtime> from /animations: the only invalidation reaching caches we don't control
 // lazy: a top-level fetch would gate the module graph
 let clipRoster = null;
@@ -593,24 +623,28 @@ function clipPath(file) {
   return clipRoster.then((m) => m.get(file) ?? `eidoverse/assets/animations/${file}.vrma`);
 }
 
+// by file, not by slot: fly and soar are one file
 export function vrmaBytes(slot) {
-  if (!vrmaCache.has(slot)) {
-    const p = clipPath(CLIP_FILES[slot] ?? slot).then((rel) => fetchBytes(`/library/${rel}`));
-    vrmaCache.set(slot, p);
+  const file = fileOf(slot);
+  if (!vrmaCache.has(file)) {
+    const p = clipPath(file).then((rel) => fetchBytes(`/library/${rel}`));
+    vrmaCache.set(file, p);
+    p.catch(() => vrmaCache.delete(file));   // the next ask tries again
     p.then(async (buf) => {
       const d = await crypto.subtle.digest('SHA-256', buf);
-      vrmaSha.set(slot, [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join(''));
+      vrmaSha.set(file, [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join(''));
     }).catch(() => { });
   }
-  return vrmaCache.get(slot);
+  return vrmaCache.get(file);
 }
 
 const vrmaAnimCache = new Map();
 function vrmaAnimation(slot, priority = 1) {
-  if (!vrmaAnimCache.has(slot)) {
+  const file = fileOf(slot);
+  if (!vrmaAnimCache.has(file)) {
     const p = (async () => {
-      const buf = await vrmaBytes(slot);
-      const work = beginWork(`vrma ${slot}`);
+      const buf = await vrmaBytes(file);
+      const work = beginWork(`vrma ${file}`);
       try {
         work.phase('queued');
         return await enqueue(async () => {
@@ -619,31 +653,31 @@ function vrmaAnimation(slot, priority = 1) {
         }, { lane: 'cpu', priority });
       } finally { work.end(); }
     })();
-    p.catch(() => vrmaAnimCache.delete(slot));
-    vrmaAnimCache.set(slot, p);
+    p.catch(() => vrmaAnimCache.delete(file));
+    vrmaAnimCache.set(file, p);
   }
-  return vrmaAnimCache.get(slot);
+  return vrmaAnimCache.get(file);
 }
 
 export async function clipFor(vrm, slot, { priority = 1 } = {}) {
   return retargetPoseAnimation(await vrmaAnimation(slot, priority), vrm);
 }
 
+/** A flat colour with a little noise in it. `userData.paint(hex)` gives it another colour with the same noise. */
 export function noiseTexture(hex, scale = 0.22) {
   const c = document.createElement('canvas');
   c.width = c.height = 64;
   const ctx = c.getContext('2d');
-  const base = new THREE.Color(hex);
+  const base = new THREE.Color();
   const img = ctx.createImageData(64, 64);
-  for (let i = 0; i < 64 * 64; i++) {
-    const n = 1 - scale + Math.random() * scale * 2;
-    img.data[i * 4] = Math.min(255, base.r * 255 * n);
-    img.data[i * 4 + 1] = Math.min(255, base.g * 255 * n);
-    img.data[i * 4 + 2] = Math.min(255, base.b * 255 * n);
-    img.data[i * 4 + 3] = 255;
-  }
-  ctx.putImageData(img, 0, 0);
+  const noise = Float32Array.from({ length: 64 * 64 }, () => 1 - scale + Math.random() * scale * 2);
   const tex = new THREE.CanvasTexture(c);
+  tex.userData.paint = (colour) => {
+    base.set(colour);
+    noise.forEach((n, i) => { for (const [k, v] of [base.r, base.g, base.b].entries()) img.data[i * 4 + k] = Math.min(255, v * 255 * n); img.data[i * 4 + 3] = 255; });
+    ctx.putImageData(img, 0, 0); tex.needsUpdate = true;
+  };
+  tex.userData.paint(hex);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
   return tex;

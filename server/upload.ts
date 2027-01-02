@@ -1,33 +1,36 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, readdirSync, statSync, statfsSync, rmSync, unlinkSync } from "node:fs";
-import { addressOf } from "./peer.ts";
+import { addressOf } from "./client-address.ts";
 import { bearerOf, principalStillHolds, queryTokenOf, type ResolvedCaller } from "./caller.ts";
-import { doorFor, entryFor } from "./access.ts";
+import { accessInfoFor, entryFor } from "./access.ts";
 import { isPortosResidentToken, portosResidentAccount } from "./portos-resident.ts";
 import { directoryFor } from "./directory.ts";
 import { isOwner } from "../shared/protocol/roles.js";
 import { join, basename, dirname, relative } from "node:path";
 import { JOIN_TOKEN, UPLOAD_CAP, IMAGE_CAP, ROOT, OPT_DIR, PATCH_DIR, STORE_MIN, LIBRARY_DIR, SKIP_OPT_SWEEP, OPT_MEM_BUDGET_MB, OPT_COST_FACTOR, optChildTimeoutMs, optStopGraceMs, WORLDS_DIR } from "./config.ts";
+import { libraryDiskPath, listLibraryFiles } from "./extras-layout.ts";
 import { isStoreOriginal, ktx2VariantPath, lodVariantPath, storeShadowsMissing, verdictStands, freshOver, diskIdentity, sourceSidecar, recordedSource, sameIdentity, verdictMarker, readVerdict, KTX2_RECIPE, LOD_RECIPE } from "./store-variants.ts";
 import { worldCaller } from "./auth.ts";
 import { worlds } from "./world.ts";
-import { atomicWrite } from "./fsutil.ts";
+import { atomicWrite } from "./fs-util.ts";
 import { storeNew, mkdirDurable, replaceDurable, syncFile, syncDir } from "./durable.ts";
 import { ingestHeightmap } from "./heightmap.ts";
+import { decodeBake, MAX_BYTES } from "../shared/gi-bake.js";
+import { decodeLightmap, MAX_BYTES as MAX_LIGHTMAP_BYTES } from "../shared/gi-lightmap.js";
 import { readCappedBytes } from "./request-body.ts";
-import { checkFile } from "./buildcheck-queue.ts";
+import { checkFile } from "./build-check-queue.ts";
 import { envNumber } from "./limits.ts";
 import { sha256Bytes } from "../shared/protocol/hash.js";
 import { avatarDefs } from "./defs.ts";
-import { resolveLibFile } from "./libfile.ts";
-import { bodyProfileForAvatarPath } from "./vrmheight.ts";
-import { bodyTagsFromGltf } from "../shared/bodytags.js";
-import { ipBucketKey } from "./clientlog.ts";
-import { disposable } from "./disposable.ts";
+import { resolveLibFile } from "./lib-file.ts";
+import { bodyProfileForAvatarPath } from "./vrm-height.ts";
+import { bodyTagsFromGltf } from "../shared/body-tags.js";
+import { ipBucketKey } from "./client-log.ts";
+import { killFirstOnOom } from "./oom-killable.ts";
 
 type UploadSrv = { requestIP(req: Request): { address: string } | null };
 
 /** Uploads a minute for one uploader: the identity an upload stands on (a person's sign-in, an agent's bearer), or, when
- *  it proves none (an open server's anonymous upload, the door key everyone shares), the address it comes from. */
+ *  it proves none (an open server's anonymous upload, the join token everyone shares), the address it comes from. */
 export const UPLOADS_PER_MINUTE = 30;
 const uploadWin = new Map<string, { t: number; n: number }>();
 /** What the store may take. perDayBytes (UPLOAD_MB_PER_DAY, default 2000): the bytes one uploader may store in a day
@@ -115,8 +118,8 @@ const lastRebuild = new Map<string, number>();
 export function rebuildAsset(rel: string): { queued: string[]; cooldownS?: number; busy?: boolean } | null {
   if (!/^(eidoverse\/assets\/models\/[^/]+|store\/[^/]+)\.glb$/.test(rel) || rel.includes("..")) return null;
   const store = rel.startsWith("store/");
-  const src = store ? join(OPT_DIR, rel) : join(LIBRARY_DIR, rel);
-  if (!isStoreOriginal(basename(rel))) return null;
+  const src = store ? join(OPT_DIR, rel) : libraryDiskPath(LIBRARY_DIR, rel);
+  if (!src || !isStoreOriginal(basename(rel))) return null;
   if (!existsSync(src)) return null;
   const dests = store
     ? { "--ktx2": ktx2VariantPath(src), "--lod": lodVariantPath(src) }
@@ -183,7 +186,7 @@ async function pumpOptimize() {
       const cmd = [...(opt && !viaBun ? [opt] : [process.execPath, "run", opt || join(ROOT, "server", "optimize.ts")]), ...(mode ? [mode] : []), src, dest];
       let proc: ReturnType<typeof Bun.spawn>;
       try {
-        proc = Bun.spawn(disposable(cmd), { stdin: "pipe", stdout: "pipe", stderr: "pipe", env: { ...process.env, OPT_PARENT_PIPE: "1" } });
+        proc = Bun.spawn(killFirstOnOom(cmd), { stdin: "pipe", stdout: "pipe", stderr: "pipe", env: { ...process.env, OPT_PARENT_PIPE: "1" } });
       } catch (e) {
         console.error(`[optimize] cannot spawn the optimizer (${String(e).split("\n")[0]}) — nothing marked`);
         optQueue.length = 0; break;
@@ -284,15 +287,10 @@ export function sweepLibrary() {
   if (ktx2Skip) return;
   const items: OptItem[] = [];
   const seen = new Set<string>();
-  const walk = (base: string, dir: string, exts: string[], mode: OptItem["mode"]) => {
-    if (!existsSync(dir)) return;
-    for (const e of readdirSync(dir, { withFileTypes: true })) {
-      const p = join(dir, e.name);
-      if (e.isDirectory()) { walk(base, p, exts, mode); continue; }
-      const ext = exts.find((x) => e.name.toLowerCase().endsWith(x));
-      if (!ext) continue;
-      if (e.name.endsWith(`.ktx2${ext}`)) continue;
-      const rel = relative(base, p);
+  const sweepDir = (base: string, relDir: string, exts: string[], mode: OptItem["mode"]) => {
+    for (const { rel, file: p } of listLibraryFiles(base, relDir, { maxDepth: 6 })) {
+      const ext = exts.find((x) => rel.toLowerCase().endsWith(x));
+      if (!ext || rel.endsWith(`.ktx2${ext}`)) continue;
       if (seen.has(`${mode}:${rel}`)) continue;
       seen.add(`${mode}:${rel}`);
       const dest = join(OPT_DIR, mode === "--ktx2-img" ? `${rel}.ktx2` : mode === "--lod" ? lodVariantPath(rel) : `${rel}.ktx2${ext}`);
@@ -303,13 +301,13 @@ export function sweepLibrary() {
       items.push({ src: p, dest, mode });
     }
   };
-  walk(LIBRARY_DIR, join(LIBRARY_DIR, "eidoverse", "assets", "models"), [".glb"], "--ktx2");
-  walk(LIBRARY_DIR, join(LIBRARY_DIR, "eidoverse", "assets", "models"), [".glb"], "--lod");
-  walk(OPT_DIR, join(OPT_DIR, "eidoverse", "assets", "vrms"), [".vrm"], "--ktx2-vrm");
-  walk(LIBRARY_DIR, join(LIBRARY_DIR, "eidoverse", "assets", "vrms"), [".vrm"], "--ktx2-vrm");
-  walk(LIBRARY_DIR, join(LIBRARY_DIR, "eidoverse", "assets", "grass"), [".png"], "--ktx2-img");
-  walk(LIBRARY_DIR, join(LIBRARY_DIR, "eidoverse", "assets", "sky"), [".png", ".jpg", ".jpeg"], "--ktx2-img");
-  walk(LIBRARY_DIR, join(LIBRARY_DIR, "eidoverse", "assets", "particle_textures"), [".png"], "--ktx2-img");
+  sweepDir(LIBRARY_DIR, "eidoverse/assets/models", [".glb"], "--ktx2");
+  sweepDir(LIBRARY_DIR, "eidoverse/assets/models", [".glb"], "--lod");
+  sweepDir(OPT_DIR, "eidoverse/assets/vrms", [".vrm"], "--ktx2-vrm");
+  sweepDir(LIBRARY_DIR, "eidoverse/assets/vrms", [".vrm"], "--ktx2-vrm");
+  sweepDir(LIBRARY_DIR, "eidoverse/assets/grass", [".png"], "--ktx2-img");
+  sweepDir(LIBRARY_DIR, "eidoverse/assets/sky", [".png", ".jpg", ".jpeg"], "--ktx2-img");
+  sweepDir(LIBRARY_DIR, "eidoverse/assets/particle_textures", [".png"], "--ktx2-img");
   if (!items.length) return;
   console.log(`[ktx2] boot sweep: ${items.length} library asset(s) queued for variants`);
   optQueue.push(...items);
@@ -410,8 +408,8 @@ function residentUploader(req: Request, url: URL, token: string): string | null 
   const actor = portosResidentAccount(token, world);
   if (!actor) return null;
   const actorId = directoryFor(WORLDS_DIR).idOfSub(actor.account);
-  const door = actorId ? doorFor(world) : null;
-  if (!door || !isOwner(door.wc[`roles:${actorId}`]) || entryFor(door, { account: actor.account, actorId }, "embody")) return null;
+  const door = actorId ? accessInfoFor(world) : null;
+  if (!door || !isOwner(door.worldComp[`roles:${actorId}`]) || entryFor(door, { account: actor.account, actorId }, "embody")) return null;
   return actor.account;
 }
 async function uploadBy(req: Request, url: URL, srv: UploadSrv, opts?: { importScript?: string }): Promise<Response> {
@@ -430,10 +428,10 @@ async function uploadBy(req: Request, url: URL, srv: UploadSrv, opts?: { importS
   const resolveUploadCaller = () => resident ? residentCaller() : worldCaller({ req, url }, UPLOAD_CALLER_POLICY);
   const first = resolveUploadCaller(), stoodOn = first.principal;
   if ((resident || JOIN_TOKEN) && !stoodOn)
-    return new Response("sign in, or bring the door key (token required)", { status: 401 });
+    return new Response("sign in, or bring the join token (token required)", { status: 401 });
   const upAgent = first.enrolledAgent ?? first.aid1?.slug ?? null;
   const upPerson = first.session?.name ?? null;
-  const upBy = (upPerson ?? url.searchParams.get("by") ?? upAgent ?? "?").slice(0, 64);
+  const upBy = (upPerson ?? upAgent ?? url.searchParams.get("by") ?? "?").slice(0, 64);
   const uploader = stoodOn && stoodOn !== "key" && !first.key ? stoodOn : `address:${ipBucketKey(addressOf(req, srv))}`;
   const confirmRefusal = (after: string) => new Response(
     stoodOn!.startsWith("person:")
@@ -457,7 +455,9 @@ async function uploadBy(req: Request, url: URL, srv: UploadSrv, opts?: { importS
   const dayRefused = () => { const wait = Math.max(1, Math.ceil((DAY_MS - (Date.now() - day.t)) / 1000));
     return new Response(`upload limit (${Math.round(uploadBudget.perDayBytes / 1e6)} MB a day) reached; try again in ${Math.ceil(wait / 3600)}h`, { status: 429, headers: { "retry-after": String(wait) } }); };
   if (uploadBudget.perDayBytes > 0 && day.bytes + stated > uploadBudget.perDayBytes) return dayRefused();
-  const body = await readCappedBytes(req, UPLOAD_CAP);
+  const bakeCap = url.searchParams.get("as") === "gi-bake" ? Math.min(MAX_BYTES, UPLOAD_CAP) : url.searchParams.get("as") === "gi-lightmap" ? Math.min(MAX_LIGHTMAP_BYTES, UPLOAD_CAP) : null;
+  const body = await readCappedBytes(req, bakeCap ?? UPLOAD_CAP);
+  if (body === null && bakeCap !== null) return new Response(`baked light too large (${bakeCap} bytes at most)`, { status: 413 });
   if (body === null) return new Response(`too large (${UPLOAD_CAP / 1e6}MB cap)`, { status: 413 });
   if (uploadBudget.perDayBytes > 0 && day.bytes + body.length > uploadBudget.perDayBytes) return dayRefused();
   if (diskNearlyFull(body.length)) return diskFull();
@@ -498,6 +498,17 @@ async function uploadBy(req: Request, url: URL, srv: UploadSrv, opts?: { importS
     if (hfresh) charge();
     console.log(`[upload] heightmap ${r.grid} (${r.w}×${r.h}, ${r.bits}-bit) by ${upBy}`);
     return new Response(JSON.stringify(r), { headers: { "content-type": "application/json" } });
+  }
+  // a gi-volume's stored bake (shared/gi-bake.js; docs/design/STORED-GI-BAKE.md) and the lightmap one names (shared/gi-lightmap.js):
+  // read whole and checked before it is kept
+  if (bakeCap !== null) {
+    const map = url.searchParams.get("as") === "gi-lightmap" ? decodeLightmap(body) : null, bake = map ? null : decodeBake(body), error = map?.error ?? bake?.error;
+    if (error) return new Response(`not stored: ${error}`, { status: 415 });
+    const hex = sha256Bytes(body), rel = `store/gi/${hex.slice(0, 16)}.gi`;
+    mkdirDurable(join(OPT_DIR, "store", "gi"));
+    if (storeNew(join(OPT_DIR, rel), body)) charge();
+    console.log(`[upload] ${map ? `lightmap ${rel} (${map.width}×${map.height}, ${map.meshes!.length} meshes` : `baked light ${rel} (${bake!.counts!.join("×")} probes`}, ${(body.length / 1e3).toFixed(0)}KB) by ${upBy}`);
+    return new Response(JSON.stringify({ bake: `sha256:${hex}` }), { headers: { "content-type": "application/json" } });
   }
   if (url.searchParams.get("as") === "audio") {
     const kind = sniffAudio(body);
@@ -576,7 +587,7 @@ async function uploadBy(req: Request, url: URL, srv: UploadSrv, opts?: { importS
         const spawnArgs = [process.execPath, "run", opts?.importScript ?? join(ROOT, "tools/assets/import-tripo-avatar.ts"),
           tmpIn, "--name", name, "--out", OPT_DIR];
         if (process.env.EW_AVATAR_DONOR) spawnArgs.push("--donor", process.env.EW_AVATAR_DONOR);
-        const proc = Bun.spawn(disposable(spawnArgs), { cwd: ROOT, stdout: "pipe", stderr: "pipe" });
+        const proc = Bun.spawn(killFirstOnOom(spawnArgs), { cwd: ROOT, stdout: "pipe", stderr: "pipe" });
         killer = setTimeout(() => proc.kill(), 300_000);
         const code = await proc.exited;
         clearTimeout(killer); killer = null;
@@ -654,9 +665,15 @@ async function uploadBy(req: Request, url: URL, srv: UploadSrv, opts?: { importS
     let man: Record<string, { name?: string; by: string; ts: number; catalog?: false }> = {};
     try { if (existsSync(mp)) man = JSON.parse(readFileSync(mp, "utf8")); } catch { }
     const prev = man[hash];
-    if (forCatalog) man[hash] = { ...(upName ? { name: upName } : prev?.name ? { name: prev.name } : {}), by: upBy, ts: Date.now() };
-    else if (fresh) man[hash] = { ...(upName ? { name: upName } : {}), by: upBy, ts: Date.now(), catalog: false };
-    else { listed = prev?.catalog !== false; if (prev && !prev.name && upName) prev.name = upName; }
+    const sameProvenUploader = Boolean(prev && (upPerson || upAgent) && prev.by === upBy);
+    if (forCatalog) {
+      if (!prev) man[hash] = { ...(upName ? { name: upName } : {}), by: upBy, ts: Date.now() };
+      else {
+        const name = upName && (sameProvenUploader || !prev.name) ? upName : prev.name;
+        man[hash] = { ...(name ? { name } : {}), by: prev.by, ts: prev.ts };
+      }
+    } else if (fresh) man[hash] = { ...(upName ? { name: upName } : {}), by: upBy, ts: Date.now(), catalog: false };
+    else { listed = prev?.catalog !== false; if (prev && upName && (sameProvenUploader || !prev.name)) prev.name = upName; }
     atomicWrite(mp, JSON.stringify(man));
   }
   console.log(`[upload] model ${rel}${upName ? ` ("${upName}")` : ""}${listed ? "" : " (a one-off: not in the catalog)"} (${(body.length / 1e6).toFixed(1)}MB) by ${upBy}`);

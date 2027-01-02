@@ -9,8 +9,6 @@ const MAX_LINE = 1 << 20, MAX_DEPTH = 64, BIG = 2 ** 53;
 export const ENVELOPE = new Set(["world", "kind", "ts", "actor", "cause", "op", "verb", "body", "head", "sig"]);
 export const KINDS = new Set(["genesis", "change", "request", "physics", "say", "redaction", "governance"]);
 export const WORD_OF = Object.freeze({ change: "op", request: "verb", physics: "verb" });
-/** The kinds whose whole body is purgeable (hashed as {commitment} in the chain skeleton, §12). */
-export const BODY_KINDS = Object.freeze(["request", "say", "physics"]);
 export const IDENT = "[a-z0-9-]{1,64}";
 export const ENTITY = /^(?:[a-z0-9-]{1,64}|@world)$/;
 const DOMAIN = "[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*/";
@@ -238,7 +236,11 @@ export function keyOk(k) {
   return !SMALL_Y.has(hexOf(y)) && BigInt("0x" + hexOf(Uint8Array.from(y).reverse())) < P25519;
 }
 const nat = (v, lo = 0) => Number.isInteger(v) && v >= lo;
+/** null when genesis body `b` is well formed; the features it requires that this reader lacks; else throws Malformed. The
+ *  features come first: a world that needs a newer engine may have keys or fields only that engine can judge. */
 export function checkGenesis(b) {
+  const r = checkRequires(b.requires); if (r) bad("genesis-requires", r.detail);
+  const lacks = (b.requires ?? []).filter((id) => !KNOWN_FEATURES.has(id)); if (lacks.length) return lacks;
   const extra = Object.keys(b).filter((k) => !GENESIS_FIELDS.has(k)); if (extra.length) bad("genesis-field", extra.sort().join(","));
   const n = b64uDecode(b.nonce); if (!n || n.length < 16) bad("genesis-nonce", JSON.stringify(b.nonce) ?? "missing");
   if (!Array.isArray(b.owners) || !b.owners.every(Array.isArray)) bad("genesis-owners", "owners is a list of tiers, each a list of keys");
@@ -251,7 +253,6 @@ export function checkGenesis(b) {
   if ("parent" in b) { const p = b.parent, hex = (x) => typeof x === "string" && /^[0-9a-f]{64}$/.test(x);
     if (!(p && typeof p === "object" && !Array.isArray(p) && Object.keys(p).sort().join() === "head,seq,world" && typeof p.world === "string" && p.world.startsWith("sha256:") && hex(p.world.slice(7)) && nat(p.seq) && hex(p.head)))
       bad("genesis-parent", JSON.stringify(p)); }
-  const r = checkRequires(b.requires); if (r) bad("genesis-requires", r.detail);
   if ("provenance" in b) { const p = checkProvenance(b.provenance); if (p) bad("genesis-provenance", p.code); }
   return null;
 }
@@ -378,7 +379,7 @@ export function redactionsIn(entries, { stubs = true } = {}) {
   return stubs ? unnamedStubs(settled, named, none) : named;
 }
 /** The same targets read off raw entries a reader already holds, with no envelope checks: a sparse array by seq is fine
- *  (an unloaded world's door, server/worldindex.ts). Is op `i` of entry `e` at `seq` redacted, as the fold reads it (named
+ *  (an unloaded world's door, server/world-index.ts). Is op `i` of entry `e` at `seq` redacted, as the fold reads it (named
  *  by a redaction, or stored as a commitment)? */
 export function redactedOpsIn(entries) {
   const named = redactionsOf(entries.map((e) => (e?.kind === "redaction" && !(e.body && typeof e.body === "object") ? null : e)), () => {});

@@ -61,7 +61,7 @@ const ROUTES: [string, number, number][] = [
   // the TTS runtime's import-map targets (client/index.html)
   ["/node_modules/@mintplex-labs/piper-tts-web/dist/piper-tts-web.js", 200, 1_000],
   ["/node_modules/onnxruntime-web/dist/ort.bundle.min.mjs", 200, 100_000],
-  // the phonemizer chunk piperphon.js resolves for the worker (hashed name, pinned: see header)
+  // the phonemizer chunk piper-phon.js resolves for the worker (hashed name, pinned: see header)
   ["/node_modules/@mintplex-labs/piper-tts-web/dist/piper-o91UDS6e.js", 200, 1_000],
   // ORT's wasm sidecars, fetched relative to the bundle at session build
   ["/node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.jsep.wasm", 200, 1_000_000],
@@ -121,6 +121,14 @@ try {
     gz.headers.get("content-encoding") === "gzip" && !plain.headers.get("content-encoding") && vary(gz) && vary(plain) && !!gz.headers.get("etag") && gz.headers.get("etag") !== plain.headers.get("etag"),
     `gz vary=${gz.headers.get("vary")} etag=${gz.headers.get("etag")}; plain vary=${plain.headers.get("vary")} etag=${plain.headers.get("etag")}`);
 } catch (e) { check("gzip/identity Vary and ETag", false, String(e).slice(0, 60)); }
+
+// what a browser may keep: our code, asked about each time (no-cache); never the page itself, which names it. A small module is compressed too
+for (const [path, want] of [["/", "no-store"], ["/main.js", "no-cache"], ["/lib/version.js", "no-cache"], ["/lib/edge.js", "no-cache"], ["/shared/input.js", "no-cache"]]) {
+  try {
+    const res = await fetch(`${BASE}${path}`, { headers: { "accept-encoding": "gzip" } }); const n = (await res.arrayBuffer()).byteLength, enc = res.headers.get("content-encoding");
+    check(`${path} is ${want}, and gzipped when over 1 KB`, res.headers.get("cache-control") === want && (enc === "gzip") === (n > 1_000), `cache-control=${res.headers.get("cache-control")} encoding=${enc} bytes=${n}`);
+  } catch (e) { check(`${path} is ${want}`, false, String(e).slice(0, 60)); }
+}
 
 // a file past GZIP_MAX_MB (1 here) is served as it is: gzipping it in-process would hold the serving thread, and its copy
 // the gzip cache. It names one encoding, so it carries no Vary and no -gz ETag.

@@ -1,16 +1,17 @@
 import type { WorldAgent } from "./agent.ts";
 import { type Entity, bodyStructure, collisionElsewhere, solidOffRecord, switchedOff, WORLD_READ_MS } from "./agent-result.ts";
-import { shapeParams, shapedHeightAt, requestGrid, setGridFetcher, waterParams } from "../shared/terrainshape.js";
-import { flatHeightOf } from "../shared/terrainmath.js";
-import { analyzeWater, waterGridSeg } from "../shared/waterkind.js";
+import { shapeParams, shapedHeightAt, requestGrid, setGridFetcher, waterParams } from "../shared/terrain-shape.js";
+import { flatHeightOf } from "../shared/terrain-math.js";
+import { analyzeWater, waterGridSeg } from "../shared/water-kind.js";
 import { setHeightField, setWaterField, registerSupport, registerSupportGrid, registerMeshSupport, removeSupport, navProbe, inWorld } from "./physics.ts";
-import { NAV_STEP } from "../shared/navgrid.js";
+import { NAV_FLOOR } from "../shared/nav-grid.js";
 import { collisionTriangles } from "../server/geometry.ts";
-import { decideSupportClass, CERT_MAX_WORLD } from "../shared/supportclass.js";
+import { decideSupportClass, CERT_MAX_WORLD } from "../shared/support-class.js";
 import { lyingFrame } from "../shared/rot.js";
 import { isFiniteVec3 } from "../shared/protocol/is.js";
 import { cellKey, halfFloored, localizePoint, nodeAtPoint, planStructure, ROUTE_STEP_METRES } from "../shared/structure.js";
 import { recordComponents } from "../shared/protocol/view.js";
+import { meshGeom, boxOfM } from "../shared/protocol/authority/catalogue.js";
 
 type CollisionMesh = { positions: Float32Array; indices: Uint32Array; building?: unknown };
 const meshCache = new Map<string, Promise<CollisionMesh | null>>();
@@ -63,6 +64,12 @@ const fillOf = (t: { area: number; x: number[]; z: number[] }) => {
 };
 const DECK_FILL = 0.45;
 const placeKey = (e: Entity) => JSON.stringify([e.pos, e.yaw ?? 0, e.scale ?? 1, e.scale3 ?? null, e.q ?? null, e.collide ?? null]);
+/** A procedural `mesh`'s box in its own frame, as the authority measures it (catalogue.js meshGeom: base-centred). */
+export function proceduralMeshBox(m: any): { min: number[]; max: number[]; size: number[]; key: string } | null {
+  const g = meshGeom(m); if (!g) return null;
+  const [min, max] = boxOfM(g);
+  return { min, max, size: g.size, key: `mesh:${m.shape}:${g.size}` };
+}
 
 export class AgentGround {
   constructor(readonly a: WorldAgent) {}
@@ -155,7 +162,7 @@ export class AgentGround {
    *  any: the structure, the level's index and the floor's world height.
    *  Griddled structures are outside the headless colliders, so this is how
    *  the feet, a walk's support and its routes know such a floor is there.
-   *  A floor within NAV_STEP of the terrain, or at/below the base, is the
+   *  A floor within NAV_FLOOR of the terrain, or at/below the base, is the
    *  terrain's; where storeys' ranges meet the highest wins; `yHint` only picks
    *  which real floor qualifies, never the height. The full rule:
    *  docs/research/headless-storeys.md. */
@@ -176,7 +183,7 @@ export class AgentGround {
           const lv: any = plan.levels[i];
           if (!(lv.base > 0) || lv.y - ly > ROUTE_STEP_METRES / sc || ly - lv.y >= plan.grid.wallH || !floorAtLocal(plan, lv, lx, lz)) continue;
           const height = fx.pos[1] + lv.y * sc;
-          if (height - terrain > NAV_STEP && (!best || height > best.height)) best = { entity: e.id, level: i, height };
+          if (height - terrain > NAV_FLOOR && (!best || height > best.height)) best = { entity: e.id, level: i, height };
         }
       } catch { }
     }
@@ -204,8 +211,8 @@ export class AgentGround {
         plan.levels.forEach((lv: any, i: number) => {
           if (!(lv.base > 0) || !floorAtLocal(plan, lv, lx, lz)) return;
           const height = fx.pos[1] + lv.y * sc;
-          if (height - terrain > NAV_STEP) floors.push({ entity: e.id, level: i, height });
-          else if (own.entity === e.id && own.level === i && terrain - height <= NAV_STEP) floors[0] = { entity: e.id, level: i, height };
+          if (height - terrain > NAV_FLOOR) floors.push({ entity: e.id, level: i, height });
+          else if (own.entity === e.id && own.level === i && terrain - height <= NAV_FLOOR) floors[0] = { entity: e.id, level: i, height };
         });
       } catch { }
     }
@@ -213,7 +220,7 @@ export class AgentGround {
   }
 
   /** Of floorsAt's floors, the one a destination height means, by the navgrid's
-   *  rule (shared/navgrid.js, route): nearest y, at most `above` (NAV_STEP
+   *  rule (shared/nav-grid.js, route): nearest y, at most `above` (NAV_FLOOR
    *  default) above it and, with `below`, at most that below; null if none.
    *  Ties go to the walk's own floor, then the higher. With `body`, y is a
    *  body's root and the floor is the highest that fits (a body lies up to
@@ -222,7 +229,7 @@ export class AgentGround {
     own: { entity: string; level: number }, body = false): { entity: string | null; level: number; height: number } | null {
     type Floor = { entity: string | null; level: number; height: number };
     const floors = this.floorsAt(x, z, own);
-    const fits = (h: number) => h <= y + (near.above ?? NAV_STEP) && (near.below == null || h >= y - near.below);
+    const fits = (h: number) => h <= y + (near.above ?? NAV_FLOOR) && (near.below == null || h >= y - near.below);
     const isOwn = (f: Floor) => f.entity === own.entity && f.level === own.level;
     let best: Floor | null = null;
     for (const f of floors) {
@@ -239,8 +246,8 @@ export class AgentGround {
   placedNear(x: number, z: number, y: number, near: { above?: number; below?: number }, floor: number, ceiling = Infinity): boolean {
     const probe = navProbe((px, pz) => this.a.heightAt(px, pz));
     if (!probe) return false;
-    const top = inWorld(this.a.world, () => probe.surfaceUnder(x, z, Math.min(y + (near.above ?? NAV_STEP), ceiling - 0.02)));
-    return top > this.a.heightAt(x, z) + 1e-6 && top >= y - (near.below ?? NAV_STEP) && top >= floor - 0.02;
+    const top = inWorld(this.a.world, () => probe.surfaceUnder(x, z, Math.min(y + (near.above ?? NAV_FLOOR), ceiling - 0.02)));
+    return top > this.a.heightAt(x, z) + 1e-6 && top >= y - (near.below ?? NAV_FLOOR) && top >= floor - 0.02;
   }
 
   /** The height the feet belong at: an upper storey's floor under them
@@ -289,24 +296,20 @@ export class AgentGround {
     void p.finally(() => this.supportPending.delete(p));
   }
 
-  /** Collides as its carrier, so no support of its own: mounted, and not a part of an object (objects.js). A part
-   *  collides itself at its world pose, as the browser fits it into its object's collider (models.js fitThing). */
-  carried(id: string): boolean { return this.a.mounts.has(id) && !this.a.isPart(id); }
   /** Something moved, swung, changed parent or changed what it belongs to: everything mounted below it is synced, under
-   *  another object too (a lantern's glass, on a tray). syncSupport decides each: a part fits its own support, and one
-   *  that just stopped being a part (carried) drops it. */
+   *  another object too (a lantern's glass, on a tray). */
   syncParts(id: string, depth = 0) {
     if (depth > 32) return;
     for (const [k, m] of this.a.mounts) if (m.to === id && k !== id) { this.trackSupport(this.syncSupport(k)); this.syncParts(k, depth + 1); }
   }
 
   private openPosed(id: string, e: Entity | undefined): Entity | undefined {
-    if (e && this.a.isPart(id)) {   // where its object's pose and swing put it; none while its object moves
+    if (e && (this.a.isPart(id) || this.a.mounts.has(id))) {   // where its carrier's pose and swing put it; none while it or its carrier moves
       const f = this.a.eff(id, this.a.serverNow());
       return f.ok && !f.moving ? { ...e, pos: f.pos, yaw: f.yaw, q: f.quat, scale: f.scale, scale3: f.scale3 } : undefined;
     }
     const o = (e as any)?.openable;
-    if (!e || !o || typeof o !== "object" || o.open !== true || o.part || this.a.mounts.has(id)) return e;
+    if (!e || !o || typeof o !== "object" || o.open !== true || o.part) return e;
     const f = this.a.eff(id, this.a.serverNow());
     return f.ok ? { ...e, pos: f.pos, yaw: f.yaw, q: f.quat } : e;
   }
@@ -326,7 +329,14 @@ export class AgentGround {
     return b && Array.isArray(b.min) && Array.isArray(b.max) ? [b.min, b.max] : null;
   }
   /** A model's own description of itself (its `building` extras, modelMeta), once meshFor has read its bytes. */
-  modelMetaOf(lib: string): unknown { return modelMeta.get(`${this.a.httpBase}|${lib}`); }
+  modelMetaOf(lib: string): unknown { return modelMeta.get(`${this.a.httpBase}|${lib}`) ?? undefined; }
+  /** Whether its bytes have been read, so that "it describes nothing" can be told from "not known yet". */
+  modelRead(lib: string): boolean { return modelMeta.has(`${this.a.httpBase}|${lib}`); }
+  /** Read them now if they weren't (a thing that moves or isn't solid has no other reason to be read). null, or why they can't be. */
+  async readModel(lib: string): Promise<string | null> {
+    if (!this.modelRead(lib)) await this.meshFor(lib).catch(() => null);
+    return this.modelRead(lib) ? null : meshGovernor.fallbacks.get(`${this.a.httpBase}|${lib}`) ?? "no answer";
+  }
   private meshFor(lib: string): Promise<CollisionMesh | null> {
     const key = `${this.a.httpBase}|${lib}`;
     let p = meshCache.get(key);
@@ -344,7 +354,7 @@ export class AgentGround {
       if (m.indices.length / 3 > MESH_MAX_TRIS) return fallback(`${m.indices.length / 3} triangles is over the ${MESH_MAX_TRIS} exact-collision limit`);
       return m;
     })
-      .then((m) => { if (!m) meshCache.delete(key); else { meshGovernor.fallbacks.delete(key); trimMeshCache(key, m); if (m.building) modelMeta.set(key, m.building); } return m; })
+      .then((m) => { if (!m) meshCache.delete(key); else { meshGovernor.fallbacks.delete(key); trimMeshCache(key, m); modelMeta.set(key, m.building ?? null); } return m; })
       .catch((err) => { meshCache.delete(key); fallback(String(err?.name === "TimeoutError" ? "fetch timed out" : err?.message ?? err)); return null; });
     meshCache.set(key, p);
     return p;
@@ -354,7 +364,7 @@ export class AgentGround {
     let p = this.geomCache.get(lib);
     if (!p) {
       const q: Promise<any | null> = fetch(`${this.a.httpBase}/geom?lib=${encodeURIComponent(lib)}`,
-        { signal: AbortSignal.timeout(WORLD_READ_MS) })
+        { headers: this.a.readHeaders, signal: AbortSignal.timeout(WORLD_READ_MS) })
         .then((r) => {
           if (r.status === 429) this.geomRefused.set(lib, 1000 * (Number(r.headers.get("retry-after")) || 1));
           else this.geomRefused.delete(lib);
@@ -372,17 +382,18 @@ export class AgentGround {
   async syncSupport(id: string, tries = 0) {
     this.cancelRetry(id);
     const before = this.a.entities.get(id);
-    if (!before?.model) { this.dropSupport(id); return; }
+    const proc = before && !before.model ? proceduralMeshBox((before as any).mesh ?? recordComponents(before).mesh) : null;
+    if (!before?.model && !proc) { this.dropSupport(id); return; }
     if (solidOffRecord(before) || switchedOff(this.a.entities, id)) { this.dropSupport(id); return; }
-    if (this.hasActiveMotion(before) || this.carried(id)) { this.dropSupport(id); return; }
-    if (collisionElsewhere(before)) { this.dropSupport(id); await this.meshFor(before.model); return; }
-    const [g, mesh] = await Promise.all([this.geomFor(before.model), this.meshFor(before.model)]);
+    if (this.hasActiveMotion(before)) { this.dropSupport(id); return; }
+    if (collisionElsewhere(before)) { this.dropSupport(id); if (!proc) await this.meshFor(before.model); return; }
+    const [g, mesh] = proc ? [{ bbox: proc }, null] : await Promise.all([this.geomFor(before.model), this.meshFor(before.model)]);
     const e = this.openPosed(id, this.a.entities.get(id));
     const askAgain = () => { if (!g && this.geomRefused.has(before.model)) this.retrySupport(id, before.model, tries); };
     if (!e) { this.dropSupport(id); return; }
     if (e.model !== before.model || this.a.closed) return;
     if (!g && !mesh) { const had = this.supportFit.get(id); if (had?.model !== e.model || had.place !== placeKey(e)) this.dropSupport(id); askAgain(); return; }
-    if (this.hasActiveMotion(e) || this.carried(id) || collisionElsewhere(e) || switchedOff(this.a.entities, id)) { this.dropSupport(id); return; }
+    if (this.hasActiveMotion(e) || collisionElsewhere(e) || switchedOff(this.a.entities, id)) { this.dropSupport(id); return; }
     const s = e.scale ?? 1;
     const s3 = Array.isArray(e.scale3) && e.scale3.length === 3 && e.scale3.every(Number.isFinite) ? e.scale3 as number[] : [s, s, s];
     if (!isFiniteVec3(e.pos) || !Number.isFinite(s) || !Number.isFinite(e.yaw ?? 0)) {
@@ -414,7 +425,7 @@ export class AgentGround {
     const a3 = s3.map(Math.abs);
     const [w, h, d] = [g.bbox.size[0] * a3[0], g.bbox.size[1] * a3[1], g.bbox.size[2] * a3[2]];
     const ids: string[] = [];
-    const box = e.collide === "box", roomScale = !box && w * d >= 16 && h >= 2.2;
+    const box = e.collide === "box" || !!proc, roomScale = !box && w * d >= 16 && h >= 2.2;
     const decks = roomScale
       ? (g.topSurfaces ?? [])
           .filter((t: any) => t.area * a3[0] * a3[2] >= 1 && fillOf(t) >= DECK_FILL)
@@ -438,7 +449,7 @@ export class AgentGround {
         if (fit) ids.push(bid);
         else this.a.noteSupportSeam(id, `uneven top (lie ${(g.lie * a3[1]).toFixed(2)}m) without a usable grid${stretched ? ` (certification stretched past ${CERT_MAX_WORLD}m at ×${a3[1]} high)` : ""} — abstaining, no box`);
       } else {
-        void registerSupport(this.supportHolder, bid, g.bbox.min, g.bbox.max, xform);
+        const made = registerSupport(this.supportHolder, bid, g.bbox.min, g.bbox.max, xform); if (proc) await made;
         ids.push(bid);
       }
     } else this.a.noteSupportSeam(id, `room-scale (${w.toFixed(1)}×${d.toFixed(1)}m, ${h.toFixed(1)}m tall) with no top surface filled enough to stand on — abstaining, no decks (a browser fits its triangles)`);
@@ -449,7 +460,8 @@ export class AgentGround {
     if (this.fits.get(id) !== t) return true;
     this.fits.delete(id);
     const now = this.a.entities.get(id);
-    if (!this.a.closed && now && now.model === model && !this.carried(id) && !this.hasActiveMotion(now)) return false;
+    if (!this.a.closed && now && now.model === model && !this.hasActiveMotion(now)
+      && (!this.a.mounts.has(id) || this.openPosed(id, now) !== undefined)) return false;
     this.dropSupport(id);
     return true;
   }

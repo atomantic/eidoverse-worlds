@@ -1,10 +1,7 @@
-// requests — the authority requests an edit plans, in the protocol's terms.
-// Every planner (editschema, hierarchy, the client's gestures, the agent's tools) builds these, and every
-// sender sends them as they are: {verb, args}, one per change, or one `batch` for one gesture (= one act = one undo).
-// Ids and component names arrive as the VIEW shows them (shared/protocol/view.js decodes the translator's x-- escapes)
-// and are encoded here, once. A transform is always written whole ({pos, q, scale}); for a child it is LOCAL to its
-// parent (PROTOCOL §2.3), exactly what the view shows as the child's pos/q/scale. Pure; browser, server, agent.
-import { socketsIn } from "./sockbody.js";
+// Pure protocol request builders (`{verb, args}` / `batch`), shared by browser, server, and agent.
+// Encodes view-decoded ids/component names once here; transforms are always written whole (`{pos, q, scale}`)
+// and parent-local for children (spec/PROTOCOL.md §2.3).
+import { socketsIn } from "./socket-body.js";
 import { enc, encName } from "./protocol/names.js";
 import { isPlaceholder } from "./protocol/ids.js";
 import { qNorm, qFromYaw, qWithHeading } from "./rot.js";
@@ -14,6 +11,8 @@ import { originPlan } from "./protocol/objects.js";
 const E = (id) => (id === "@world" || isPlaceholder(id) ? id : enc(String(id ?? "")));
 const scale3 = (s) => (Number.isFinite(s) ? [s, s, s] : isFiniteVec3(s) ? [...s] : null);
 
+/** How many of your own acts Ctrl+Z reaches back over: kept by the page, and handed over again at a join (world-log.ts). */
+export const UNDO_DEPTH = 500;   // a join reads each one back off the disk (lazy-log.ts BULK)
 /** set one component (value replaces it; `merge: true` merges an object value into the current one). */
 export const set = (id, component, value, { merge = false } = {}) =>
   ({ verb: "set", args: { id: E(id), component: encName(String(component)), value, ...(merge ? { merge: true } : {}) } });

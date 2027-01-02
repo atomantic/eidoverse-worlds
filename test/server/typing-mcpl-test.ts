@@ -8,7 +8,7 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { foundWorlds, saysIn, startServer, startDoor, kernelPort } from "../harness/harness.ts";
+import { createTestWorlds, saysIn, startServer, startMcpl, kernelPort } from "../harness/harness.ts";
 import { helloOf } from "../../shared/protocol/hello.js";
 import { until, came, pause } from "../gate/wait.ts";
 import { suite } from "../gate/suite.ts";
@@ -18,7 +18,7 @@ import { LIMITS } from "../../server/limits.ts";
 import { WorldAgent } from "../../mcpl/agent.ts";
 
 const worldsDir = mkdtempSync(join(tmpdir(), "eido-typing-"));
-foundWorlds(worldsDir, ["commons"]);   // joining never founds a world
+createTestWorlds(worldsDir, ["commons"]);   // joining never founds a world
 // 🔴 the token registry REJECTS any key in the tracked example ("dev-token" among them): a scratch registry with a
 // test-only token is the fixture
 const tokensPath = join(worldsDir, "tokens.json");
@@ -36,7 +36,7 @@ const S = suite("typing-mcpl");
 const check = (name: string, ok: boolean, extra = "") => S.check(name, ok, extra);
 
 let startedWorld: Awaited<ReturnType<typeof startServer>> | null = null;
-let startedDoor: Awaited<ReturnType<typeof startDoor>> | null = null;
+let startedDoor: Awaited<ReturnType<typeof startMcpl>> | null = null;
 
 // ended from outside (SIGTERM, a timeout), the finally below never runs: end both children here too (the gate kills the
 // process group; a run by hand had left them on their ports)
@@ -49,7 +49,7 @@ try {
   if (startedWorld.dead) throw new Error(`world server failed to start (exit ${startedWorld.proc.exitCode}); logs at ${startedWorld.logPath}`);
   const WPORT = startedWorld.port;
   const MEDIA_PORT = kernelPort();
-  startedDoor = await startDoor({
+  startedDoor = await startMcpl({
     ...process.env, WORLD_URL: `ws://127.0.0.1:${WPORT}/ws`,
     MCPL_TOKENS: tokensPath, MCPL_STATE: tokensPath + ".state.json",
     EIDO_MEDIA_PORT: String(MEDIA_PORT),
@@ -515,6 +515,25 @@ try {
       /not said/i.test(bargeText1) && /not said/i.test(bargeText2) && !leakedDurable && !leakedSpeak,
       JSON.stringify({ bargeText1, bargeText2, leakedDurable, leakedSpeak }));
 
+    // 2d') An AI who faces claude and speaks wakes it and lets it finish: the streaming line stays up, and no notice comes
+    const kin = new WebSocket(watcher.url), kinMsgs: any[] = [];
+    kin.onmessage = (e) => kinMsgs.push(JSON.parse(String(e.data)));
+    await until("the kin's socket opens", () => kin.readyState === 1, { ms: 4000 });
+    kin.send(JSON.stringify({ type: "join", hello: helloOf(), world: "commons", id: "kin", avatar: "a.vrm", replica: true, declares: "agent" }));
+    await until("the kin joined", () => kinMsgs.some((m) => m.type === "snapshot"), { ms: 6000 });
+    kin.send(JSON.stringify({ type: "pose", pose: { p: [0, 0, 0], yaw: 0, speed: 0, clip: "idle" } }));
+    await until("the kin faces claude", () => all.some((m) => m.type === "frame" && m.poses?.kin?.yaw === 0), { ms: 4000 });
+    rpc({ jsonrpc: "2.0", method: "tools/input/chunk", params: { toolCallId: "tc-kin", name: "say", argument: "text", index: 0, delta: "And another thing", arguments: {} } });
+    await until("claude is mid-sentence", () => all.some((m) => m.type === "caption" && m.id === "claude" && m.text === "And another thing"), { ms: 3000 });
+    const incKin = incoming.length, capKin = all.length;
+    kin.send(JSON.stringify({ type: "request", id: "k1", verb: "say", args: { text: "I was just thinking that." } }));
+    const kinHit = await until("claude hears the kin", () => incoming.slice(incKin).find((m) => m.content?.[0]?.text?.includes("just thinking that")), { ms: 4000 });
+    await pause("an interruption would have come with it", 200);
+    check("an AI facing claude wakes it without cutting off its line",
+      kinHit?.metadata?.addressedBy === "talk-at" && !incoming.slice(incKin).some((m) => m.metadata?.interrupted) && !all.slice(capKin).some((m) => m.type === "caption" && m.id === "claude" && m.state !== "streaming"),
+      JSON.stringify({ kinHit, after: incoming.slice(incKin).map((m) => m.metadata), caps: all.slice(capKin).filter((m) => m.type === "caption") }));
+    rpc({ jsonrpc: "2.0", method: "tools/input/abort", params: { toolCallId: "tc-kin" } }); kin.close();
+
     // 2e) Operator token-row default (`talkAt: false, interruptible: false`) reaches the agent AND setting pulse_sec alone does not lock in defaults
     const hostQ = new WebSocket(`ws://127.0.0.1:${MPORT}/?token=quiet-agent-token`);
     const qResponses = new Map<number, any>();
@@ -576,6 +595,19 @@ try {
       && !lookTexts.includes("you were interrupted"),
       JSON.stringify({ spkFrame, echoHit, hushBefore, hushAfterEcho, hushFrame, hostAbortRpcs }));
 
+    // 3b) claude's voice waits for whoever is talking: the words go out at once, the sidecar hears of them a second after the last sound
+    const mfQ = mediaFrames.length, stopped = "This one is waiting when you stop me.", waited = "I'll say this when there's a gap.", mic = (state: string) => watcher.send(JSON.stringify({ type: "typing", to: null, state }));
+    const spoke = (text = waited) => mediaFrames.slice(mfQ).some((f) => f.type === "speak" && f.text === text);
+    mic("mic"); await pause("the watcher's mic cue reaches claude", 150);
+    rpc({ jsonrpc: "2.0", id: nextId++, method: "tools/call", params: { name: "say", arguments: { text: stopped } } });
+    await until("the line that will be stopped is in the world's log", () => saysIn(all).some((x) => x.text === stopped), { ms: 4000 });
+    wSay("@claude, hold on!"); await until("claude is hushed", () => mediaFrames.slice(mfQ).some((f) => f.type === "hush"), { ms: 4000 });
+    rpc({ jsonrpc: "2.0", id: nextId++, method: "tools/call", params: { name: "say", arguments: { text: waited } } });
+    await until("claude's line is in the world's log", () => saysIn(all).some((x) => x.text === waited), { ms: 4000 });
+    await pause("a voice that doesn't wait would have started by now", 500); const over = spoke();
+    const offAt = performance.now(); mic("off"); await until("claude's voice starts in the gap", () => spoke(), { ms: 4000 }); const gap = performance.now() - offAt;
+    check("an AI's voice doesn't start while somebody is talking; it starts about a second after they stop, without the line they stopped", !over && gap > 800 && !spoke(stopped), JSON.stringify({ over, gap, stopped: spoke(stopped) }));
+
     // 4) wake_on_say overheard speech wakes as chat:addressed (wake-on-say) WITHOUT sending barge-in {type:"hush"}
     const wosOnId = nextId++;
     rpc({ jsonrpc: "2.0", id: wosOnId, method: "tools/call", params: { name: "activity", arguments: { wake_on_say: true } } });
@@ -605,6 +637,24 @@ try {
   const movedFrom = (p: number[]) => Math.hypot(...p.map((v, k) => v - (walkFrom[k] ?? 0))) > 0.5;
   const walkingFrom = (from: number) => all.slice(from).some((m) => m.type === "frame" && m.poses?.claude?.p && movedFrom(m.poses.claude.p));
   const posNow = () => { for (let k = all.length - 1; k >= 0; k--) { const p = all[k].type === "frame" ? all[k].poses?.claude?.p : undefined; if (p) return p as number[]; } return [0, 0, 0]; };
+
+  // a stop sent mid-walk ends the walk as it arrives, and a walk still waiting ahead of it never starts; every call is
+  // still answered in the order it was sent, and the say between them is still said
+  {
+    const call = (name: string, args: any) => { const id = nextId++; rpc({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } }); return id; };
+    walkFrom = posNow(); const at0 = all.length;
+    const walking = call("move", { to: [-18, -18] });   // (away from [18, 18], so the long walk below still outlasts the overdue window)
+    check("a walk to be stopped gets under way", await came(() => walkingFrom(at0), { ms: 5000 }) && !responses.has(walking));
+    const sent = [walking, call("move", { to: [-18, 0] }), call("say", { text: "said on the way" }), call("stop", {})];
+    const answered = await came(() => sent.every((id) => responses.has(id)), { ms: 3000 }), [first, waiting] = sent.map((id) => responses.get(id)?.result);
+    const halt = /at \((\S+), (\S+)\)/.exec(first?.content?.[0]?.text ?? "")?.slice(1).map(Number) ?? [-18, -18];   // where the answer says; the frame that shows it may still be on its way
+    await pause("a body still walking would move on", 1000); const later = posNow();
+    check("stop, sent mid-walk, ends that walk where the body is, and the walk sent after it never starts",
+      answered && first?.isError === true && /you called stop/.test(first.content[0].text) && waiting?.isError === true && /the stop you sent after it/.test(waiting.content[0].text)
+        && Math.hypot(halt[0] + 18, halt[1] + 18) > 5 && Math.hypot(later[0] - halt[0], later[2] - halt[1]) < 0.1, JSON.stringify({ first, waiting, halt, later }));
+    check("the four are answered in the order they were sent, and the say was said",
+      [...responses.keys()].filter((id) => sent.includes(id)).join() === sent.join() && saidSeen("said on the way"), JSON.stringify([...responses.keys()].slice(-5)));
+  }
   await throttleClear();
   seen.length = 0;
   typingFor("world:commons", "start"); const walkStart = performance.now();

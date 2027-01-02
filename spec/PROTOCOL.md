@@ -119,7 +119,10 @@ diagnostics, never in the world. Why each word: `docs/decisions/LOG-VOCABULARY.m
 - **`physics`** — a physics event (a launch, a lift, a catch, the engine's
   digest or checkpoint); read only by readers that carry the world's engine
   (`PHYSICS.md`).
-- **`say`** — chat: `body {text, to?, spoken?, utt?, t0?}`. Never world state.
+- **`say`** — chat: `body {text, to?, lang?, spoken?, utt?, t0?}`. Never world state.
+  `lang` is an optional ASCII BCP 47 language tag (at most 35 characters, e.g.
+  `"en"`, `"ja"`, `"pt-BR"`); absent means unknown, never English (neither
+  the authority nor any client detects or defaults it).
   The spoken trio (`spoken: true`, an utterance counter `utt`, a start `t0`
   the authority clamps) is display metadata: the words were voice-performed
   and already shown as captions. Any participant may mark a say this way
@@ -146,7 +149,7 @@ physics-engine `engine` (whether the owner typed a version: a deploy restamps on
 version the server stamped), and a launch's, lift's or catch's `id`. The full
 list, with what each reader does, is pinned in `spec/readback.json` (each
 row's fields and what an unknown means; the reference keeps it as `READBACK`
-in shared/protocol/verbclasses.js, a pointer, not the contract). A new readback
+in shared/protocol/verb-classes.js, a pointer, not the contract). A new readback
 is a new row; a changed or removed one needs an acknowledged re-pin.
 §12 lets the whole body of a request be redacted, so every one of these reads
 treats a redacted body as **unknown**, never as a default: an unknown chooser
@@ -288,11 +291,11 @@ lives in whatever reads it — a renderer, the authority's checks, a script.
   `collider {shape, enabled?, blocks?, layer?, mask?}` (mesh, box or sphere; absent, its size decides), `places` (named places to walk to, in the
   thing's own frame; on `@world`, world coordinates),
   `openable`, `physics`, `grabbable`, `particles`, `script:<name>`, `zone`, `water` (a body),
-  `water-exclusion`, `physics-volume`,
+  `water-exclusion`, `physics-volume`, `gi-volume`, `reflection-probe`,
   `physics-joint:<name>` (the constraint between two bodies) and `joint` (a skeleton node), both
   reserved, and on
   `@world`: `about`, `bounds`, `spawn`, `roles:<identity>`, `default-role`,
-  `sky`, `terrain`, `terrain-feature:<name>` (one placed shape of the ground), `terrain-tile:<i>-<j>` (one tile of its sculpted layer, written by `sculpt`), `terrain-grid` (reserved), `water`, `grass`, `physics-engine`, `surface:<name>` (reserved),
+  `sky`, `environment`, `ground` (how the default floor looks: `plain | tiles`; a new world stores `tiles` at its founding, absent is `plain` under a sky), `terrain`, `terrain-feature:<name>` (one placed shape of the ground), `terrain-tile:<i>-<j>` (one tile of its sculpted layer, written by `sculpt`), `terrain-grid` (reserved), `water`, `grass`, `physics-engine`, `surface:<name>` (reserved),
   `script-settings`, `blueprints:<hash>`, `assets:<key>`, `capacity`, `schemas:<name>` (reserved).
 - **Objects.** An object is a root and its parts. The root is the entity with the `object-root {}` component. The
   entities under the root are its parts. If a part has its own `object-root`, it is the root of another object. An entity
@@ -312,13 +315,45 @@ lives in whatever reads it — a renderer, the authority's checks, a script.
   water from ground) is one surface height for the world, metres in world y:
   ground below it is under water. No `water`, the world is dry; absent fields
   read as colour `0x1d5a6e`, opacity 0.82, a kind decided from the ground it
-  fills (shared/waterkind.js: still, river or ocean) and no current (`flow`
+  fills (shared/water-kind.js: still, river or ocean) and no current (`flow`
   is `[x, z]` m/s). The authority's ground (shared/protocol/authority/spatial.js),
   the client's drawing and ground panel and the agent read it through
-  shared/terrainshape.js (`worldWater`, `waterParams`), and the mover's water
+  shared/terrain-shape.js (`worldWater`, `waterParams`), and the mover's water
   law (shared/mover.js `waterStance`: wading, swimming, the haul-out) takes its
   level. A write of `terrain.water` is refused with where it went (the v1
   translator moves a v1 one).
+- **The world's look is its own component.** `@world`'s `environment
+  {tonemapMode?, tonemapExposure?, fogDensity?, fogLightColor?, fogHeight?, fogHeightDensity?,
+  ambientLightColor?, ambientLightEnergy?, ambientLightSkyContribution?}` (trial; Godot's `Environment` property names,
+  camelCased) is what is done to light whatever lit it: the tone curve
+  (`linear | reinhard | aces | agx | neutral`, three's curves, absent `aces`;
+  a new world starts with `neutral`, written at founding as starter config, so no
+  world founded before changes look; a fork keeps what its parent stores)
+  and the exposure before it, glow (Godot's `glow*` fields at Godot's latest
+  defaults, off unless `glowEnabled`; each viewer may turn it down or off for
+  themselves, never up), auto exposure (Godot 3's `autoExposure*` fields, off
+  unless `autoExposureEnabled`, but `autoExposureMinLuma` absent is 0.16, a lift of at most ×2.5, not Godot 3's ×8: × scale / the view's log-average brightness, each pixel held to the two luma bounds first (Godot: a plain mean, bounded after), eased; one adapted value per viewer's head, runtime only, never logged or
+  synced; a viewer may turn it off and a client may skip it, so a world must look
+  right at `tonemapExposure` × the sky's), ambient occlusion (Godot's `ssao*`
+  fields, off unless `ssaoEnabled`: only the ambient light is occluded, never
+  direct light; drawn as three's GTAO with its obscurance halved, a calibration
+  inferred from Godot's ASSAO, unchecked against a Godot render; a viewer may turn it down or off and a client may skip it),
+  screen-space bounce light (Godot's `ssil*` fields, off unless `ssilEnabled`:
+  one bounce of what is on screen; a viewer may turn it down or off and a
+  client may skip it), the fog's density (per metre, three's squared-exponential curve), its colour (absent, the
+  sky's own) and a layer of it below a height (Godot's `fog_height*`, measured along the view:
+  1 − exp(−density × the metres of the view inside the layer)),
+  and the ambient, `mix(colour × energy, the sky's, ambientLightSkyContribution)`
+  as Godot mixes it; with no sky, a stored `ambientLightColor` is all the ambient
+  and the scene's own plain lights are off, and with none stored they light the
+  world. `sky` keeps the clock, the weather, the dome and the
+  strengths of its own lights. Every field absent is the look every world had
+  (ACES at exposure 1, no glow, no auto exposure, no ambient occlusion, no bounce light, no colour adjustments, fog 0.018 in the sky's colour and no layer, all the ambient the sky's); the tone curve's white, glow's levels, mix and map,
+  Godot's other SSAO, SSIL and SSR dials, `fogMode` and `adjustment_color_correction` are reserved names in it. A write of
+  `sky.exposure` or `sky.fog` is refused with where it went; a stored one is
+  read where `environment` sets no field for it (exposure as it is, fog × 0.018
+  per metre), and the next write or undo over that sky moves it there in the same
+  change, so the look stays. Not three.js's `scene.environment`, which is the sky's image light.
 - **A water body is a thing.** `water` on a thing (the same fields, `level` in
   its own frame, absent = its zone's top; `flow` may be `[x, y, z]`) fills its
   sibling `zone {shape, size, priority?, blend?, weight?, global?}` (trial; after
@@ -342,7 +377,7 @@ lives in whatever reads it — a renderer, the authority's checks, a script.
   authority's track and index, the engine), and it still moves as its `physics`
   and `motion` say. `physics.kind: none` means not simulated, and is still
   solid. `enabled: false` with `physics.kind: dynamic` is refused (it would fall
-  forever). shared/protocol/simlayer.js `solidOff` is the one reading.
+  forever). shared/protocol/sim-layer.js `solidOff` is the one reading.
 - **Collision layers are `collider {blocks: [...], layer?, mask?}`**. `blocks` names the kinds of
   mover it stops, of `bodies` (anyone walking or swimming: the walkers, the authority's track and index),
   `hulls` (driven vehicles: the authority's hull sweep) and `things` (loose things: the engine). Absent, it stops all
@@ -355,6 +390,24 @@ lives in whatever reads it — a renderer, the authority's checks, a script.
   `[1]` (eidosim carries no layers between things), so a collider whose layer leaves out 1 is met by hulls alone, and
   only by those that scan it; a dynamic thing must keep 1 in its layer. A still collider's mask is unread. Every
   stored world (no layer, no mask) collides as before. `solidOff(c, kind, mask)` is the one reading.
+- **A GI volume is `gi-volume {energy?, spacing?, bounces?, bake?}`** on a thing with a box `zone`, not a global one: an
+  irradiance probe volume (three's LightProbeGrid; Godot LightmapGI's probes, Bevy's irradiance volumes): the world's lamps and opaque things inside it are baked into light probes `spacing` m
+  apart (0.25..8, absent 1.5) with `bounces` more bounces (0..2, absent 1), lit × `energy` (0..16, absent 1). Look only:
+  the look is the owner's, and each viewer's GI setting shows it or not. client/lib/render/gi.js. A builder bakes it on request,
+  never a viewer's page by itself; a lamp whose `light.bakeMode` is `disabled`, or that moves, is left out. `bake` names a
+  stored bake by its content (`sha256:<64 hex>`, `GET /eido/sha256/<hex>`): light probe coefficients in the thing's own frame, with
+  hashes of what it was made from. When the world no longer gives those hashes the bake is out of date and still drawn; one made
+  for a box of another size is not drawn, and the volume is as if it had none. The format and the test are shared/gi-bake.js, the reasons docs/design/STORED-GI-BAKE.md
+- **A reflection probe is `reflection-probe {}`** on a thing with a box `zone`, not a global one (Godot's, Unity's and
+  Resonite's ReflectionProbe): inside the box, what a surface reflects is the room, seen from the box's centre, in place of
+  the sky; the diffuse light is untouched. Look only. Where boxes overlap the higher zone `priority` wins, then the smaller
+  box, then the later id, and each takes what those before it left; the zone's `blend` fades it outside the box and its
+  `weight` scales it. A renderer takes the picture itself and draws a bounded number of probes, the nearest the eye
+  (`PROBE_BOUNDS`). shared/zone.js `reflectionProbesOf` is the one reading, client/lib/render/reflection-probe.js draws it
+- **A mirror is `mirror {}`** on a thing with a `mesh` of shape `plane` (VRChat's VRC_MirrorReflection, Resonite's CameraPortal;
+  Godot has none): the plane's upper face (+Y in the thing's frame) reflects the world; its underside is the mesh's own. Look only,
+  and bounded: how it is drawn is each viewer's choice, a renderer may draw a few of the nearest (`MIRROR_BOUNDS`) or none, and
+  a mirror in a mirror need not be one. client/lib/render/mirrors.js draws it
 - **A physics volume is `physics-volume {kind, factor?, modes?}`** on a thing with a box or global `zone` (Godot Area3D's
   overrides, Unreal's Physics Volume): with `kind: speed`, a body inside moves at `factor` × its own speed (walking,
   running, wading, the stroke, the 3D swim; 0.05..10, absent 1), in the movement modes it names (`modes`, a non-empty list of
@@ -401,11 +454,15 @@ lives in whatever reads it — a renderer, the authority's checks, a script.
   its sim lays down by its hips, not by its root, which the sim keeps the rig's hip
   height below them, and any other body by its root. A body sent back from a fall
   arrives standing; only a pose it authored stays.
-- **The look**: `@world.sky.gradient {top, horizon, bottom?}` (linear colours;
-  OMI_environment_sky, absent bottom = horizon) paints the sky; `rate: 0`
-  already pins its clock. A `light {kind: 'directional'}` thing is a sun
-  (KHR_lights_punctual), shining along its −Z; the first by id lights the
-  world. A floor is the ground: `@world.terrain {kind: 'flat', height}` (m),
+- **The look**: `@world.sky.color` is the colour behind the sky's clouds, sun
+  and stars: `0xRRGGBB`, or a gradient `{stops: [{at, color}, …], blend, space}`
+  from the horizon (`at` 0) to straight up (1), by the angle. It darkens with the
+  sun; `rate: 0` pins the clock. The older `sky.gradient {top, horizon,
+  bottom?}` is read as two stops mixed in linear light (`bottom` dropped, and a
+  `color` beside it wins); a new write of it is refused. A `light {kind: 'directional'}` thing is a sun
+  (KHR_lights_punctual), shining along its −Z. One lights the world: the
+  first by id whose `skyMode` is `light-and-sky`, else the first that is
+  `light-only` (absent). A floor is the ground: `@world.terrain {kind: 'flat', height}` (m),
   level everywhere and nothing else; absent terrain is flat at y 0.
 - **Anyone else's components carry a namespace**, `<namespace>/<name>`: a
   domain they control or a handle (`example.org/heart`, `mica/heart`), so two
@@ -445,7 +502,7 @@ lives in whatever reads it — a renderer, the authority's checks, a script.
   during the alpha, by design: the kernel is the part that is hardest to
   change, not a part that cannot. Like trial they may still change during the
   alpha, but never by an acknowledgement alone. Their shapes are pinned in `spec/kernel-pin.json`
-  (shared/protocol/kernelspec.js), and the test gate's core lane
+  (shared/protocol/kernel-spec.js), and the test gate's core lane
   (test/protocol/kernel-check.ts) is red the moment the code's kernel differs
   from the pin. A re-pin is refused unless the **same change** carries (a) a
   translator change (translate-v1's name moved, or a new translate step), (b) a
@@ -466,9 +523,9 @@ lives in whatever reads it — a renderer, the authority's checks, a script.
 - **A load never writes to a stored value.** A world founded today is written in today's spelling from its first
   entry, so nothing repairs it. One write does happen when a server OPENS a world, and it is not a shape rewrite:
   holds left from before a restart are set down (`return-held`, the system's request; `settleOrphans`), the same
-  request a leave writes. A v1 world comes forward through the translator (`translate-v1@54`, §14), which writes today's spelling
+  request a leave writes. A v1 world comes forward through the translator (`translate-v1@55`, §14), which writes today's spelling
   (the shape audit's rules, `tools/import-v1/shapes.js`) and lifts v1's `sockets` maps into socket
-  children with its own `lift-sockets {id, made, moved}` requests. The door refuses a write in a spelling renamed
+  children with its own `lift-sockets {id, made, moved}` requests. The authority refuses a write in a spelling renamed
   before release (`grabbable.pose`/`station.pose` → `anim`, a grip's `fingers` → `grasp`, a motion's old type
   word → `oscillate`, a picture's or sound's `alt`/`look` → `description`): it takes one spelling, and the
   translator's `renameFields` (tools/import-v1/shapes.js) writes the new one.
@@ -522,7 +579,7 @@ lives in whatever reads it — a renderer, the authority's checks, a script.
   its path (`structure`'s `levels[].apertures[][3]`: door, window, arch; wall
   axes 0..3; tile halves A, B). `nestedEnums` and `reservedKinds` are pinned: a `nestedEnums` member
   removed is a break like an enum's; `reservedKinds` is recorded (a change shows in the pin's diff) and the
-  reserved field names with it (`reservedFields`), but `reservedShape` is not in the pin yet (componentspec.js pinOf), and none is yet judged by the
+  reserved field names with it (`reservedFields`), but `reservedShape` is not in the pin yet (component-spec.js pinOf), and none is yet judged by the
   tripwire.
 - **Keyed names are instance or partition keys.** For instance keys
   (`script:`, `blueprints:`, `roles:`), an existing key may be changed or
@@ -662,34 +719,61 @@ copy that was updated and is published again keeps its parts' keys.
   interpolated, lossy, **never persisted** (body consent's gates and lists,
   below, are kept across a restart). Anything at frame rate belongs
   here; writing per-frame values into the log is non-conforming. A reach
-  travels as a *declarative relation* (`pose.reach`, shared/reachwire.js) —
+  travels as a *declarative relation* (`pose.reach`, shared/reach-wire.js) —
   a target, not solved bones — and every client re-solves it locally with
-  the same closed-form IK. The server relays the bag after one check: a
+  the same closed-form IK. Two limbs of two bodies that reach for each
+  other both go to one place, worked out from both bodies' poses without
+  the reach (shared/reach-meet.js), so every client draws them together.
+  They let go together too, and each client sees to its own: when a pose
+  of the other person arrives without that limb reaching back, or limp,
+  or they leave, it ends its own reach. A pose that hasn't come says nothing.
+  The server relays the bag after one check: a
   limb aimed at another body (a named point on them, a point in their
   frame, or a world point inside their body volume or wearer-owned
   personal-space bubble) relays only if that body's consent admits it as
-  `touch`, `intimate` (for `chest_front`, the waist, the hips, or
-  intimate-tier contacts), or `near` (outside the body's touch volume —
-  contact receivers plus the coarse body volume, where "humanoid" means
-  a rig with VRM humanoid bones — but within the wearer's `space`
-  margin, 0–1.5 m in 0.01 m increments, browser slider step 0.05 m,
+  `touch`, `intimate` (for a named point of the intimate tier: on a
+  humanoid the chest, waist, hips, cheeks and eyes; and for any
+  coordinates where such a point may be: the server doesn't know where a
+  body's parts are, so a rig with VRM humanoid bones is an upright
+  cylinder, 0.3 m round its middle standing or walking, 0.35 to 0.7 m
+  running, sitting or lying, and 1.1 m in any other clip, gesture, held
+  pose or water, more for a body over 1.85 m), or `near` (off the body
+  but within the wearer's `space` of its 0.3 m middle or its contact
+  receivers, whatever the body does; `space` is 0–1.5 m in 0.01 m increments, browser slider step 0.05 m,
   default 0.35 m, 0 = off; governed by the wearer's `touch` gate and
   allow/block lists; an allowed `near` reach passes without fabricating
   a touch; only `target === reacher` is exempt as self-touch, so a
   coordinate reach into your own body still counts against a neighbor's
-  bubble). Otherwise
-  the limb is stripped from the packet and from the pose kept for late
-  joiners, and the reacher is told only that it was refused, in one
+  bubble). A named point that its maker put beside the body is a place
+  too: whoever is at that place must admit it, whoever owns the point.
+  The `reach` verb asks the same question (shared/protocol/consent.js
+  `whoIsAt`). When what a body does lets it bend further than before,
+  the hands resting by it are asked about again at once. A limb that
+  isn't admitted is stripped from the packet and from the pose kept for late
+  joiners. The relay tells the reacher what became of each limb whenever
+  that changes, a yes as well as a no: `reach-shown`, `reach-refused`
+  (`code`: `consent`, `out-of-range` for the world's range, `not-here`,
+  `shape`) or `reach-revoked` (the target let go of it, `consent {clear}`),
+  each `{limb, n}`, in a `body-inbox` to the connection that reached. A
+  limb's entry may carry the reacher's own number for the try (`n`, an
+  integer); the answer repeats it and peers never see it. A new `n` or a
+  new target is a new try and is always answered; the same try sent again
+  is not, until its answer changes: so a gate that closes on a held hand,
+  or a body that leaves, is said without the reacher asking. Answers about
+  a bare point come at most 4 in 15 s, a yes held back like a no, and the
+  rest once there is room, as things stand then. An entry without `n` is
+  told no refusal but a consent one. No answer
+  yet means no answer, never a yes or a no. A consent refusal says one
   sentence whatever the cause (`<them> isn't taking <class> right now`,
   or `that's too close to <them>` for `near`: a closed touch gate and a
   block read the same, and `look`, wire replies, and refusals never
   print another body's `space`, gates, or lists; known limits: closer-and-closer
-  coordinate probing can trace a bubble's edge — recording `tried` entries
-  and triggering cooldown — and bystanders see whether a relayed reach
+  coordinate probing can still, slowly, trace a bubble's edge — and quick probing shows in
+  the wearer's own list as one try per 15 s — and bystanders see whether a relayed reach
   landed or was stripped, the same exposure as the `touch` gate),
-  and the general rule (`refusalFix`: touch is opt-in, and how a person
-  opens their own), never the target's state. The cause goes only to the
-  target's own record of tries (below; server/reachgate.ts → the
+  and the general rule for the class (`refusalFix`: touch is opt-in, intimate
+  places are for people allowed by name, and how a person opens their own), never the target's state. The cause goes only to the
+  target's own record of tries (below; server/reach-gate.ts → the
   authority's `reachAdmits`; shared/protocol/consent.js `refusalWords`).
   Consent is its person's own: `look` shows each viewer their own gates,
   `space` margin, and who poses, drags or touches them, and of anyone
@@ -710,7 +794,7 @@ copy that was updated and is published again keeps its parts' keys.
   (`out-of-reach`) unless the body it tracks, or the seat it moves straight
   from, is within the client's own sitting reach of the socket (3.5 m across
   the ground, 1.6 m up, 1 m down, plus 1 m for the track's lag:
-  shared/sockbody.js `OCCUPY_REACH`), so sitting is never a way to cover
+  shared/socket-body.js `OCCUPY_REACH`), so sitting is never a way to cover
   distance off the record. An occupant's first step off is the stand-up. What the seat's own assembly does to it (a reaction or script on a
   thing with the same root as the seat: a swing's push, a carousel's turn,
   an elevator's script) is the seat's own motion, and carries them (the
@@ -729,9 +813,10 @@ copy that was updated and is published again keeps its parts' keys.
   yes to an ask is one touch: it ends when the hand lets go, when either
   body leaves, when the target closes that class, or after 10 minutes. The pose packet's fields, and how a
   receiver renders them, are `docs/reference/POSE-WIRE.md`; what binds every
-  implementation is this: a body's declared mode (`pose.bodyMode`) is a
-  self-declared description, and the authority and every server MUST NOT
-  grant or relax any rule, consent check or permission because of it (a
+  implementation is this: what a body says of itself (`pose.support`,
+  `pose.posture`, `pose.v`, and `pose.wish` once anything sends it) are
+  self-declared descriptions, and the authority and every server MUST NOT
+  grant or relax any rule, consent check or permission because of them (a
   rule that depends on a body's state checks what it can verify on the act:
   the water at the position, the fly permission at take-off). A once-played
   anim (`pose.anim`) rides exactly one packet and is never replayed to a
@@ -755,7 +840,7 @@ copy that was updated and is published again keeps its parts' keys.
   and enters history only as a settlement or a launch (spec/PHYSICS.md §4). A
   disconnect settles at the last accepted state. (An `enter`/`leave`
   activation records *that* someone arrived or left, never who: the
-  authority strips the trigger and `event.by` from the request (scriptrun.js
+  authority strips the trigger and `event.by` from the request (script-run.js
   ANON_EVENTS). What a script itself writes about the arrival is the world's
   choice, visible in its scripts.)
 - **One mover.** A body has one mover (shared/mover.js) and the mover has
@@ -764,8 +849,8 @@ copy that was updated and is published again keeps its parts' keys.
   every runtime) and `drive` join the same table without renaming anything. Every runtime steps a body with it: a person's client
   strides with it, an agent's tick strides with it, and the authority asks it
   where a body may go. Its numbers (a walk 1.55 m/s, a run 4 m/s; a body
-  0.2 m in radius and 1.7 m tall; a 0.8 m step it walks onto without a
-  mantle; a track of 6 m/s and 4 m at most in one step; arrival within
+  0.2 m in radius and 1.7 m tall; a 0.4 m step it walks onto, and a
+  ledge up to its height it climbs; a track of 6 m/s and 4 m at most in one step; arrival within
   0.01 m, up to 0.4) live there and nowhere else: a client or an agent
   carrying its own law is non-conforming, because two walkers that drift by
   a centimetre are two bodies. The body's size is not law: those numbers are
@@ -776,17 +861,27 @@ copy that was updated and is published again keeps its parts' keys.
   with exactly them (`floorStep`'s `height` and `scale`, `bodyBox`'s
   `scale`), as its own walker does: where water reaches on it, its step, its
   haul-out and its box. A body declaring its own size is conforming. The authority's refusal of a step — too fast,
-  into a solid, up a ledge over a step — is the mover's own answer about the
+  into a solid, up a ledge higher than it climbs — is the mover's own answer about the
   same input, and a step the mover takes is one the authority accepts at
   the same millimetre. The floor law is one function, `floorStep`
   (shared/mover.js): `stepWalk` calls it, and so does the authority on each
   point of a move's sweep. The authority reads the same ground the walker
-  does: `@world`'s `terrain` through shared/terrainmath.js (features and
-  heightmaps through shared/terrainshape.js; built once per terrain value)
+  does: `@world`'s `terrain` through shared/terrain-math.js (features and
+  heightmaps through shared/terrain-shape.js; built once per terrain value)
   and its water level (`@world`'s `water`, §4). So a body is supported by the terrain under it or a
-  top within a step, a swimmer is tested as a swimmer (its box a step below
-  the haul-out line), and a ground ledge over a step is refused as solid
-  (`blocker: "ground"`). `place {at}`, `create {at: [x, z]}` and the spawn
+  top within a step, a swimmer is tested as a swimmer (its box 0.8 m below
+  the haul-out line), and a ground ledge higher than the body is refused as solid
+  (`blocker: "ground"`). What holds a body up the authority works out itself
+  (authority/footing.js), never from the pose. `move` is never refused for
+  being in midair and the body record stays where it is; instead, when an
+  actor without `fly` acts with their hands (`grab`, `put`, `use` a seat,
+  etc.) while nothing supports their body, the authority caps their reach
+  height at one jump above the ground below (`support.y + jump.speed² / (2 ·
+  fall.gravity)`) for that action. Where the authority can't tell (carried by
+  another body, a model not measured yet, inside a model's own box, within
+  40 m of a thing that moves or opens at its current animated pose, on a
+  climb route, in water, near things in flight, any drive under way), it lets
+  be. `place {at}`, `create {at: [x, z]}` and the spawn
   alias seat a model's bottom on the support at that one point (x, z): a
   top there, else the ground (not the whole footprint; docs/guide/BUILDING.md). A
   world with no `terrain` is flat at y 0 and dry; `terrain {kind: 'flat',
@@ -813,10 +908,12 @@ copy that was updated and is published again keeps its parts' keys.
   body. Each body has two **gates**, each on or off: `move` — where the
   body is: shoved (a `/boom`'s force too), dragged, carried, seated or
   occupied (classes `shove`, `displace`) — and `touch` — everything else
-  done to it: touched, intimately too, and posed (`touch`, `intimate`,
-  `pose`); and two **lists** of people: `allow`, who always may, every
-  class, whatever the gates say, and `block`, who never may. The answer
-  comes, in this order, from: `block`, then `allow`, then the owner's gate
+  done to it: touched and posed (`near`, `touch`, `pose`); and two **lists** of people: `allow`, who always may, every
+  class, whatever the gates say, and `block`, who never may. No gate opens
+  the class `intimate`, neither a person's own nor a world's default: only
+  the `allow` list does. The answer
+  comes, in this order, from: `block`, then `allow`, then (for `intimate`) no,
+  then the owner's gate
   for the class (`consent {move: true|false, touch: true|false}`), else the
   world's `body-default` for that gate (`@world.body-default {move?,
   touch?}`), else `move` on and `touch` off. A list is set per person:
@@ -835,9 +932,10 @@ copy that was updated and is published again keeps its parts' keys.
   pooled as one asker, `from: "guests"`), at most 32 rows per body; past
   that, a blocked asker's oldest row goes first, so blocked askers never push
   out the others. Only refusals are recorded.
-  What a refusal says and records is rate-limited, never the decision: the
-  relay records a refused reach, puppet, grab or drag once per pair and
-  class per 15 s. Repeated refusals (5 of a class from 3 or more people in 5
+  What is recorded of a refusal is rate-limited, never the decision or its
+  answer: the relay records a refused reach, puppet, grab or drag once per pair and
+  class per 15 s. The one who reaches is told at every new try
+  (above). Repeated refusals (5 of a class from 3 or more people in 5
   min, or 10 at one person in 10 min) write one `auto-cooldown` row for
   moderators per 10 min; guests count as one asker (a guest's identity is per
   connection). Nothing else changes: the asker is told the same consent
@@ -849,7 +947,7 @@ copy that was updated and is published again keeps its parts' keys.
   descriptor, the `body` and `reach` verbs, each body a `force` blast
   reaches, a script's body act) is refused out of range before consent is
   asked, with the same answer whatever that body's gates and lists. A reach
-  descriptor's limb is dropped without a note; a blast counts such a body as
+  descriptor's limb is dropped, and its reacher told how far; a blast counts such a body as
   refused and says so in a note; a script's act is measured from the scripted
   thing, and one with no place (a script on `@world`) is out of range. A drag
   must start within the range; once under way it follows out to 1.5 × the
@@ -872,7 +970,7 @@ copy that was updated and is published again keeps its parts' keys.
   the presence plane a host keeps across a restart (a block is a safety tool:
   one that lapsed with the process would leave its person unguarded while their
   panel says it stands); the reference keeps each world's in `consent.json`
-  beside its log, 0600, written whole (server/livehost.ts). They are never
+  beside its log, 0600, written whole (server/live-host.ts). They are never
   logged. Near, follow and voice are classes
   no gate covers yet; nothing enforces them. "Never wider" covers them too: a
   no (or an ask) to one of them in an old table, switch or world default is
@@ -897,7 +995,7 @@ Speech in a world is public and **arrival-only**:
 - A participant receives speech only for the time they are present: the says the log stream carries after the snapshot they
   adopted at join. A join's snapshot replays no earlier line (its `state.recentChat` is always empty), and nothing
   said before a connection arrived is read back to it, by any route: the chat-history message, the authority's
-  `history` read, or a door built on them (an agent's catch-up). A connection's arrival is the log's seq at its join;
+  `history` read, or a server built on them (an agent's catch-up). A connection's arrival is the log's seq at its join;
   an identity with several connections here counts from the earliest one present. A reconnect is a new arrival.
 - Reading the master log's speech back past your own arrival is a permission, `readChat` (§7: a role holds it; owners
   hold every permission); a server operator (`SERVER_OPERATORS`) reads back only by a role here. Their join says how many lines the log holds
@@ -941,9 +1039,11 @@ guest, member and role, together: `AGENTS.md`, Words.)
 2. **Ids carry no kind.** An identity's shape MUST NOT encode what holds it.
    A reader MUST NOT infer anything about a participant from its id.
 3. **A declared status, never an inferred one.** A participant MAY declare a
-   status at its door (`declares`, one short lowercase word of its own choosing,
-   e.g. `"agent"` or `"ai"`; absent means **undeclared**, and no word is
-   assumed in its place). It is presence:
+   status when connecting (`declares`, one short lowercase word of its own choosing,
+   e.g. `"ai"`; absent means **undeclared**, and no word is
+   assumed in its place). `"agent"` is what older software sends for `"ai"`: a
+   reader takes the two as the same, and where it shows the word, shows "AI". Any other word is
+   shown as it was said. It is presence:
    relayed as sent with the participant's arrival and in a joiner's list of
    who is present, never written to the log, never sent to scripts, and never
    read by `admit`, the consent check or any rate. A host MUST NOT set it for
@@ -959,21 +1059,17 @@ guest, member and role, together: `AGENTS.md`, Words.)
    exists for every client (§5). Where a capability exists for only one
    interface (a route planner, asking for touch, a body's size), it is listed
    as a gap until the other has it.
-5. **Policy by kind is a world's choice, in the open.** A world that wants
-   different rules for declared agents (to admit only declared agents, to
-   require a declaration, or to give declared agents their own rate) says so
-   in a registered `@world` component that everyone can read, keyed on the
-   **declaration**. A host's own door policy (who may enrol, found worlds, or
-   skip an account-age check) is outside this protocol, and it SHOULD be
-   published as the host's terms, not as a hidden branch.
+5. **No rule turns on the declaration.** A world MUST NOT let people in, keep
+   them out, or give them other limits by what they declared or left
+   undeclared, and no component does. Who may enrol at a host is outside this
+   protocol; a host SHOULD publish its terms.
 6. **A false declaration is a moderation matter** (a report, a kick, a ban),
    decided by people. It is never detected by inference.
 
 *Rationale.* A world that infers what is behind an identity keeps that
 inference forever in a forkable log, whichever way it guessed. Equal treatment
-is the default; where the trial period shows that some declared participants
-need different rules, rule 5 is the place to add them, visibly, rather than in
-the authority's code.
+is the rule: every participant comes in by the same door and lives under the same
+limits.
 
 ## 7. The authority
 
@@ -1000,14 +1096,13 @@ refuses the whole batch with that child's code and its index (`index`), never bu
 
 For any `change`, verb-specific checks MAY add to `admit`, never replace it. Accepted, the
 authority appends the request as a `request` entry (`body {args, salt}`) and its result as one `change` entry
-caused by it. A refused request is answered to its asker and nothing is appended. The reference authority keeps
-it, values included, in an in-memory ring for diagnosis, never persisted. A refused write still costs its asker
+caused by it. A refused request is answered to its asker and nothing is appended. A refused write still costs its asker
 rate, as an entry would; a refusal of what a body does or says about itself (`move`, `body`, `reach`, `consent`,
 `inbox`, `wait`, `leave`), and one about the asker's identity, the rate itself, or `busy` (the host's load or the
 world's moment, never the sender's doing, including an engine cut refused while things are in flight), doesn't. **Every
 code is registered** in `spec/refusal-codes.json` (code, meaning, when, and
 the words renamed before release; the reference keeps it in
-shared/protocol/refusalcodes.js, a pointer): a code is answered to every client, so a removal or a changed
+shared/protocol/refusal-codes.js, a pointer): a code is answered to every client, so a removal or a changed
 meaning needs an acknowledged re-pin, and
 a new one is a new row. A file named inside a `when` is a pointer too. **Every appended `change` passes the gate** (`admit`), except that the
 authority's own follow-ups inside a write pass it without the asker's rights, locks, keys or in-flight
@@ -1090,16 +1185,16 @@ keeps `basic`'s entry and drops `member`'s. So nothing reading folded state sees
 patch is read so before it merges, and a `role-defs` write naming both is refused. A stored `guest` is no role,
 even in an old `role-defs`, and a `who` naming it admits owners only.
 
-A log is **collided** when any `set` of `@world.role-defs` in it gives `basic`,
+A log has a **role conflict** (historically called "collided") when any `set` of `@world.role-defs` in it gives `basic`,
 `guest` or `member` a custom shape (an integer `rank` 1–254). This holds even if
 that role was later deleted. Each of these ids was once free for a world's own
 role. Before 12-06, `basic` was free and `guest` was not yet reserved. Before
 10-28, `member` was free; from then until 12-06 it was the lowest built-in role. Its stored role words now read
 with another meaning, and nothing in the log marks when that meaning changed
-(the case §10's versioning rule names). A collided log is detected per op, on
+(the case §10's versioning rule names). A role-conflict log is detected per op, on
 the raw entries, so the fold and its digests don't change. A redacted
-`role-defs` value can't be checked, so it counts as collided too. A server
-doesn't serve a collided log: it says so at boot, anyone the world's door would
+`role-defs` value can't be checked, so it counts as a role conflict too. A server
+doesn't serve a role-conflict log: it says so at boot, anyone the world's access rules would
 show it to is told why in plain words when they try to join, and nothing is
 deleted. Repair, if wanted, is offline: a rewrite into a new log.
 
@@ -1137,7 +1232,7 @@ component of an entity needs builder; changing `@world` needs owner, except
 `blueprints:*` (publishing a blueprint: build), the ground (`terrain`,
 `terrain-feature:*`, `terrain-tile:*`: build, since shaping the ground is
 building), `assets:*` (generate), the
-world's look (`about`, `sky`, `water`, `grass`, `bounds`, `spawn`:
+world's look (`about`, `sky`, `environment`, `water`, `grass`, `bounds`, `spawn`:
 editWorld), and `roles:*` (the grant rule). Removing the last owner is
 refused while `@world.keep-owner` is absent or true (starter config, on); an
 owner who sets it false may leave the world ownerless on purpose. A world with
@@ -1166,14 +1261,14 @@ first, and the moderator log holds them. A kick does not bar anyone, because a k
 A participant is listed when the world holds a role row for them. An expired row does not count. A moderation power
 that reaches a participant only through `default-role` opens nothing. Listed owners and listed holders of a moderation power
 pass the join rule, the account age rule and the capacity limit. None of them gets past a ban. A server operator gets
-past every door. One function decides for every door (a join,
+past every access check. One function decides for every check (a join,
 a listing, an HTTP read, the re-check after any change to `access`,
 `default-role` or a role): a reference authority removes whoever may no
 longer be in the world, with close code 4010, and a client doesn't redial it.
 Joining never founds a world, and a guest can't found one (it would have no
-one to own it). A client offers four doors, presets that write `access` and the
+one to own it). A client offers four access modes, presets that write `access` and the
 newcomer role: open (newcomers build), public (newcomers hold the basic role),
-invite-only, and watch. (The first-protocol server wrote the same doors as
+invite-only, and watch. (The first-protocol server wrote the same modes as
 rungs below visitor, `none` and `spectator`, and `*` for everyone not named;
 §14 translates them to `access`, its `visitor` to `basic`, and a person's
 `spectator` or `none` grant to `imported-roles:<id>`, carried as it was.) **Two
@@ -1243,7 +1338,7 @@ role holds `build`). The *invoker* (whoever's request this is). The
 **Operator repair (narrow, recorded).** A server operator (an account the host names in `SERVER_OPERATORS`) enters every
 world, but its ordinary requests are judged by the world like anyone's. To mend a world whose owners are gone or locked
 out it has one more capability, reached only by the server's `operator-repair` message, never by a request word: `set`
-and `delete` of @world's door components (`roles:<id>`, `access`, `default-role`, `role-defs`) and `unban` (lifting a
+and `delete` of @world's access/role components (`roles:<id>`, `access`, `default-role`, `role-defs`) and `unban` (lifting a
 ban or a kick, its own included). These pass without the world's rights, keys, grant rule or the operator's own
 sanctions there; every other check (shape, value, `rolesCheck`, the last owner) still applies, and nothing else is
 opened. Each repair is the operator identity's own request whose body carries `operator: true` (an `unban`'s
@@ -1281,7 +1376,8 @@ person's own word tell them no over people); it has a documented override
 reaches another person's body — standing close, following, touching
 (plainly or intimately), posing, knocking over, carrying, speaking into the
 ear — is decided by **their** consent (§5): their two gates, `move` and
-`touch`, and their allow and block lists, which win over the gates. No role, including owner,
+`touch`, and their allow and block lists, which win over the gates and
+alone open intimate touch. No role, including owner,
 overrides a consent refusal: this is the one veto standing *outside* the
 role ladder, and it is the affected party's, never the installer's or the
 invoker's. Sitting is not on the table: it is consent to the seat's own
@@ -1305,12 +1401,12 @@ asked. Nothing is silently lost on either side.
 ### Perception and inspection
 
 Every kind of mind in a world follows one rule. Which component is which is marked on the registry itself
-(`componentspec.js`: `perceived`, and `sim` with the client line that reads it); `shared/protocol/perceive.js` holds the
+(`component-spec.js`: `perceived`, and `sim` with the client line that reads it); `shared/protocol/perceive.js` holds the
 one projection every reader goes through.
 
 - **Perception** is what a body in the room could notice. That is what is drawn and switched on, where it is and how big
   it is, what it says, and how it moves, glows and sounds. It is also what a thing visibly offers, like a seat or a
-  door's open, and what you learn by trying. Everyone has perception.
+  world is open to you, and what you learn by trying. Everyone has perception.
 - **Inspection** is how a thing was made. That is its components as stored, its scripts, hidden and switched-off things,
   edit locks, who made it, and the change history. Inspection takes the `inspect` permission. Where a `can` stores no
   value for it, it reads as `build` there ("Permissions", above), so a world that gave a role `build` before `inspect`
@@ -1404,7 +1500,7 @@ Each activation that changes something is one `request` entry (actor `script:<en
 naming the source hash, sponsor, trigger, clock and seed) plus one
 all-or-nothing batch through the same `admit`. The request also names the
 engine it ran on (`engine`). An act is re-run under its api's counted limits
-(fuel, memory, stack, calls, ops, says, bodies, uses, ids: `scriptrules.js`
+(fuel, memory, stack, calls, ops, says, bodies, uses, ids: `script-rules.js`
 COUNTED_BY_API, never a reader's own defaults); a row never changes, and a new
 default is a new api's row. The act names no
 limits, and never a limit of time: wall time only guards the host's thread,
@@ -1474,7 +1570,7 @@ away from it.
 
 - **Units**: metres, kilograms, seconds. Instants are epoch milliseconds.
   Angles are radians, as everywhere on the wire (§9).
-  One exception: a station's `look` limits (`yaw`, `pitch`) are degrees (shared/sockbody.js).
+  One exception: a station's `look` limits (`yaw`, `pitch`) are degrees (shared/socket-body.js).
   The shape audit moved the last degrees: `look-at`'s yaw, pitch and
   speed (rad, rad/s) and `sky.azimuth` (where the sun stands round the
   horizon: default π, within ±2π; a v1 degree value is converted by the
@@ -1499,7 +1595,7 @@ away from it.
   and `any` fields are classified whole in the registry audit.
 - **Every vector names its frame** in its definition: the thing's own frame,
   its parent's, or the world's. (A particle effect's `gravity` is the
-  world's; its other vectors are the emitter's: shared/particle_effects.js.)
+  world's; its other vectors are the emitter's: shared/particle-effects.js.)
 - **Colours** are integers, sRGB (`0xffd9a0`).
 - **Asset references are stored as written**: a `model` is its library path, a
   `particles` Essential its name, a `grass` preset its name. That is the
@@ -1508,13 +1604,13 @@ away from it.
   it as one of the content addresses, `sha256:<64 hex>` (the one spelling a
   value is written in: `model-hash`, `copy-of.from`, a script's `src`, an
   uploaded effect), never instead of it: the authority stamps `model-hash`
-  when its catalogue already knows the hash (server/modelcatalogue.ts hashes
+  when its catalogue already knows the hash (server/model-catalogue.ts hashes
   the library original at measure, off the request; the authority never
   hashes), drops it when the model changes to one it can't hash (a fork's
   copy carries its parent's `model-hash` as it stood, or none), and nothing
   breaks when it is absent or the host's index is lost. An
-  `eido:sha256/<64 hex>` value stored before is still read. The door's one rewrite is a spelling,
-  not a resolution (shared/protocol/assetref.js `atWrite`): the first
+  `eido:sha256/<64 hex>` value stored before is still read. The authority's one rewrite is a spelling,
+  not a resolution (shared/protocol/asset-ref.js `atWrite`): the first
   protocol's makeGrass knobs → the flora spelling, noted in the reply; an
   unknown grass preset is refused.
 - **An enum member a reader doesn't know** drops that field: the reader reads
@@ -1645,7 +1741,7 @@ them, and the suite holds them to it), not part of conformance.
   `commitment` that no redaction names folds as *absent(redacted)*, like a redacted one,
   and is diagnosed `commitment-unredacted` naming its line. Nothing else follows:
   writes go on, and restoring the line is the operator's to do.
-- Redacting a `@world.role-defs` value makes the world collided for good (§7):
+- Redacting a `@world.role-defs` value makes the world a role-conflict log for good (§7):
   it can no longer be checked for a custom `basic`, `guest` or `member`.
 
 ## 13. Genesis and governance
@@ -1663,6 +1759,8 @@ them, and the suite holds them to it), not part of conformance.
   `requires` is the sorted, unique list of feature ids (`namespace:name@major`, at most 64) a reader must implement to read
   the world; later ones are added only by a governance entry's `requiresAdd` (a monotonic union, never removed). A feature
   this reader doesn't implement, declared anywhere, means "unsupported feature" and no world (never a partial fold).
+  A reader checks genesis `requires` before genesis's other fields, so a world that needs something newer (another kind of
+  key, say) reads as "unsupported feature", never as malformed.
   This reader implements one feature id, `eidoverse:object-root@1` (§3, Objects). This server's new worlds declare it, unless
   their founding passes `requires: []`. So does a world that the translator makes. A fork declares what its source declared.
   `provenance {registry, writer}` names the writer and its exact source tree (`docs/decisions/LOG-VOCABULARY.md` §F F-2):
@@ -1731,7 +1829,7 @@ this protocol. A translated log is an ordinary log of this protocol, and these h
   `climb {points: path, reach: radius, speed}` and `label: name` (the first protocol's clamps); `collision {enabled: false}` is
   `collider {enabled: false}`; `environment`'s `spawn` is `@world.spawn` (a later one a `spawn-point` thing), `bounds`
   `@world.bounds`, `floor` `@world.terrain {kind: 'flat', height: floor}` (a world with a terrain keeps it, and the floor
-  is listed under `unmapped` as the conflict), `sky` `@world.sky.gradient` (sRGB to linear) and
+  is listed under `unmapped` as the conflict), `sky` `@world.sky.color` (two stops, mixed in linear light) and
   a directional `light` thing (the first protocol's sun, defaults included), `particles` a `particles` child naming a
   derived dust document with the first protocol's count, range and colour (within the effect limits). What has
   no home (the sky's `ambient`, a value an effect clamps, an unknown key, or a v1 `particles` `origin` paired with `part` where lifting to a child would detach from the model node) rides `imported:<component>` on its thing and

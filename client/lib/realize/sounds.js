@@ -8,18 +8,18 @@
 // the camera. The meaning of the bag lives in shared/sound.js; this file only renders it.
 //
 // Rules:
-//   1. One AudioContext (../audio/audioctx.js): a fresh context per sound would hit Chrome's cap in a room with six radios.
+//   1. One AudioContext (../audio/audio-ctx.js): a fresh context per sound would hit Chrome's cap in a room with six radios.
 //   2. Autoplay: the browser may refuse play() until a gesture. Every sound rides the shared unlock queue
-//      (../audio/audiounlock.js), which retries all held elements on the first gesture and says so in chat.
+//      (../audio/audio-unlock.js), which retries all held elements on the first gesture and says so in chat.
 //   3. The clock is the server's: with `t0` every client seeks to the same playhead ((serverNow - t0) × pitch, mod duration
 //      when looping), so a late joiner hears the same bar as everyone else. Without it, the top of the track.
 //      A pitch change that keeps t0 doesn't re-seek here, so a joiner (who seeks at the new pitch) can then drift from us.
-//      serverNow() is this client's estimate of the authority's clock (../serverclock.js).
+//      serverNow() is this client's estimate of the authority's clock (../server-clock.js).
 //   4. Replace (same id, new bag): same src → adjust in place (volume, loop, playing, re-seek on a new t0); new src →
 //      tear down and rebuild. A sound whose entity left the scene keeps its graph but is silenced (gain 0) until the
 //      entity is back.
 //   5. The listener has the last word on loudness: every graph ends in one world bus whose gain is the audio panel's
-//      `world volume` (voiceconsent.js volumeFor('world'), live on 'audio:volume'). What you hear is authored × yours.
+//      `world volume` (voice-consent.js volumeFor('world'), live on 'audio:volume'). What you hear is authored × yours.
 //   6. Silent at radius. The distance gain is shared/sound.js gainAt (BasisVR's natural curve: inverse inside, a
 //      (1-t)² taper over the last 5% to exactly 0), applied on the sound's own gain node in the tick. The panner only
 //      places it (HRTF direction, rolloff 0): Web Audio's `inverse` model clamps at maxDistance instead of reaching 0.
@@ -27,24 +27,25 @@
 //      paused (their playhead is found again on the shared clock when they come back).
 //   8. A limiter (DynamicsCompressor, −6 dB, 20:1, 3 ms) sits between the world bus and the speakers: a clipped upload
 //      can't go past full scale.
-//   9. Where the bytes come from (shared/mediasrc.js): a store file always; a trusted host's link always, unless it is a page
-//      (mediasrc.js tier.page: never fetched, it can't play yet); any other link ONLY if this viewer turned on
-//      "allow untrusted links" (mediaprefs.js); otherwise nothing is fetched. Links go with no Referer (the page's <meta name="referrer">). Every link is tried as a CORS request first (Web Audio
+//   9. Where the bytes come from (shared/media-src.js): a store file always; a trusted host's link always, unless it is a page
+//      (media-src.js tier.page: never fetched, it can't play yet); any other link ONLY if this viewer turned on
+//      "allow untrusted links" (media-prefs.js); otherwise nothing is fetched. Links go with no Referer (the page's <meta name="referrer">). Every link is tried as a CORS request first (Web Audio
 //      needs it; its host sees the page's Origin); a host without CORS headers plays from a plain element instead,
 //      volume by the same distance curve (no HRTF, no limiter: said once in the console).
-//  10. Mute for me (mediaprefs.js): a muted thing's sound is gain 0, never logged.
+//  10. Mute for me (media-prefs.js): a muted thing's sound is gain 0, never logged.
 import { THREE, camera } from '../core.js';
 import { bus, CONFIG } from '../base.js';
 import { entities, bags } from '../world.js';
-import { audioContext, existingAudioContext } from '../audio/audioctx.js';
-import { serverNow } from '../serverclock.js';
-import { playWhenAllowed } from '../audio/audiounlock.js';
-import { volumeFor } from '../audio/voiceconsent.js';
+import { audioContext, existingAudioContext } from '../audio/audio-ctx.js';
+import { serverNow } from '../server-clock.js';
+import { volumeWorks } from '../audio/element-volume.js';
+import { playWhenAllowed } from '../audio/audio-unlock.js';
+import { volumeFor } from '../audio/voice-consent.js';
 import { registerHandler, commitEdit } from '../edit/inspect.js';
 import { toast, flashHint } from '../ui/ui.js';
 import { normalizeSound, gainAt, evenGainAt, SOUND_STORE } from '../../../shared/sound.js';
-import { mediaTier, clientMayFetch, mediaUrl } from '../../../shared/mediasrc.js';
-import { allowUntrusted, isMineMuted, toggleMineMuted, RIGHTS_WARNING } from '../mediaprefs.js';
+import { mediaTier, clientMayFetch, mediaUrl } from '../../../shared/media-src.js';
+import { allowUntrusted, isMineMuted, toggleMineMuted, RIGHTS_WARNING } from '../media-prefs.js';
 
 export const VOICES = 32;
 const playing = new Map();
@@ -69,7 +70,7 @@ bus.on('audio:volume', ({ cat, value }) => { if (cat === 'world' && worldBus) wo
 export const worldBusNode = () => worldGain();
 export const _worldBus = () => worldBus;
 export const _limiter = () => limiter;
-export const effectiveGain = (id) => { const h = playing.get(id); if (!h) return null; return (h.plain ? h.el.volume : h.gain.gain.value * (worldBus?.gain.value ?? volumeFor('world'))); };
+export const effectiveGain = (id) => { const h = playing.get(id); if (!h) return null; return (h.plain ? (h.el.muted ? 0 : h.el.volume) : h.gain.gain.value * (worldBus?.gain.value ?? volumeFor('world'))); };
 const _pos = new THREE.Vector3();
 const _fwd = new THREE.Vector3();
 const _up = new THREE.Vector3();
@@ -99,15 +100,23 @@ function buildGraph(id, sound, { plain = false } = {}) {
       console.warn(`[sounds] ${id}: ${mediaTier(sound.src, 'audio').host} sends no CORS headers, so it can't be positional; playing it plainly (distance volume, no panning)`);
       teardown(id); const p = buildGraph(id, h.sound, { plain: true }); if (p.sound.playing) { seekTo(p); playWhenAllowed(p.el, `sound ${id}`); }
     }, { once: true });
-  } else el.volume = 0;
+  } else el.muted = true;
   playing.set(id, h);
   return h;
+}
+
+function setLoudness({ id, el }, v) {
+  const works = volumeWorks(), playing = !el.paused;
+  if (works) el.volume = v;
+  el.muted = v === 0 || works === null;
+  if (playing && el.paused) playWhenAllowed(el, `sound ${id}`);   // Safari may pause an element a script unmutes
 }
 
 function teardown(id) {
   const h = playing.get(id);
   if (!h) return;
   playing.delete(id);
+  h.el.__ewWantPlay = false;
   try { h.el.pause(); } catch { }
   h.el.removeAttribute('src'); try { h.el.load(); } catch { }
   try { h.srcNode?.disconnect(); h.gain?.disconnect(); h.panner?.disconnect(); } catch { }
@@ -152,9 +161,20 @@ function applyFrom(id, data) {
   h.el.loop = sound.loop;
   h.el.playbackRate = sound.pitch ?? 1;
   if (sound.playing) {
-    if (prev.t0 !== sound.t0 || prev === sound || h.el.paused) seekTo(h);
-    if (!h.capped && !h.done) playWhenAllowed(h.el, `sound ${id}`);
+    const root = entities.get(id);
+    const far = isMineMuted(id) || (!!root && (root.getWorldPosition(_pos), camera.getWorldPosition(_me), _pos.distanceTo(_me) >= sound.radius));
+    if (far) {
+      h.done = false;
+      h.capped = true;
+      h.el.__ewWantPlay = false;
+      try { h.el.pause(); } catch { }
+    } else {
+      if (prev.t0 !== sound.t0 || prev === sound || h.el.paused) seekTo(h);
+      if (!h.capped && !h.done) playWhenAllowed(h.el, `sound ${id}`);
+    }
   } else {
+    h.capped = false;
+    h.el.__ewWantPlay = false;
     h.el.pause();
   }
 }
@@ -187,10 +207,10 @@ export function tickSounds() {
   const heard = new Set(want.slice(0, VOICES));
   for (const h of playing.values()) {
     const on = heard.has(h);
-    if (h.plain) h.el.volume = on ? Math.min(1, h.want * (worldBus?.gain.value ?? volumeFor('world'))) : 0;
+    if (h.plain) setLoudness(h, on ? Math.min(1, h.want * (worldBus?.gain.value ?? volumeFor('world'))) : 0);
     else h.gain.gain.value = on ? h.want : 0;
-    if (on && h.capped) { h.capped = false; if (h.sound.playing && !h.done) { seekTo(h); playWhenAllowed(h.el, `sound ${h.id}`); } }
-    else if (!on && h.want > 0 && !h.capped) { h.capped = true; try { h.el.pause(); } catch { } }
+    if (on && h.capped) { h.capped = false; if (h.sound.playing && !h.done) { seekTo(h); if (!h.done) playWhenAllowed(h.el, `sound ${h.id}`); } }
+    else if (!on && h.sound.playing && !h.done && !h.capped) { h.capped = true; h.el.__ewWantPlay = false; try { h.el.pause(); } catch { } }
   }
 }
 
@@ -231,6 +251,6 @@ async function uploadThenSet(id) {
   if (r.errors?.length) flashHint(`🔊 ${r.errors.join(' · ')}`, 6000);
   else flashHint(`🔊 ${path.split('/').pop()} — playing`, 3000);
 }
-registerHandler('sound', (id, _obj, k, _v, opts) => { if (k !== 'upload' || opts?.live) return false; uploadThenSet(id); return true; });
-registerHandler('sound', (id, _obj, k, _v, opts) => { if (k !== 'mute' || opts?.live) return false; const m = toggleMineMuted(id); flashHint(m ? '🔇 muted for you (nobody else)' : '🔊 you hear it again', 2500); return true; });
-registerHandler('comp', (id, _obj, k, _v, opts) => { if (k !== 'add:sound' || opts?.live) return false; uploadThenSet(id); return true; });
+registerHandler('sound', (id, _obj, k) => { if (k !== 'upload') return false; uploadThenSet(id); return true; });
+registerHandler('sound', (id, _obj, k) => { if (k !== 'mute') return false; const m = toggleMineMuted(id); flashHint(m ? '🔇 muted for you (nobody else)' : '🔊 you hear it again', 2500); return true; });
+registerHandler('comp', (id, _obj, k) => { if (k !== 'add:sound') return false; uploadThenSet(id); return true; });

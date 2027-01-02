@@ -22,6 +22,7 @@
 import { launchBrowser, ownedWorld, checker, iwerInit, xrGLOrNa, visorShown, enterVR } from '../harness/probe-harness.mjs';
 import { pause } from '../gate/wait.ts';
 import { helloOf } from '../../shared/protocol/hello.js';
+import { SKY_GUARD } from '../harness/sky-guard.mjs';
 
 const C = checker(), { check, done } = C;
 const FULL = process.env.LAB_FULL === '1';   // test/labs/xr-pointer.lab.mjs: every row; the gate: the smoke pass
@@ -51,7 +52,7 @@ try {
   const L = await launchBrowser(); browser = L.browser;
   await xrGLOrNa('xr-pointer', L.page, C, async () => { await browser.close(); await world.close(); });
   const pg = await L.page();
-  await pg.addInitScript(() => { if (window.__probeInit) return; window.__probeInit = true; try { localStorage.setItem('ew-cloud-quality', 'off'); } catch {} });   // THE SKY GUARD
+  await pg.addInitScript(SKY_GUARD);   // THE SKY GUARD
   await iwerInit(pg);
   pg.on('pageerror', (e) => errs.push(String(e)));
   pg.on('console', (m) => { if (m.type() === 'error') conErrs.push(m.text().slice(0, 200)); });
@@ -65,7 +66,7 @@ try {
 
   // ---- in-page helpers ----------------------------------------------------------------------------------------------
   await ev(pg, async () => {
-    const [xr, pc, dq, xp, prefs] = await Promise.all(['./lib/xr/xr.js', './lib/avatar/platecard.js', './lib/xr/domquad.js', './lib/xr/xrpointer.js', './lib/xr/xr-prefs.js'].map((m) => import(m)));
+    const [xr, pc, dq, xp, prefs] = await Promise.all(['./lib/xr/xr.js', './lib/avatar/plate-card.js', './lib/xr/dom-quad.js', './lib/xr/xr-pointer.js', './lib/xr/xr-prefs.js'].map((m) => import(m)));
     const T = EW.THREE, dev = window.__iwerDevice;
     const H = globalThis.__h = { xr, prefs, pc, dq, xp, T, R: {}, clicks: 0 };
     // every frame wait: polled on the app's frame number until `step(frames so far)` says done (anything but undefined);
@@ -134,7 +135,7 @@ try {
   // ---- the settings quad, alone, with its VR tab chosen by a real trigger ----------------------------------------------
   const st0 = await ev(pg, async () => {
     const dq = __h.dq;
-    for (const q of dq.domQuadIds()) dq.domQuadShow(q, q === 'settings');   // shown synchronously (domquad.js setVisible)
+    for (const q of dq.domQuadIds()) dq.domQuadShow(q, q === 'settings');   // shown synchronously (dom-quad.js setVisible)
     const dom = dq.domQuadTexture('settings')?.dom; if (!dom) return { noSettings: dq.domQuadIds() };
     __h.watch(dom);
     const tab = document.getElementById('sec-vr-tab'); tab.scrollIntoView({ block: 'nearest', inline: 'center' });
@@ -319,8 +320,8 @@ try {
       H.prefs.setXrPref('dotVisibility', 'always'); await H.frames(4);
       out.plainAlways = { dot: read().visible, kind: H.dbg().dot.kind };
       H.prefs.setXrPref('dotVisibility', 'contextual');
-      // the record every reader holds is the fold's (world.js bagOf reads replica.st, C7c): the probe's fake entity gets a fake record there
-      // an INTERACTABLE record: a reactions component (xrpointer.js interactable). Until 12-06 this was a `sockets` map on
+      // the record every reader holds is the fold's (world.js componentMapOf reads replica.st, C7c): the probe's fake entity gets a fake record there
+      // an INTERACTABLE record: a reactions component (xr-pointer.js interactable). Until 12-06 this was a `sockets` map on
       // the host, which the fold no longer has (a socket is a child entity with a `socket` component, world.js socketsOn)
       replica.st.entities['probe-box'] = { born: 0, c: { transform: {}, reactions: { click: [{ say: 'probe' }] } } }; await H.frames(5);
       const d = read(), fn = from.clone().sub(at).setY(0).normalize();   // the face toward the hand: its plane is 0.3 m out along fn
@@ -371,7 +372,7 @@ try {
   console.log(`  · ${at()} smoothing`, J(sm));
   // in headless software GL a frame is tens to hundreds of ms, so the lag closes in a frame or two; what must hold:
   // right after the step the aim trails the controller (it is filtered), and it closes to nothing (it is not stuck)
-  const firstLag = sm.rows.find((r) => r.lag > 5e-5);   // frameloop.js caps dt at 0.1 s: two frames after the step at least 0.15·e^(−2·0.1/τ) ≈ 2e-4 rad is left
+  const firstLag = sm.rows.find((r) => r.lag > 5e-5);   // frame-loop.js caps dt at 0.1 s: two frames after the step at least 0.15·e^(−2·0.1/τ) ≈ 2e-4 rad is left
   check('smoothing is wired: after a 0.15 rad step the aim trails the controller, then closes on it', !!firstLag && sm.rows.at(-1).lag < 0.002 && sm.settled < 0.002, J(sm));
   check('…the beam is drawn along the smoothed aim, not the raw controller ray (on the frame it lags)', !!firstLag && firstLag.beamToAim < 1e-5 && firstLag.beamToRaw > 5e-5, J(firstLag));
 
@@ -471,13 +472,13 @@ try {
     const cv = m.material.map.image, px = cv.getContext('2d').getImageData(0, 0, cv.width, cv.height).data;
     let solid = 0, bright = 0; for (let i = 0; i < px.length; i += 4) { if (px[i + 3] > 200) solid++; if (px[i + 3] > 200 && Math.max(px[i], px[i + 1], px[i + 2]) > 150) bright++; }
     const hand = __h.xr.xrHands().right, ray0 = new T.Vector3().setFromMatrixPosition(hand.ray.matrixWorld);
-    const mb = card.querySelector('[data-act=mention]');
+    const more = card.querySelector('[data-act=more]');
     return { rastered, inScene: m.parent === EW.scene, visible: m.visible, node: !!m.material.isNodeMaterial && !!m.material.outputNode,
       depthCard: +mp.clone().sub(eye).dot(f).toFixed(3), depthPlate: +P.clone().sub(eye).dot(f).toFixed(3),
       along: +off.dot(r).toFixed(3), want: +(hw + (10 + w / 2) * s).toFixed(3), up: +off.y.toFixed(3), rightOfPill: +(off.dot(r) - meshW / 2 - hw).toFixed(3),
       facing: +nz.dot(toEye).toFixed(4), upright: +Math.abs(new T.Vector3(1, 0, 0).applyQuaternion(m.getWorldQuaternion(new T.Quaternion())).y).toFixed(4),
       radPerPx: +(meshW / w / dist).toFixed(5), raster: +(cv.width / w).toFixed(2), solid: +(solid / (cv.width * cv.height)).toFixed(3), bright,
-      xr: card.dataset.xr !== undefined, mention: mb ? getComputedStyle(mb).display : 'absent', text: card.textContent.replace(/\s+/g, ' ').trim(), offDesk: card.getBoundingClientRect().right < 0,
+      xr: card.dataset.xr !== undefined, buttons: [...card.querySelectorAll('button')].map((b) => b.dataset.act), more: !!more && more.getClientRects().length > 0, text: card.textContent.replace(/\s+/g, ' ').trim(), icons: [...card.querySelectorAll('.pc-icon')].map((i) => `${i.getAttribute('aria-label')} ${i.dataset.on}${i.querySelector('svg') ? '' : ' undrawn'}`), offDesk: card.getBoundingClientRect().right < 0,
       laser: { vis: hand.laser.visible, len: +hand.laser.scale.z.toFixed(3), op: hand.laser.userData.opacity.value, want: +ray0.distanceTo(P).toFixed(3) } };
   });
   console.log(`  · ${at()} card`, J(geo));
@@ -488,9 +489,9 @@ try {
   check('C5 …facing the eye, upright (no roll)', geo.facing > 0.995 && geo.upright < 0.01, J({ facing: geo.facing, upright: geo.upright }));
   check('C6 …at the panels\' angular size (0.002 rad per CSS px), rasterised at 2.5 px per CSS px', Math.abs(geo.radPerPx - 0.002) < 0.0001 && Math.abs(geo.raster - 2.5) < 0.05, J({ radPerPx: geo.radPerPx, raster: geo.raster }));
   check('C7 …drawn: its raster landed, an opaque card with ink on it (not an empty or faded raster)', geo.rastered === true && geo.solid > 0.8 && geo.bright > 200, J({ rastered: geo.rastered, solid: geo.solid, bright: geo.bright }));
-  check('C8 rows: name, mic off, headphones off, not in VR', /vrpeer/.test(geo.text) && /mic off/.test(geo.text) && /headphones off/.test(geo.text) && /not in VR/.test(geo.text), geo.text);
-  // the buttons row shows in VR (d48157cc2: the person menu's "⋯"); "mention" types into the desktop chat box, so it is there and hidden
-  check('C9 …its "mention" button is on the card and hidden in VR; the DOM card is off the desktop mirror', geo.xr && geo.mention === 'none' && geo.offDesk, J({ xr: geo.xr, mention: geo.mention, offDesk: geo.offDesk }));
+  check('C8 the name, and an icon each for mic off and headphones off', /vrpeer/.test(geo.text) && ['mic off false', 'headphones off false'].every((i) => geo.icons.includes(i)), J({ text: geo.text, icons: geo.icons }));
+  // VR has no right-click, so ⋯ is the only way from the card to the person menu
+  check('C9 …⋯ is its one button and shows in VR; the DOM card is off the desktop mirror', geo.xr && geo.buttons.join() === 'more' && geo.more && geo.offDesk, J({ xr: geo.xr, buttons: geo.buttons, more: geo.more, offDesk: geo.offDesk }));
   await ev(pg, () => __h.down('right'));
   const c1 = await watch((s) => !s.open);
   const m1 = await ev(pg, () => __h.pc.plateCardMesh()?.visible ?? null);
@@ -594,7 +595,7 @@ try {
   const gone = await ev(pg, () => { const hs = __h.xr.xrHands(); return { beams: ['left', 'right'].map((k) => !!hs[k]?.laser.parent), held: __h.xr.xrDebug().held }; });
   check('leaving VR takes the beams out of the scene', !gone.beams.some(Boolean) && gone.held === null, J(gone));
   check('no page errors', errs.length === 0, errs.slice(0, 3).join(' | '));
-  // IWER's null eye framebuffer is client/lib/xr/xr_nullfb.js's: its WeakMap error is a regression here, not an artifact
+  // IWER's null eye framebuffer is client/lib/xr/xr-null-fb.js's: its WeakMap error is a regression here, not an artifact
   const other = conErrs.filter((t) => !/401|whoami/.test(t));
   check('no console errors', other.length === 0, other.slice(0, 3).join(' | '));
   if (FULL) {

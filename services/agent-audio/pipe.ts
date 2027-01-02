@@ -1,25 +1,13 @@
 /**
- * Source-agnostic, harness-agnostic agent audio pipe on the human WebRTC SFU lane.
- *
- * Single attachment path: joins the world server as a cryptographically bound
- * `surface: "voice"` auxiliary leg (attached to the agent's live embodied primary),
- * negotiates directly with the world's in-process SFU, and exposes:
- *   - Loopback WebSocket (`--listen`, bound strictly to 127.0.0.1; refuses any HTTP
- *     request or WS upgrade carrying an `Origin` header to block browser CSRF):
- *       - Binary frames: raw PCM16LE at `inRate` Hz (ffmpeg resamples to 48 kHz mono -> Opus)
- *         or raw 20 ms Opus payloads (`inFormat: "opus"`).
- *       - JSON control: `{type:"clear"}` (alias `hush`), `{type:"hear", recv:true|false}`,
- *         `{type:"status"}`, `{type:"attest-mode", auto:true|false}`, `{type:"attest-after", seq, text}`.
- *       - Outbound JSON events: `{type:"say", seq, text, by}` (own world says for external TTS
- *         adapters), `{type:"heard", speaker, format, rate, pcm|opus}` (opt-in `--hear`),
- *         `{type:"aired", seq}`, `{type:"status", ...}`.
- *   - Optional stdin PCM16LE stream (`--stdio-in`).
- *   - Own-say `attest {seq, digest, gen}` sent ONLY after `RtpPacer.mark()` confirms the
- *     utterance's packets actually aired, and cancelled unconditionally by `clear()`.
+ * Agent audio pipe on the WebRTC SFU lane (`surface: "voice"` auxiliary leg).
+ * Loopback WS (`127.0.0.1` only; rejects any `Origin` header to block browser CSRF): binary PCM16LE/Opus frames in;
+ * JSON control (`clear`/`hush`, `hear`, `status`, `attest-mode`, `attest-after`) and events (`say`, `heard`, `aired`, `ended`, `status`).
+ * Own-say `attest` fires only after `RtpPacer.mark()` confirms packets aired and is cancelled by `clear()`.
  */
 import type { RtpPacket } from "werift";
 import { helloOf } from "../../shared/protocol/hello.js";
 import { sha256 } from "../../shared/protocol/hash.js";
+import { CUE_REPEAT_MS } from "../../shared/presence-wire.js";
 import { FfmpegOpusDecoder, FfmpegOpusEncoder, OpusPacketizer, type OpusEncoder } from "./codec.ts";
 import { OPUS_FRAME_SAMPLES, RtpPacer } from "./pacer.ts";
 import { SfuPeer, type SfuCredential } from "./sfu-peer.ts";
@@ -115,6 +103,8 @@ export class AgentAudioPipe {
   private pendingSay: { seq: number; text: string } | null = null;
   private pendingAttestCount = 0;
   private attestedSeqs = new Set<number>();
+  /** Says whose audio was handed in and hasn't ended yet. */
+  private sounding = new Set<number>();
   private fatalExitCode: number | null = null;
   private fatalReason: string | null = null;
   private exitWaiters: Array<(r: { code: number; reason: string }) => void> = [];
@@ -156,11 +146,20 @@ export class AgentAudioPipe {
     this.pacer = new RtpPacer(
       (rtp) => this.sfu.writeRtp(rtp),
       {
-        onActiveChange: (speaking) => {
-          this.sendWorld({ type: "typing", to: null, state: speaking ? "mic" : "off" });
-        },
+        onActiveChange: (speaking) => this.cueSpeaking(speaking),
       },
     );
+  }
+
+  private cueGen = 0;
+  /** The mic cue stands for CUE_MS with whoever gets it, so it's sent again while the voice goes on, as a browser does. */
+  private cueSpeaking(speaking: boolean): void {
+    const gen = ++this.cueGen, send = () => {
+      if (gen !== this.cueGen || this.closed) return;
+      this.sendWorld({ type: "typing", to: null, state: speaking ? "mic" : "off" });
+      if (speaking) this.schedule(send, CUE_REPEAT_MS);
+    };
+    send();
   }
 
   /** Start loopback WS server (if configured), world connection, and optional stdin stream. */
@@ -210,8 +209,6 @@ export class AgentAudioPipe {
     for (const fn of this.exitWaiters.splice(0)) fn({ code, reason });
     this.close();
   }
-
-  // ---- World WebSocket (bound surface: "voice" aux leg) ----
 
   private connectWorld(): void {
     if (this.closed) return;
@@ -387,8 +384,6 @@ export class AgentAudioPipe {
     if (this.joined) this.sendWorld({ type: "voice-consent", recv });
   }
 
-  // ---- Outbound audio ingestion & barge-in ----
-
   private ensureEncoder(): OpusEncoder {
     if (!this.encoder) {
       this.encoderGen = this.clearGen;
@@ -417,6 +412,7 @@ export class AgentAudioPipe {
     const myClearGen = this.clearGen;
     const boundSay = sayRef !== undefined ? sayRef : this.consumePendingSay();
     const bytesPerFrame = Math.max(2, Math.round((this.cfg.inRate * this.cfg.inChannels * 2) / 50));
+    if (boundSay) this.sounding.add(boundSay.seq);
     const expectedFrames = opts?.drain === false ? 0 : Math.max(1, Math.floor(pcm.byteLength / bytesPerFrame));
     this.pendingEncodes++;
     const run = this.encodeChain.then(async () => {
@@ -445,6 +441,9 @@ export class AgentAudioPipe {
         if (this.closed || this.clearGen !== myClearGen) return;
         this.streamingPending = false;
         if (boundSay) this.scheduleAttest(boundSay, myClearGen);
+      } catch (e) {
+        if (boundSay) this.sayEnded(boundSay.seq, false);
+        throw e;
       } finally {
         this.pendingEncodes = Math.max(0, this.pendingEncodes - 1);
       }
@@ -456,6 +455,7 @@ export class AgentAudioPipe {
   /** Attest `say` once all audio already queued (in encodeChain + pacer) has finished airing. */
   attestAfter(say: { seq: number; text: string }): void {
     if (this.closed) return;
+    this.sounding.add(say.seq);
     const myClearGen = this.clearGen;
     if (this.pendingEncodes === 0) {
       this.scheduleAttest(say, myClearGen);
@@ -474,7 +474,7 @@ export class AgentAudioPipe {
     const myClearGen = this.clearGen;
     const boundSay = sayRef !== undefined ? sayRef : this.consumePendingSay();
     this.pacer.enqueue(this.packetizer.wrap(opusFrame, OPUS_FRAME_SAMPLES));
-    if (boundSay) this.scheduleAttest(boundSay, myClearGen);
+    if (boundSay) { this.sounding.add(boundSay.seq); this.scheduleAttest(boundSay, myClearGen); }
   }
 
   private consumePendingSay(): { seq: number; text: string } | null {
@@ -484,16 +484,21 @@ export class AgentAudioPipe {
   }
 
   private scheduleAttest(say: { seq: number; text: string }, myClearGen: number): void {
-    if (this.attestedSeqs.has(say.seq)) return;
+    if (this.attestedSeqs.has(say.seq)) return this.sayEnded(say.seq, true);
     this.pendingAttestCount++;
     this.pacer.mark((allDelivered) => {
       this.pendingAttestCount = Math.max(0, this.pendingAttestCount - 1);
-      if (!allDelivered || this.closed || this.clearGen !== myClearGen) return;
-      if (this.myGen == null || this.attestedSeqs.has(say.seq)) return;
+      if (!allDelivered || this.closed || this.clearGen !== myClearGen) return this.sayEnded(say.seq, false);
+      if (this.myGen == null || this.attestedSeqs.has(say.seq)) return this.sayEnded(say.seq, true);
       this.attestedSeqs.add(say.seq);
       this.sendWorld({ type: "attest", seq: say.seq, digest: sha256(say.text), gen: this.myGen });
       this.broadcastWs({ type: "aired", seq: say.seq });
+      this.sayEnded(say.seq, true);
     });
+  }
+  /** Once for every say whose audio was handed in: played out, cleared or failed. */
+  private sayEnded(seq: number, aired: boolean): void {
+    if (this.sounding.delete(seq)) this.broadcastWs({ type: "ended", seq, aired });
   }
 
   /** Immediate barge-in flush: drops every queued packet, retires any in-flight encoder so stale frames cannot
@@ -514,10 +519,9 @@ export class AgentAudioPipe {
     }
     const dropped = this.pacer.clear();
     this.pendingAttestCount = 0;
+    for (const seq of [...this.sounding]) this.sayEnded(seq, false);
     return dropped;
   }
-
-  // ---- Inbound audio (opt-in --hear) ----
 
   setHear(recv: boolean): void {
     this.hearEnabled = recv;
@@ -574,8 +578,6 @@ export class AgentAudioPipe {
       if (!this.decoders.has(id) && now - startedAt > SPEAKER_IDLE_MS) this.decoderLastStart.delete(id);
     }
   }
-
-  // ---- Loopback WS + /status server (strictly 127.0.0.1, Origin CSRF refused) ----
 
   private startLoopbackServer(port: number): void {
     this.httpServer = Bun.serve({

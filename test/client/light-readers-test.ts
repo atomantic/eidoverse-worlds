@@ -3,14 +3,14 @@
 //
 //   BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 bun test/client/light-readers-test.ts
 //
-// lightgizmo.js, material_draft.js, inspect.js and realize/models.js boxOf are real. inspect.js runs in the inspect harness
-// (test/harness/inspectharness.ts); the realizer in the lod-client stub cone (test/stubs/lod-client-stub.mjs); the light rig
+// light-gizmo.js, material-draft.js, inspect.js and realize/models.js boxOf are real. inspect.js runs in the inspect harness
+// (test/harness/inspect-harness.ts); the realizer in the lod-client stub cone (test/stubs/lod-client-stub.mjs); the light rig
 // is a Set of the keys that hold a slot.
 // @ts-nocheck
 import { plugin } from "bun";
 import { stubResolve } from "../harness/stub.ts";
 import { fileURLToPath } from "node:url";
-import { inspectHarness } from "../harness/inspectharness.ts";
+import { inspectHarness } from "../harness/inspect-harness.ts";
 
 const H = inspectHarness("light-readers");
 const LOD = fileURLToPath(new URL("../stubs/lod-client-stub.mjs", import.meta.url));
@@ -18,22 +18,23 @@ const castingKeys = (globalThis.__castingKeys = new Set());
 plugin({
   name: "light-readers",
   setup(b) {
-    for (const f of ["^\\.\\./core\\.js$", "^\\.\\./assets\\.js$", "^\\.\\./colliders\\.js$", "^(\\.\\.?/)+(render/)?lightrig\\.js$", "^(\\.\\.?/)+(render/)?lightgizmo\\.js$", "^\\.\\./world\\.js$", "^(\\.\\.?/)+(render/)?materials\\.js$"]) {
+    for (const f of ["^\\.\\./core\\.js$", "^\\.\\./assets\\.js$", "^\\.\\./colliders\\.js$", "^(\\.\\.?/)+(render/)?light-rig\\.js$", "^(\\.\\.?/)+(render/)?light-gizmo\\.js$", "^\\.\\./world\\.js$", "^(\\.\\.?/)+(render/)?materials\\.js$"]) {
       stubResolve(b, new RegExp(f), (a) => (a.importer.replace(/\\/g, "/").includes("/client/lib/realize/") ? { path: LOD } : undefined));
     }
-    stubResolve(b, /^(\.\.?\/)+(render\/)?(lightrig|materials)\.js$/, (a) =>
-      (/\/client\/lib\/(render\/lightgizmo|realize\/material_draft)\.js$/.test(a.importer.replace(/\\/g, "/")) ? { path: a.path, namespace: "light-readers" } : undefined));
+    stubResolve(b, /^(\.\.?\/)+(render\/)?(light-rig|materials)\.js$/, (a) =>
+      (/\/client\/lib\/(render\/light-gizmo|realize\/material-draft)\.js$/.test(a.importer.replace(/\\/g, "/")) ? { path: a.path, namespace: "light-readers" } : undefined));
     b.onLoad({ filter: /.*/, namespace: "light-readers" }, (a) => ({
       loader: "js",
-      contents: a.path.includes("lightrig")
+      contents: a.path.includes("light-rig")
         ? "export const isCasting = (k) => globalThis.__castingKeys.has(k); export const shedALight = () => false; export const litCount = () => 0;"
         : "export const prepareMaterial = () => {};",
     }));
   },
 });
 
-const { makeLightGizmo, lightCasting } = await import("../../client/lib/render/lightgizmo.js");
-const { materialsOf } = await import("../../client/lib/realize/material_draft.js");
+const { makeLightGizmo, lightCasting, lightLines, shapeLightGizmo, radiusFor, sizeShape } = await import("../../client/lib/render/light-gizmo.js");
+const { ovalOfHost } = await import("../../client/lib/render/oval-spot.js");
+const { materialsOf } = await import("../../client/lib/realize/material-draft.js");
 const { liveFor, setEditHooks } = await import("../../client/lib/edit/inspect.js");
 const lod: any = await import("../stubs/lod-client-stub.mjs");
 const { boxOf } = await import("../../client/lib/realize/models.js");
@@ -44,6 +45,34 @@ const check = (label: string, ok: boolean, detail = "") => {
   console.log(`  ${ok ? "\x1b[32m✓\x1b[0m" : "\x1b[31m✗\x1b[0m"} ${label}${!ok && detail ? ` — ${detail}` : ""}`);
   if (!ok) failures++;
 };
+/** A light's shape says its kind and where it points (light-gizmo.js): down -Z, at its own angle and range. */
+function shapeRows() {
+  const at = (pts: number[]) => Array.from({ length: pts.length / 3 }, (_, i) => pts.slice(i * 3, i * 3 + 3)), far = (pts: number[]) => Math.max(...at(pts).map((p) => Math.hypot(...p)));
+  const spot = at(lightLines({ kind: "spot", angle: 0.5 })), rim = spot.filter((p) => Math.hypot(...p) > 0.01);
+  check("a spotlight is a cone down -Z at its own half-angle", rim.length > 0 && rim.every((p) => Math.abs(Math.acos(-p[2] / Math.hypot(...p)) - 0.5) < 1e-6));
+  check("…and selected, as long as its range", Math.abs(far(lightLines({ kind: "spot", angle: 0.5, range: 9 }, true)) - 9) < 1e-6);
+  const sun = at(lightLines({ kind: "directional" })), tip = sun.reduce((a, b) => (b[2] < a[2] ? b : a));
+  check("a sun is an arrow down -Z, with no reach (it has none)", tip[2] < -1 && tip[0] === 0 && tip[1] === 0 && lightLines({ kind: "directional", range: 5 }, true).length === 0);
+  const lamp = at(lightLines({ kind: "point" })); check("a lamp's spikes point every way alike", [0, 1, 2].every((k) => Math.abs(lamp.reduce((t, p) => t + p[k], 0)) < 1e-6));
+  const g = makeLightGizmo(0xffffff), lines = () => g.children.filter((c: any) => c !== g.userData.dot), was = lines()[0]; shapeLightGizmo(g, { kind: "point", color: 0xff0000 });
+  check("a new colour is worn without building the shape again", lines()[0] === was && was.material.color.getHex() === 0xff0000 && g.userData.dot.material.color.getHex() === 0xff0000);
+  shapeLightGizmo(g, { kind: "spot", angle: 0.5, range: 4, color: 0xff0000 }, true); check("selected, it wears its shape and its reach", lines().length === 2 && lines()[0] !== was);
+  { const host = new Group(); host.scale.set(3, 1, 2); host.add(g); sizeShape(g); }
+  check("a scaled light wears a bigger shape, its reach still the real one", lines()[0].scale.x === 3 && lines()[0].scale.y === 3 && lines()[1].scale.x === 1 && Math.abs(g.scale.x - 1 / 3) < 1e-9);
+  { const host = new Group(), fresh = makeLightGizmo(0xffffff), L = { kind: "spot", angle: 0.5, range: 4 }; host.scale.setScalar(3); host.add(fresh);
+    const drawn = () => { host.updateMatrixWorld(); return fresh.children.filter((c: any) => c !== fresh.userData.dot).map((l: any) => +l.matrixWorld.elements[0].toFixed(6)).join(); };
+    shapeLightGizmo(fresh, L, true); const first = drawn(); shapeLightGizmo(fresh, { ...L, angle: 0.6 }, true); const again = drawn(); host.scale.setScalar(5);
+    check(`a shape is at its size in the first frame it is drawn: new, built again, and mid-drag (${first} / ${again} / ${drawn()})`, first === "3,1" && again === "3,1" && drawn() === "5,1"); }
+  { // a spot stretched unevenly is an oval (render/oval-spot.js), and its shape says so
+    const shares = (x: number, y: number, z: number, empty = true) => { const h = new Group(); h.userData.empty = empty; h.scale.set(x, y, z); return ovalOfHost(h)?.map((v: number) => +v.toFixed(3)).join() ?? "round"; };
+    const got = [shares(3, 3, 3), shares(2, 2, 9), shares(2, 0.5, 1), shares(-1, 4, 1), shares(2, 0.5, 1, false)];
+    check("only an uneven X and Y make an oval, its angle the wider one's; a light on a thing with a body keeps a round beam", got.join(" ") === "round round 1,0.25 0.25,1 round", got.join(" "));
+    const host = new Group(), m = makeLightGizmo(0xffffff), L = { kind: "spot", angle: 0.5, range: 9 }; host.userData.empty = true; host.add(m); shapeLightGizmo(m, L, true); host.scale.set(2, 0.5, 1); host.updateMatrixWorld();
+    const reach = at([...m.children.find((c: any) => c.userData.reach).geometry.attributes.position.array]).filter((p) => Math.hypot(...p) > 0.01), most = (k: number) => Math.max(...reach.map((p) => Math.abs(p[k] / p[2])));
+    check("…and stretched while it is dragged, its lines are that oval, each side as long as its range", Math.abs(most(0) - Math.tan(0.5)) < 1e-4 && Math.abs(most(1) - Math.tan(0.5) / 4) < 1e-4 && reach.every((p) => Math.abs(Math.hypot(...p) - 9) < 1e-4), `${most(0)} ${most(1)}`); }
+  check("its dot is one size on the screen: twice as far, twice as big in the world", Math.abs(radiusFor(14, 20, 1.7, 720) / radiusFor(14, 10, 1.7, 720) - 2) < 1e-9);
+}
+shapeRows();
 const litEmpty = (id: string) => { const g = new Group(); g.userData.entityId = id; g.userData.empty = true; g.add(makeLightGizmo(0xffd9a0)); return g; };
 
 console.log("\nlight readers — a lit Empty is found by what it is\n");

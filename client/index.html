@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="referrer" content="no-referrer">
@@ -62,8 +62,8 @@
      glass legibility collapses over bright scenes, so the floor is one
      user-ownable number away. /panels <0.3-1> sets it, persisted. */
   --panel-a:   0.7;
-  /* --xr-panel-a is the VR quads' panel alpha (Settings › Style › VR panel
-     opacity; domquad.js). 1 = opaque, as VR panels always were: a quad has
+  /* --xr-panel-a is the VR quads' panel alpha (Settings › Display › VR
+     opacity; dom-quad.js). 1 = opaque, as VR panels always were: a quad has
      no viewport under it for the desktop's glass to tint. */
   --xr-panel-a: 1;
   --panel-rgb: 5 20 20;    /* deep-ocean teal — saturated dark that the brand seafoam sits IN, not ON */
@@ -269,7 +269,7 @@ a:hover { color: var(--fg); text-decoration-color: var(--brand); }
   position: fixed; inset: 0; z-index: 100;
   display: flex; flex-direction: column; align-items: center; justify-content: center;
   gap: 22px; padding: 28px; box-sizing: border-box;
-  /* the ground light is .sp-rays (boot.js startRays, splashrays.worker.js): drawn small and upscaled so
+  /* the ground light is .sp-rays (boot.js startRays, splash-rays.worker.js): drawn small and upscaled so
      nothing has an edge, ramping from 0 alpha over 1.5 s so it never pops in, and worker-driven so it
      animates through main-thread stalls. */
   background: var(--bg);   /* the ground light is the worker's breathing gradient (.sp-rays); no CSS copy underneath or it doubles */
@@ -360,7 +360,7 @@ a:hover { color: var(--fg); text-decoration-color: var(--brand); }
 #splash.refused .sp-status { justify-content: center; margin-top: 0; }
 #splash.refused .sp-phase { color: var(--fg); text-align: center; text-wrap: balance; }
 #splash.refused .sp-phase::after { content: none; }
-/* an old-format world's splash (client/lib/ui/upgradeview.js): the server's words, the doc, the operator's Review upgrade */
+/* an old-format world's splash (client/lib/ui/upgrade-view.js): the server's words, the doc, the operator's Review upgrade */
 .sp-upgrade { width: min(640px, 90vw); display: flex; flex-direction: column; align-items: center; gap: 10px; text-align: center; }
 .sp-up-doc { color: var(--brand); }
 .sp-up-area { width: 100%; display: flex; flex-direction: column; align-items: center; gap: 10px; }
@@ -540,10 +540,6 @@ a:hover { color: var(--fg); text-decoration-color: var(--brand); }
   /* .pf-tab's recipe, kept flex so the strip still shares width evenly and still
      scrolls when it cannot. An underline says "this pane belongs to this tab"
      without needing any horizontal space of its own. */
-  /* `justify-content: center` centres the label+x pair AS A UNIT, so on a closable tab the glyph rides out
-     past the padding box and doesn't render. Centring is right for the fixed tabs; a closable one needs
-     the glyph to occupy real space, so .has-x switches to space-between and pays for it with a wider floor
-     and room on the right. */
   /* GROW to share the strip, but never SHRINK below the label — both halves at
      once. A flex-basis of 0 crushes the tabs until the row cannot overflow and
      the arrows have nothing to scroll; `flex: none` stops the crushing but also
@@ -560,12 +556,6 @@ a:hover { color: var(--fg); text-decoration-color: var(--brand); }
   color: var(--dim); white-space: nowrap; cursor: pointer;
 }
 .chat-tabs button:hover { color: var(--fg); background: rgb(143 232 200 / .13); }   /* the LIVELIER of the pair: hover reaches for you, selection just sits there (R, 2026-09-11: "reverse the current tab colors when hovering vs selected") */
-/* a DM tab carries a visible close — right-click worked and told nobody */
-.chat-tabs button .tabx {
-  flex: none; margin-left: 2px; margin-right: 0; padding: 0 2px; border-radius: 4px;
-  color: var(--dim); opacity: .55; font-size: var(--fs-xs); line-height: 1;
-}
-.chat-tabs button .tabx:hover { opacity: 1; color: var(--fg); background: var(--hov); }
 .chat-tabs button.on {
   /* HIGHLIGHTED, not merely tinted. The rail is on .tabscroll so the tab's own bottom border has a line
      of its own (on one line the parent's border wins and the underline vanishes), and a .tile.on-style
@@ -596,9 +586,9 @@ a:hover { color: var(--fg); text-decoration-color: var(--brand); }
    a faint wash instead. .ping's background is declared later and still wins. */
 .chat-log .line.me { background: rgba(255,255,255,.04); border-radius: 3px; }
 .chat-log .line.declared .who[data-declares]::after { content: ' · ' attr(data-declares); color: var(--dim); font-size: var(--fs-xs); font-weight: normal; }
-/* an agent is marked as on main: a small ◈ before the name, not a word after it (decision row 10, R 10-30) */
-.chat-log .line.declared .who[data-declares="agent"]::before { content: '◈ '; color: var(--warn); font-size: var(--fs-xs); }
-.chat-log .line.declared .who[data-declares="agent"]::after { content: none; }
+/* an AI is marked as on main: a small ◈ before the name, not a word after it (decision row 10, R 10-30) */
+.chat-log .line.declared .who[data-declares="AI"]::before { content: '◈ '; color: var(--warn); font-size: var(--fs-xs); }
+.chat-log .line.declared .who[data-declares="AI"]::after { content: none; }
 .chat-log .line.sys { color: var(--dim); font-style: italic; }
 .chat-log .line.hist-note {
   border-bottom: 1px dashed var(--edge); padding-bottom: 4px; margin-bottom: 4px;
@@ -646,21 +636,6 @@ a:hover { color: var(--fg); text-decoration-color: var(--brand); }
 .ac-row.on .ac-l { color: var(--accent); }
 .ac-row .ac-h { color: var(--dim); font-size: var(--fs-xs); text-align: right; overflow: hidden; }
 
-.chat-tabs button.has-unread { color: var(--fg); font-weight: 600; }
-.chat-tabs button.has-x {
-  /* A DM TAB IS SIZED BY ITS NAME, not by an equal share. `flex: 1 1 0` gave
-     every tab the same width, so @Hesperus (62.8px of text) was squeezed into a
-     ~56px content box and ellipsised to "@He…" — the truncation meant to be a
-     last resort fired at four tabs. Content-sized with a ceiling: it takes the
-     room the name needs, gives way before the fixed tabs do, and only truncates
-     past 168px, where the scroller has already taken over. */
-  flex: 0 1 auto; justify-content: space-between; min-width: 74px; max-width: 168px; padding-right: 5px;
-}
-.chat-tabs button.has-x > span:not(.tabx) {
-  /* A long DM name must TRUNCATE so the glyph keeps its place: `white-space: nowrap` means the label never
-     yields, and an x pushed past the tab's own right edge does not render. */
-  min-width: 0; overflow: hidden; text-overflow: ellipsis;
-}
 .chat-typing {
   display: none; padding: 0 10px 3px; font-size: var(--fs-xs); color: var(--dim);
   font-style: italic; flex: none;
@@ -739,6 +714,7 @@ a:hover { color: var(--fg); text-decoration-color: var(--brand); }
 .card:hover span { -webkit-line-clamp: 4; }
 .card.on { background: color-mix(in srgb, var(--brand) 18%, transparent); border-color: var(--brand); }
 .card.on span { color: var(--brand); }
+#join-screen .card.on::after { content: "✓"; content: "✓" / ""; position: absolute; top: 8px; right: 8px; width: 20px; height: 20px; border-radius: 50%; background: var(--brand); color: #101b1a; font: 700 13px/20px sans-serif; }   /* the chosen body, by more than colour */
 
 .row { display: flex; align-items: center; gap: 7px; font-size: var(--fs-sm); color: var(--dim); }
 /* min-widths, not fixed: 'sweepPhase' overran a 42px label and '0.29411' a 34px readout (live, 09-04) */
@@ -889,13 +865,12 @@ input[type=range]:disabled { accent-color: color-mix(in srgb, var(--control) 40%
 /* Profile avatars tab shares the same master menu row grid as Settings / Manage world / Debug */
 .pf-bodies .schema-scroll { display: flex; flex-direction: column; gap: 4px; padding: 0; }
 .pf-bodies .sp-row { display: grid; grid-template-columns: var(--row-label-col, clamp(6rem, 36%, 10rem)) minmax(0, 1fr); align-items: center; column-gap: 9px; margin: 0; padding: 0; font-size: var(--fs-sm); }
-.pf-bodies .sp-row:has(.sp-range) { grid-template-columns: var(--row-label-col, clamp(6rem, 36%, 10rem)) minmax(0, 1fr) 44px; }
+.pf-bodies .sp-row:has(.sp-range) { grid-template-columns: var(--row-label-col, clamp(6rem, 36%, 10rem)) minmax(0, 1fr) auto; }
 .pf-bodies .sp-row:has(.sp-list), .pf-bodies .sp-row:has(.sp-btn) { grid-template-columns: minmax(0, 1fr); }
 .pf-bodies .sp-row > .sp-label { width: auto; text-align: right; color: var(--fg); line-height: 1.25; }
 .pf-bodies .sp-row:has(.sp-list) > .sp-label { margin-top: 6px; }
 .pf-bodies .sp-row > .sp-info { color: var(--dim); font-size: var(--fs-sm); }
 .pf-bodies .sp-row > .sp-range { width: 100%; min-width: 0; }
-.pf-bodies .sp-row > .sp-val { min-width: 34px; text-align: right; color: var(--dim); font-variant-numeric: tabular-nums; }
 
 /* who's-here list */
 /* .who-row is a <button> (chat.js): _contentClaims exempts only BUTTON/INPUT/
@@ -918,30 +893,30 @@ input[type=range]:disabled { accent-color: color-mix(in srgb, var(--control) 40%
 /* the ∃ mark — anchor of the whole chrome. Carries connection truth: full
    when live, dimmed + pulsing when the socket is down. (status without
    a status bar.) The mic/ear glyphs auto-ride its right edge. */
-#hud.emark {
+#menu-button.emark {
   /* lives INSIDE the rail now — one movable unit. Mic/ear ride its box. */
   position: relative;
   display: grid; place-items: center;
   color: var(--brand); border: none; cursor: pointer; background: none; box-shadow: none;
 }
-#dock #hud.emark { color: var(--dim); margin-bottom: 5px; }                             /* local only; bottom hairline sits on y=40px so Play and Build icons align pixel-for-pixel */
-#dock #hud.emark::after {
+#dock #menu-button.emark { color: var(--dim); margin-bottom: 5px; }                             /* local only; bottom hairline sits on y=40px so Play and Build icons align pixel-for-pixel */
+#dock #menu-button.emark::after {
   content: ''; position: absolute; left: 5px; right: 5px; bottom: -3px;
   height: 1px; background: var(--edge); pointer-events: none;
 }
-#dock.horizontal #hud.emark { margin-bottom: 0; margin-right: 5px; }
-#dock.horizontal #hud.emark::after {
+#dock.horizontal #menu-button.emark { margin-bottom: 0; margin-right: 5px; }
+#dock.horizontal #menu-button.emark::after {
   left: auto; right: -3px; top: 5px; bottom: 5px; width: 1px; height: auto;
 }
-body.edit-workspace #dock #hud.emark { margin-bottom: 5px; margin-right: 0; }
-body.edit-workspace #dock #hud.emark::after { display: none; }
-#dock #hud.emark.net-live { color: var(--brand); }   /* connected — the accent itself, same as an open panel's icon and the live mic/ear (ONE ink; live: line-weight off-icons solved readability, so on can be pure brand) */
-#dock #hud.emark:hover, #dock #hud.emark.net-live:hover { color: var(--fg); }   /* hover = white, like the rail's buttons (live, 09-04) */
-#dock #hud.emark.net-wait { color: var(--dim); animation: netpulse 2.6s ease-in-out infinite; }  /* trying */
+body.edit-workspace #dock #menu-button.emark { margin-bottom: 5px; margin-right: 0; }
+body.edit-workspace #dock #menu-button.emark::after { display: none; }
+#dock #menu-button.emark.net-live { color: var(--brand); }   /* connected — the accent itself, same as an open panel's icon and the live mic/ear (ONE ink; live: line-weight off-icons solved readability, so on can be pure brand) */
+#dock #menu-button.emark:hover, #dock #menu-button.emark.net-live:hover { color: var(--fg); }   /* hover = white, like the rail's buttons (live, 09-04) */
+#dock #menu-button.emark.net-wait { color: var(--dim); animation: netpulse 2.6s ease-in-out infinite; }  /* trying */
 /* arranging (menu-edit) mode: hovering the E or a button still goes white —
    the affordance must survive the mode (live, 09-04) */
-body.arranging #dock #hud.emark:hover, body.arranging #dock button:not(.dock-grip):hover { color: var(--fg) !important; }
-body.arranging #dock #hud.emark {
+body.arranging #dock #menu-button.emark:hover, body.arranging #dock button:not(.dock-grip):hover { color: var(--fg) !important; }
+body.arranging #dock #menu-button.emark {
   color: var(--ink-on-brand); background: var(--brand-deep); border-radius: 8px; animation: none;  /* inverted: you're holding the chrome */
 }
 /* (the editing dot on the ∃ retired 09-13 — the wrench says it) */
@@ -1001,44 +976,44 @@ body.arranging #dock #hud.emark {
 .pf-stub { color: var(--dim); font-size: var(--fs-sm); padding: 10px 2px; line-height: 1.5; }   /* empty BY DESIGN, and says so — the .who-empty idiom (R, 2026-09-11) */
 /* the ∃ menu — a File-style dropdown hanging from the ∃ (ui.js anchorBeside), and its one flyout (Panels ▸ / About ▸).
    z 50: OVER the mic/ear/visor glyphs and the status chips (45) it opens across; under notices (60) and the door. */
-#emenu, #emenu-sub {
+#main-menu, #main-menu-sub {
   position: fixed; top: 54px; left: 10px; z-index: 50;
   display: flex; flex-direction: column; min-width: 184px; padding: 6px;
 }
-#emenu-sub { min-width: 196px; max-height: calc(100vh - 8px); overflow-y: auto; }
-#emenu[hidden], #emenu-sub[hidden], #layoutbar[hidden] { display: none; }
-#emenu .mrow, #emenu-sub .mrow, #emenu .mpin, #emenu-sub .mpin { cursor: pointer; }
-#emenu .mrow.dead, #emenu-sub .mrow.dead { opacity: .42; cursor: not-allowed; }   /* listed, not offered */
-#emenu .mrow.dead.soft { cursor: help; }   /* …and a press says why (ui.js topRow) */
-#emenu-sub .mrow.dead .mpin { pointer-events: none; }
-#emenu .mrow, #emenu-sub .mrow {
+#main-menu-sub { min-width: 196px; max-height: calc(100vh - 8px); overflow-y: auto; }
+#main-menu[hidden], #main-menu-sub[hidden], #layoutbar[hidden] { display: none; }
+#main-menu .mrow, #main-menu-sub .mrow, #main-menu .mpin, #main-menu-sub .mpin { cursor: pointer; }
+#main-menu .mrow.dead, #main-menu-sub .mrow.dead { opacity: .42; cursor: not-allowed; }   /* listed, not offered */
+#main-menu .mrow.dead.soft { cursor: help; }   /* …and a press says why (ui.js topRow) */
+#main-menu-sub .mrow.dead .mpin { pointer-events: none; }
+#main-menu .mrow, #main-menu-sub .mrow {
   display: flex; align-items: center; gap: 9px; padding: 7px 9px; min-height: 32px; box-sizing: border-box;
   background: none; border: none; border-radius: 6px; color: var(--dim);
   font-size: var(--fs-sm); text-align: left;
 }
-#emenu .mrow:hover, #emenu-sub .mrow:hover, #emenu .mrow.subopen { background: var(--hov); color: var(--fg); }
-#emenu .mrow.dead:hover { color: var(--dim); }
-#emenu .mrow > svg:first-child, #emenu-sub .mrow > svg:first-child { flex: none; opacity: .8; color: var(--icon); }
-#emenu .mrow .mname, #emenu-sub .mrow .mname { flex: 1; white-space: nowrap; }
-#emenu .mdetail { font-style: normal; color: var(--dim); opacity: .8; margin-left: 4px; }
-#emenu .mcaret { display: flex; opacity: .6; margin-right: -2px; }
-#emenu .mrow.subopen .mcaret { opacity: 1; color: var(--brand); }
-#emenu .mkey { font-size: var(--fs-xs); min-width: 18px; text-align: center; }
-#emenu .mtag { font-size: var(--fs-xs); color: var(--dim); }
-#emenu-sub .mrow.open { color: color-mix(in srgb, var(--brand) 35%, var(--fg)); }
-#emenu-sub .mrow.open svg:first-child { opacity: 1; }
-#emenu-sub .mrow[data-layout].open { background: color-mix(in srgb, var(--brand) 14%, transparent); }
+#main-menu .mrow:hover, #main-menu-sub .mrow:hover, #main-menu .mrow.subopen { background: var(--hov); color: var(--fg); }
+#main-menu .mrow.dead:hover { color: var(--dim); }
+#main-menu .mrow > svg:first-child, #main-menu-sub .mrow > svg:first-child { flex: none; opacity: .8; color: var(--icon); }
+#main-menu .mrow .mname, #main-menu-sub .mrow .mname { flex: 1; white-space: nowrap; }
+#main-menu .mdetail { font-style: normal; color: var(--dim); opacity: .8; margin-left: 4px; }
+#main-menu .mcaret { display: flex; opacity: .6; margin-right: -2px; }
+#main-menu .mrow.subopen .mcaret { opacity: 1; color: var(--brand); }
+#main-menu .mkey { font-size: var(--fs-xs); min-width: 18px; text-align: center; }
+#main-menu .mtag { font-size: var(--fs-xs); color: var(--dim); }
+#main-menu-sub .mrow.open { color: color-mix(in srgb, var(--brand) 35%, var(--fg)); }
+#main-menu-sub .mrow.open svg:first-child { opacity: 1; }
+#main-menu-sub .mrow[data-layout].open { background: color-mix(in srgb, var(--brand) 14%, transparent); }
 /* the pin is the whole right end of its row, not a 22px dot: a near miss used to land on the row and toggle the
    window instead of pinning it */
-#emenu-sub .mpin {
+#main-menu-sub .mpin {
   flex: none; display: grid; place-items: center; width: 34px; height: 32px; margin: -7px -9px -7px 0; padding: 0; line-height: 0;
   background: none; border: none; border-radius: 0 6px 6px 0; color: var(--dim); opacity: .35;
 }
-#emenu-sub .mpin:hover { opacity: 1; background: var(--hov); }
-#emenu-sub .mpin.on { opacity: 1; color: var(--brand); }
-#emenu .msep, #emenu-sub .msep { height: 1px; background: var(--edge); margin: 5px 4px; }
-#emenu-sub .minfo { padding: 5px 9px; font-size: var(--fs-sm); color: var(--fg); white-space: nowrap; }
-#emenu-sub .minfo.dim { color: var(--dim); }
+#main-menu-sub .mpin:hover { opacity: 1; background: var(--hov); }
+#main-menu-sub .mpin.on { opacity: 1; color: var(--brand); }
+#main-menu .msep, #main-menu-sub .msep { height: 1px; background: var(--edge); margin: 5px 4px; }
+#main-menu-sub .minfo { padding: 5px 9px; font-size: var(--fs-sm); color: var(--fg); white-space: nowrap; }
+#main-menu-sub .minfo.dim { color: var(--dim); }
 /* HUD layout mode's marker, beside the ∃ where the menu opens (the menu covers it while open) */
 #layoutbar {
   position: fixed; z-index: 46; display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 4px 0 10px;
@@ -1110,6 +1085,8 @@ body.read-only-inspect canvas { cursor: pointer; }
 }
 #loading { padding: 7px 10px; font-size: var(--fs-sm); color: var(--warn); white-space: pre; display: none; }
 #loading.on { display: block; }
+/* said, not shown: the line a screen reader reads (ui/announce.js) */
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 #toasts { display: flex; flex-direction: column; gap: 5px; align-items: flex-end; z-index: 60; }   /* same tier as #hintbar: temporary, possibly urgent, outranks the chrome */
 /* floating chrome carries a thin outline so it separates from whatever the
    world is drawing behind it (live, 09-04): toasts, hint bar, chat gear pop, hud pops */
@@ -1134,6 +1111,11 @@ body.read-only-inspect canvas { cursor: pointer; }
 .toast.info { border-left-color: var(--accent); color: var(--fg); }
 .toast .ctx { color: var(--dim); }
 .toast.out { opacity: 0; transition: opacity .3s, transform .3s; transform: translateX(12px); }
+.drop-outline {
+  position: fixed; inset: 10px; z-index: 200; display: grid; place-items: center; pointer-events: none;
+  border: 2px dashed var(--brand); border-radius: 10px; background: rgb(var(--panel-rgb) / .72);
+  color: var(--fg); font-size: var(--fs-lg); line-height: 1.6; text-align: center; white-space: pre-line;
+}
 @keyframes toastin { from { opacity: 0; transform: translateX(12px); } }
 
 #hintbar {
@@ -1151,11 +1133,11 @@ body.read-only-inspect canvas { cursor: pointer; }
 #hintbar.gone { opacity: 0; }
 #hintbar.attn { color: var(--attn); border-color: var(--attn); }   /* asked for, didn't happen: the reason (ui.js flashHint tone) */
 
-/* ---- the lantern (lib/ui/commandbar.js): one line for talk, /commands and actions.
+/* ---- the lantern (lib/ui/command-bar.js): one line for talk, /commands and actions.
    Ported from the HUD redesign mockups (the lantern direction, desktop and open).
    ONE element owns bottom-centre: the resting line. The hint bar borrows that same
    spot while it has something to say ("X — sit", a flash) and the line steps aside;
-   the open panel replaces it. --ln-x (commandbar.js place()) is the shared axis: the
+   the open panel replaces it. --ln-x (command-bar.js place()) is the shared axis: the
    viewport centre, or the free span beside the chat compose box when centre would
    sit on it.
    z 38: over frames (≤25), the rail (27) and the frame rim (30); under the ∃
@@ -1174,37 +1156,37 @@ body.read-only-inspect canvas { cursor: pointer; }
 #hintbar.has-node { pointer-events: auto; display: flex; gap: 14px; align-items: center; height: auto; min-height: 36px; padding: 7px 13px; white-space: normal; }
 #hintbar .edit-selbar { display: flex; gap: 14px; align-items: center; }
 /* the lantern pill is the bar's resting content: it yields while any claim shows (ui.js showStatus) */
-#lantern-pill.yield { opacity: 0; pointer-events: none; transition: opacity .2s; }
+#command-bar-pill.yield { opacity: 0; pointer-events: none; transition: opacity .2s; }
 #hintbar:empty { display: none; }
-#hintbar:not(.gone):not(:empty) ~ #lantern-pill { visibility: hidden; }
-body.lantern-open #hintbar { visibility: hidden; }   /* the open panel's footer sits in this band (both bottom 24px); on a phone its list can reach it */
+#hintbar:not(.gone):not(:empty) ~ #command-bar-pill { visibility: hidden; }
+body.command-bar-open #hintbar { visibility: hidden; }   /* the open panel's footer sits in this band (both bottom 24px); on a phone its list can reach it */
 /* toasts and the loading tray stack from above the resting line's band, not into it
    (the line can sit in the free span right of the chat frame — the tray's corner) */
 @media (min-width: 601px) { #trayzone { bottom: 72px; } }
-#lantern-pill {
-  position: fixed; bottom: var(--ln-b, 24px); left: var(--ln-x, 50%); transform: translateX(-50%); z-index: 38;
+#command-bar-pill {
+  position: fixed; bottom: var(--ln-b, 24px); left: var(--ln-x, 50%); transform: translateX(-50%); z-index: 9;   /* under every open panel (windows.js Z_LO), so it never covers a panel's last rows */
   display: flex; align-items: center; justify-content: center; gap: 8px; height: 36px; padding: 0 12px; border-radius: 999px;
   font: 400 13px/1 var(--font); color: var(--dim); cursor: pointer; white-space: nowrap;
   border: none; outline: none;
   box-shadow: inset 0 1px 0 rgb(255 255 255 / .07), 0 0 0 1px rgb(255 255 255 / .055), 0 2px 6px rgb(0 0 0 / .28);
   transition: width .22s ease, height .22s ease, padding .22s ease, box-shadow .25s ease, color .18s ease;
 }
-#lantern-pill:hover { color: var(--fg); }
-#lantern-pill.open { visibility: hidden; }
+#command-bar-pill:hover { color: var(--fg); }
+#command-bar-pill.open { visibility: hidden; }
 /* HUD layout mode (owner, 10-01): the resting line is one more thing to arrange — dashed like the frames, grabbable
-   (commandbar.js drags it, --ln-x/--ln-b); it shows even while the hint bar would borrow its spot */
-body.arranging:not(.ui-locked) #lantern-pill { cursor: grab; outline: 1px dashed rgb(255 255 255 / .3); outline-offset: 3px; }
-body.arranging:not(.ui-locked) #lantern-pill:active { cursor: grabbing; }
+   (command-bar.js drags it, --ln-x/--ln-b); it shows even while the hint bar would borrow its spot */
+body.arranging:not(.ui-locked) #command-bar-pill { z-index: 38; cursor: grab; outline: 1px dashed rgb(255 255 255 / .3); outline-offset: 3px; }
+body.arranging:not(.ui-locked) #command-bar-pill:active { cursor: grabbing; }
 body.arranging #hintbar { visibility: hidden; }
-body.arranging #hintbar:not(.gone):not(:empty) ~ #lantern-pill { visibility: visible; }
-/* unpinned in the ∃ menu, or put away with the panels by Tab (commandbar.js paintRest): no resting line. Ctrl/Cmd+K
+body.arranging #hintbar:not(.gone):not(:empty) ~ #command-bar-pill { visibility: visible; }
+/* unpinned in the ∃ menu, or put away with the panels by Tab (command-bar.js paintRest): no resting line. Ctrl/Cmd+K
    still opens the lantern; the hint bar sits on --ln-x on its own, so "panels hidden" still shows in this spot */
-#lantern-pill.unpinned, #lantern-pill.quiet { display: none; }
-#lantern-pill .lp-glyph { display: flex; align-items: center; justify-content: center; color: var(--icon); }
-#lantern-pill:hover .lp-glyph { color: var(--fg); }
-#lantern-pill .lp-text q { color: var(--brand); quotes: '‘' '’'; }
-#lantern-pill .lp-text kbd { margin-right: 2px; }
-#lantern-pill kbd, #lantern kbd, #hintbar kbd {
+#command-bar-pill.unpinned, #command-bar-pill.quiet { display: none; }
+#command-bar-pill .lp-glyph { display: flex; align-items: center; justify-content: center; color: var(--icon); }
+#command-bar-pill:hover .lp-glyph { color: var(--fg); }
+#command-bar-pill .lp-text q { color: var(--brand); quotes: '‘' '’'; }
+#command-bar-pill .lp-text kbd { margin-right: 2px; }
+#command-bar-pill kbd, #command-bar kbd, #hintbar kbd {
   display: inline-flex; align-items: center; justify-content: center; min-width: 20px; height: 20px; box-sizing: border-box;
   padding: 0 5px; border: 0; border-radius: 4px; background: rgb(0 0 0 / .34);
   box-shadow: inset 0 0 0 1px var(--edge), inset 0 -1px 0 rgb(255 255 255 / .04);
@@ -1214,37 +1196,37 @@ body.arranging #hintbar:not(.gone):not(:empty) ~ #lantern-pill { visibility: vis
    1. expanded (first 60 s unseen): glowing pill with live keybindings
    2. glow (after 60 s until first click): compact icon-only lantern, still glowing
    3. neutral (after first click): round translucent dock-like bubble, outline + glyph in inactive-icon color at rest, lighting up on hover/focus */
-#lantern-pill.settled { width: 36px; height: 36px; padding: 0; gap: 0; box-sizing: border-box; }
-#lantern-pill.settled:not(.fresh):not(.glow) {
+#command-bar-pill.settled { width: 36px; height: 36px; padding: 0; gap: 0; box-sizing: border-box; }
+#command-bar-pill.settled:not(.fresh):not(.glow) {
   background: var(--panel); backdrop-filter: blur(16px) saturate(1.15); -webkit-backdrop-filter: blur(16px) saturate(1.15);
   border: 1px solid color-mix(in srgb, var(--icon) 45%, transparent);
   box-shadow: 0 1px 5px rgb(0 0 0 / .28);
   border-radius: 999px;
 }
-#lantern-pill.settled:not(.fresh):not(.glow) .lp-glyph { color: var(--icon); opacity: .8; }
-#lantern-pill.settled:not(.fresh):not(.glow):hover,
-#lantern-pill.settled:not(.fresh):not(.glow):focus-visible {
+#command-bar-pill.settled:not(.fresh):not(.glow) .lp-glyph { color: var(--icon); opacity: .8; }
+#command-bar-pill.settled:not(.fresh):not(.glow):hover,
+#command-bar-pill.settled:not(.fresh):not(.glow):focus-visible {
   background: color-mix(in srgb, white 7%, var(--panel));
   border-color: var(--fg);
   color: var(--fg);
 }
-#lantern-pill.settled:not(.fresh):not(.glow):hover .lp-glyph,
-#lantern-pill.settled:not(.fresh):not(.glow):focus-visible .lp-glyph { color: var(--fg); opacity: 1; }
-#lantern-pill.fresh {
+#command-bar-pill.settled:not(.fresh):not(.glow):hover .lp-glyph,
+#command-bar-pill.settled:not(.fresh):not(.glow):focus-visible .lp-glyph { color: var(--fg); opacity: 1; }
+#command-bar-pill.fresh {
   height: 40px; gap: 10px; padding: 0 14px; font-size: var(--fs-sm); color: #c6d6d0;
   background: rgb(var(--panel-rgb) / .78); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
   box-shadow: inset 0 1px 0 rgb(255 255 255 / .08), 0 0 0 1px color-mix(in srgb, var(--brand) 30%, transparent),
     0 0 22px color-mix(in srgb, var(--brand) 16%, transparent), 0 0 60px color-mix(in srgb, var(--brand) 7%, transparent);
 }
-#lantern-pill.fresh .lp-glyph, #lantern-pill.glow .lp-glyph { color: var(--brand); filter: drop-shadow(0 0 6px color-mix(in srgb, var(--brand) 55%, transparent)); }
-#lantern-pill.glow {
+#command-bar-pill.fresh .lp-glyph, #command-bar-pill.glow .lp-glyph { color: var(--brand); filter: drop-shadow(0 0 6px color-mix(in srgb, var(--brand) 55%, transparent)); }
+#command-bar-pill.glow {
   background: rgb(var(--panel-rgb) / .78); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
   box-shadow: inset 0 1px 0 rgb(255 255 255 / .08), 0 0 0 1px color-mix(in srgb, var(--brand) 36%, transparent),
     0 0 18px color-mix(in srgb, var(--brand) 22%, transparent), 0 0 42px color-mix(in srgb, var(--brand) 10%, transparent);
 }
-@media (prefers-reduced-motion: reduce) { #lantern-pill { transition: none; } }
+@media (prefers-reduced-motion: reduce) { #command-bar-pill { transition: none; } }
 
-#lantern {
+#command-bar {
   position: fixed; bottom: var(--ln-b, 24px); left: var(--ln-px, var(--ln-x, 50%)); transform: translateX(-50%); z-index: 38;
   width: min(580px, calc(100vw - 24px)); max-height: calc(100vh - var(--ln-b, 24px) - 24px); padding: 0; overflow: hidden;
   display: flex; flex-direction: column; border-radius: 14px;
@@ -1252,49 +1234,49 @@ body.arranging #hintbar:not(.gone):not(:empty) ~ #lantern-pill { visibility: vis
   box-shadow: inset 0 1px 0 rgb(255 255 255 / .08), 0 0 0 1px color-mix(in srgb, var(--brand) 28%, transparent),
     0 0 30px color-mix(in srgb, var(--brand) 10%, transparent), 0 24px 60px rgb(0 0 0 / .55);
 }
-#lantern[hidden] { display: none; }
-/* a pill moved into the top half: the panel hangs down from it instead of growing off the top (commandbar.js place) */
-#lantern.down { top: var(--ln-t); bottom: auto; max-height: calc(100vh - var(--ln-t) - 12px); }
-#lantern .ln-head { display: flex; align-items: center; gap: 12px; height: 54px; flex: none; padding: 0 14px 0 18px;
+#command-bar[hidden] { display: none; }
+/* a pill moved into the top half: the panel hangs down from it instead of growing off the top (command-bar.js place) */
+#command-bar.down { top: var(--ln-t); bottom: auto; max-height: calc(100vh - var(--ln-t) - 12px); }
+#command-bar .ln-head { display: flex; align-items: center; gap: 12px; height: 54px; flex: none; padding: 0 14px 0 18px;
   box-shadow: inset 0 -1px 0 var(--edge); }
-#lantern .ln-mark { display: flex; color: var(--brand); filter: drop-shadow(0 0 6px color-mix(in srgb, var(--brand) 50%, transparent)); }
-#lantern .ln-input { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; outline: none; background: none; box-shadow: none;
+#command-bar .ln-mark { display: flex; color: var(--brand); filter: drop-shadow(0 0 6px color-mix(in srgb, var(--brand) 50%, transparent)); }
+#command-bar .ln-input { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; outline: none; background: none; box-shadow: none;
   font: 400 16px/1 var(--font); color: var(--fg); caret-color: var(--brand); }
-#lantern .ln-input::placeholder { color: var(--dim); opacity: .7; }
-#lantern .ln-list { flex: 0 1 auto; min-height: 0; max-height: min(52vh, 440px); overflow-y: auto; padding: 6px 6px 4px; }
-#lantern .ln-group { padding: 10px 12px 4px; font: 600 var(--fs-xs)/1 var(--font); color: var(--dim); }
-#lantern .ln-row { display: flex; align-items: center; gap: 12px; height: 36px; padding: 0 8px 0 12px; border-radius: 8px;
+#command-bar .ln-input::placeholder { color: var(--dim); opacity: .7; }
+#command-bar .ln-list { flex: 0 1 auto; min-height: 0; max-height: min(52vh, 440px); overflow-y: auto; padding: 6px 6px 4px; }
+#command-bar .ln-group { padding: 10px 12px 4px; font: 600 var(--fs-xs)/1 var(--font); color: var(--dim); }
+#command-bar .ln-row { display: flex; align-items: center; gap: 12px; height: 36px; padding: 0 8px 0 12px; border-radius: 8px;
   font: 400 var(--fs)/1 var(--font); color: #d9d9db; cursor: pointer; }
-#lantern .ln-row .ln-ic { width: 18px; flex: none; display: grid; place-items: center; color: var(--icon); }
-#lantern .ln-row .ln-ic svg { display: block; }
-#lantern .ln-emo { font-size: 15px; line-height: 1; }
-#lantern .ln-dot { width: 5px; height: 5px; border-radius: 50%; background: currentColor; opacity: .55; }
-#lantern .ln-name { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 8px; white-space: nowrap; overflow: hidden; }
-#lantern .ln-title { flex: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
-#lantern .ln-title u { text-decoration: none; color: var(--brand); font-weight: 600; }
-#lantern .ln-sub { font-style: normal; font-size: var(--fs-sm); color: var(--dim); overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-#lantern .ln-keys { flex: none; display: flex; gap: 4px; align-items: center; }
-#lantern .ln-row.sel { background: color-mix(in srgb, var(--brand) 11%, transparent);
+#command-bar .ln-row .ln-ic { width: 18px; flex: none; display: grid; place-items: center; color: var(--icon); }
+#command-bar .ln-row .ln-ic svg { display: block; }
+#command-bar .ln-emo { font-size: 15px; line-height: 1; }
+#command-bar .ln-dot { width: 5px; height: 5px; border-radius: 50%; background: currentColor; opacity: .55; }
+#command-bar .ln-name { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 8px; white-space: nowrap; overflow: hidden; }
+#command-bar .ln-title { flex: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+#command-bar .ln-title u { text-decoration: none; color: var(--brand); font-weight: 600; }
+#command-bar .ln-sub { font-style: normal; font-size: var(--fs-sm); color: var(--dim); overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+#command-bar .ln-keys { flex: none; display: flex; gap: 4px; align-items: center; }
+#command-bar .ln-row.sel { background: color-mix(in srgb, var(--brand) 11%, transparent);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand) 22%, transparent); color: var(--fg); }
-#lantern .ln-row.sel .ln-ic { color: var(--brand); }
-#lantern .ln-row.sel .ln-do { color: var(--fg); }
-#lantern .ln-row.say .ln-title, #lantern .ln-row.raw .ln-title { color: var(--fg); }
-#lantern .ln-row.say .ln-ic, #lantern .ln-row.raw .ln-ic { color: var(--brand); }
-#lantern .ln-empty { padding: 10px 12px; color: var(--dim); font-size: var(--fs-sm); }
-#lantern .ln-foot { display: flex; flex: none; gap: 16px; align-items: center; height: 36px; padding: 0 18px;
+#command-bar .ln-row.sel .ln-ic { color: var(--brand); }
+#command-bar .ln-row.sel .ln-do { color: var(--fg); }
+#command-bar .ln-row.say .ln-title, #command-bar .ln-row.raw .ln-title { color: var(--fg); }
+#command-bar .ln-row.say .ln-ic, #command-bar .ln-row.raw .ln-ic { color: var(--brand); }
+#command-bar .ln-empty { padding: 10px 12px; color: var(--dim); font-size: var(--fs-sm); }
+#command-bar .ln-foot { display: flex; flex: none; gap: 16px; align-items: center; height: 36px; padding: 0 18px;
   box-shadow: inset 0 1px 0 var(--edge); font: 400 var(--fs-xs)/1 var(--font); color: var(--dim); }
-#lantern .ln-foot kbd { height: 18px; min-width: 18px; font-size: 10px; margin-right: 4px; }
-#lantern .ln-foot .ln-grow { flex: 1; }
+#command-bar .ln-foot kbd { height: 18px; min-width: 18px; font-size: 10px; margin-right: 4px; }
+#command-bar .ln-foot .ln-grow { flex: 1; }
 /* a phone: the keyboard owns the bottom, so the line opens at the TOP and the resting
    line is a glyph in the top-right corner (the world panel no longer lives there by default) */
 @media (max-width: 600px) {
-  #lantern-pill, #lantern-pill.fresh, #lantern-pill.glow, #lantern-pill.settled { top: 10px; bottom: auto; left: auto; right: 10px; transform: none; width: 36px; height: 36px; padding: 0; }
-  body.edit-workspace #lantern-pill, body.edit-workspace #lantern-pill.fresh, body.edit-workspace #lantern-pill.glow, body.edit-workspace #lantern-pill.settled { top: 48px; }
-  #lantern-pill .lp-text, #lantern-pill kbd { display: none; }
-  #lantern { top: 52px; bottom: auto; left: 50%; max-height: calc(100vh - 64px); }
-  #lantern .ln-foot { display: none; }
+  #command-bar-pill, #command-bar-pill.fresh, #command-bar-pill.glow, #command-bar-pill.settled { z-index: 38; top: 10px; bottom: auto; left: auto; right: 10px; transform: none; width: 36px; height: 36px; padding: 0; }
+  body.edit-workspace #command-bar-pill, body.edit-workspace #command-bar-pill.fresh, body.edit-workspace #command-bar-pill.glow, body.edit-workspace #command-bar-pill.settled { top: 48px; }
+  #command-bar-pill .lp-text, #command-bar-pill kbd { display: none; }
+  #command-bar { top: 52px; bottom: auto; left: 50%; max-height: calc(100vh - 64px); }
+  #command-bar .ln-foot { display: none; }
   #hintbar { bottom: 10px; left: 50%; }
-  #hintbar:not(.gone):not(:empty) ~ #lantern-pill { visibility: visible; }
+  #hintbar:not(.gone):not(:empty) ~ #command-bar-pill { visibility: visible; }
 }
 
 /* dock: one row of toggles so a closed frame is never lost */
@@ -1321,7 +1303,7 @@ body.arranging #dock .dock-grip { display: grid; }
 }
 #dock button:not(.dock-grip):not(.on) svg { opacity: .8; }
 #dock button:not(.dock-grip):hover svg, #dock button.on svg { opacity: 1; }
-#dock #hud.emark.net-live svg { opacity: 1; }   /* the live ∃ is never dimmed: the :not(.on) .8 above was reaching it (measured 09-04 23:52 — 'dingy') */
+#dock #menu-button.emark.net-live svg { opacity: 1; }   /* the live ∃ is never dimmed: the :not(.on) .8 above was reaching it (measured 09-04 23:52 — 'dingy') */
 #dock button:not(.dock-grip):hover { color: var(--fg); background: var(--hov); }
 /* The ON look must not be loud or distracting, and quieting it moves OFF
    too, so both are drawn together; the ∃ mark is untouched.
@@ -1335,7 +1317,7 @@ body.arranging #dock .dock-grip { display: grid; }
            faces the viewport (it points at the window it opened); no well, no ring
      ON+HOVER  a whisper of well so about-to-close still differs from about-to-open */
 /* a gated action (the edit wrench without build rights): listed, not offered —
-   the same vocabulary #emenu .mrow.dead uses for an unsensed headset */
+   the same vocabulary #main-menu .mrow.dead uses for an unsensed headset */
 #dock button:not(.dock-grip).dead { opacity: .42; cursor: not-allowed; }
 /* `inherit` here resolved to #dock's computed color — which inherits --fg from
    body — i.e. exactly the ink this reset means to suppress, so a gated wrench
@@ -1382,11 +1364,6 @@ body.arranging #dock .dock-grip { display: grid; }
 #dock button[data-toggles="edit"].on { color: var(--attn); }
 #dock button[data-toggles="edit"].on::before { background: var(--attn); }
 #dock button[hidden] { display: none; }
-/* keybtn: buttons that mirror physical KEYS read as key-caps — a darker well,
-   no outline (the doctrine: visible boxes only for key-mirrors and committal actions) */
-button.keybtn { background: var(--well); border: none; box-shadow: none; border-radius: 7px; }
-button.keybtn:hover { background: color-mix(in srgb, var(--well) 60%, var(--hov)); }
-button.keybtn:active { box-shadow: inset 0 1px 3px rgb(0 0 0 / .6); }
 /* the rail WELDS to its edge — it is part of the window frame, not a floating card */
 #dock[data-edge="left"]   { border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: none; }
 #dock[data-edge="left"][data-corner="1"] { border-top-right-radius: 0; border-top: none; }
@@ -1416,7 +1393,7 @@ button.keybtn:active { box-shadow: inset 0 1px 3px rgb(0 0 0 / .6); }
    .on = lit (the playing gesture, the chosen thing). No private tile rules. */
 .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; flex: 1; min-height: 0; }
 /* action bar tiles are FIXED width and flow: widen the frame and they go to one
-   line; the frame snaps to whole tiles on release (actionbar.js). Even gutters. */
+   line; the frame snaps to whole tiles on release (action-bar.js). Even gutters. */
 .tiles.fixed { grid-template-columns: repeat(auto-fill, 32px); grid-auto-rows: 32px; gap: 6px; justify-content: center; align-content: start; flex: none; padding: 0; }   /* 30 px buttons, 6 px gutters: 'bring back the buffers and put the buttons on a diet' (live 09-05 22:00) */
 .tile {
   position: relative; display: flex; flex-direction: column; align-items: flex-start; justify-content: center;
@@ -1450,45 +1427,46 @@ body.altgrab .frame:active { cursor: grabbing; }
 .scrim.open { display: flex; }
 /* The front door sits ON the splash — arriving is one continuous moment, not a
    dialog that appears after a loading screen. Above #splash's z-index. */
-/* the door's veil is near-black, not mid-grey: the sheet is translucent and a grey veil
+/* the join screen's veil is near-black, not mid-grey: the sheet is translucent and a grey veil
    under it read as dingy (live, 09-06 22:37) */
-#door { z-index: 120; background: rgb(8 12 14 / .62); }
+#join-screen { z-index: 120; background: rgb(8 12 14 / .62); }
 .sheet {
   width: min(560px, 100%); max-height: 100%; overflow-y: auto;
   padding: 20px 22px; box-sizing: border-box; position: relative;
 }
-/* the door is a frame like the others: its title follows .fr-title (live, 09-04: the card read as the old menu styling) */
+/* the join screen is a frame like the others: its title follows .fr-title (live, 09-04: the card read as the old menu styling) */
 .sheet h1 { font-size: var(--fs-sm); margin: 0 0 6px; color: var(--dim); font-weight: 600; text-transform: uppercase; letter-spacing: .085em; }
-/* the door wears the frames' own header: a title chip on the top edge (the
+/* the join screen wears the frames' own header: a title chip on the top edge (the
    fr-head/fr-title grammar), then the panel body — not a headline in a box */
-#door .sheet { padding: 0; overflow: visible; background: rgb(var(--panel-rgb) / .94); border: 1px solid rgb(255 255 255 / .14); box-shadow: 0 0 0 1px rgb(0 0 0 / .5), 0 24px 60px rgb(0 0 0 / .5); }   /* the one surface at arrival — solid, with a modest rim so it holds against a dark world (live, 09-06 23:08) */
-#door .sheet .fr-head { position: static; display: flex; align-items: center; padding: 6px 12px; border-bottom: 1px solid var(--edge); border-radius: var(--r) var(--r) 0 0; background: rgb(var(--panel-rgb) / .35); cursor: default; }
-#door .sheet .fr-title { flex: 1; font-size: var(--fs-sm); color: var(--dim); text-transform: none; letter-spacing: .02em; font-weight: 500; }
-#door .sheet .fr-title b { color: var(--fg); font-weight: 600; }
-#door .sheet .door-body { padding: 16px 18px 18px; max-height: calc(100vh - 120px); overflow-y: auto; }
-#door .sheet h2 { margin: 16px 0 8px; }
-#door .sheet h2:first-child { margin-top: 0; }
-#door .sheet label { margin-bottom: 4px; }
-#door .sheet label input::placeholder { color: color-mix(in srgb, var(--dim) 70%, transparent); }
-#door .sheet label input { background: var(--well); border: 1px solid var(--edge); border-radius: 7px; color: var(--fg); }
-#door .sheet label input:focus { outline: none; border-color: color-mix(in srgb, var(--brand) 60%, var(--edge)); }
-#door .sheet p.sub a { color: var(--brand); }
-#door .grid.dense { gap: 6px; }
+#join-screen .sheet { padding: 0; overflow: visible; background: rgb(var(--panel-rgb) / .94); border: 1px solid rgb(255 255 255 / .14); box-shadow: 0 0 0 1px rgb(0 0 0 / .5), 0 24px 60px rgb(0 0 0 / .5); }   /* the one surface at arrival — solid, with a modest rim so it holds against a dark world (live, 09-06 23:08) */
+#join-screen .sheet .fr-head { position: static; display: flex; align-items: center; padding: 6px 12px; border-bottom: 1px solid var(--edge); border-radius: var(--r) var(--r) 0 0; background: rgb(var(--panel-rgb) / .35); cursor: default; }
+#join-screen .sheet .fr-title { flex: 1; font-size: var(--fs-sm); color: var(--dim); text-transform: none; letter-spacing: .02em; font-weight: 500; }
+#join-screen .sheet .fr-title b { color: var(--fg); font-weight: 600; }
+#join-screen .sheet .join-body { padding: 16px 18px 18px; max-height: calc(100vh - 120px); overflow-y: auto; }
+#join-screen .sheet h2 { margin: 16px 0 8px; }
+#join-screen .sheet h2:first-child { margin-top: 0; }
+#join-screen .sheet label { margin-bottom: 4px; }
+#join-screen .sheet .refused { margin: 0; font-size: var(--fs); line-height: 1.5; overflow-wrap: anywhere; }
+#join-screen .sheet label input::placeholder { color: color-mix(in srgb, var(--dim) 70%, transparent); }
+#join-screen .sheet label input { background: var(--well); border: 1px solid var(--edge); border-radius: 7px; color: var(--fg); }
+#join-screen .sheet label input:focus { outline: none; border-color: color-mix(in srgb, var(--brand) 60%, var(--edge)); }
+#join-screen .sheet p.sub a { color: var(--brand); }
+#join-screen .grid.dense { gap: 6px; }
 /* cards sit a step LIGHTER than the sheet, not sunk into it; the name is body-size, not caption-size (live, 09-06 23:08) */
-#door .card { background: color-mix(in srgb, rgb(var(--panel-rgb)) 78%, white 6%); border: 1px solid rgb(255 255 255 / .09); border-radius: 7px; padding: 5px 5px 6px; color: var(--fg); font-size: 13px; line-height: 1.25; }
-#door .card span { opacity: .85; }
-#door .card.on span { opacity: 1; color: var(--brand); }
+#join-screen .card { background: color-mix(in srgb, rgb(var(--panel-rgb)) 78%, white 6%); border: 1px solid rgb(255 255 255 / .09); border-radius: 7px; padding: 5px 5px 6px; color: var(--fg); font-size: 13px; line-height: 1.25; }
+#join-screen .card span { opacity: .85; }
+#join-screen .card.on span { opacity: 1; color: var(--brand); }
 /* portraits are people: 3:4, not squares — and the grid is always five across
    so a second row lines up under the first */
-#door .grid.dense { display: grid; grid-template-columns: repeat(5, 1fr); }
-#door .card img, #door .card .ph { aspect-ratio: 3 / 4; }
+#join-screen .grid.dense { display: grid; grid-template-columns: repeat(5, 1fr); }
+#join-screen .card img, #join-screen .card .ph { aspect-ratio: 3 / 4; }
 .sec > .body .av-grid .card { align-self: stretch; width: auto; align-items: stretch; }   /* fill the grid cell. The house rule `.sec > .body button { align-self:flex-start; width:fit-content }` hit these <button> cards, so each took the width of its NAME — as many sizes as names (screenshot, 09-05) */
 .av-shot { position: relative; width: 100%; aspect-ratio: 3 / 4; border-radius: 4px; overflow: hidden; background: rgba(0,0,0,.35); }   /* World › avatar: the box sizes the card; the image only fills it */
 .av-shot .ph { display: grid; position: absolute; inset: 0; width: auto; aspect-ratio: auto; }
 .av-shot img { position: absolute; inset: 0; width: 100%; height: 100%; aspect-ratio: auto; object-fit: cover; }
-#door .sheet .go b { font-weight: 700; }
-#door .card:hover { border-color: var(--edge); color: var(--fg); }
-#door .card.on { border-color: var(--brand); }
+#join-screen .sheet .go b { font-weight: 700; }
+#join-screen .card:hover { border-color: var(--edge); color: var(--fg); }
+#join-screen .card.on { border-color: var(--brand); }
 .sheet h2 {
   font-size: var(--fs-sm); margin: 16px 0 7px; color: var(--dim);
   text-transform: uppercase; letter-spacing: .09em; font-weight: 600;
@@ -1506,7 +1484,7 @@ body.altgrab .frame:active { cursor: grabbing; }
   box-shadow: 0 0 0 0 color-mix(in srgb, var(--brand) 30%, transparent); transition: background .15s, box-shadow .15s;
 }
 .sheet .go:hover, .sheet .go:focus-visible { background: color-mix(in srgb, var(--brand) 22%, transparent); box-shadow: 0 0 0 4px color-mix(in srgb, var(--brand) 18%, transparent); outline: none; }
-#door .sheet .go b { color: var(--brand); }
+#join-screen .sheet .go b { color: var(--brand); }
 .keys {
   display: grid; grid-template-columns: max-content 1fr;
   gap: 7px 14px; align-items: baseline;
@@ -1524,10 +1502,10 @@ kbd {
 }
 
 /* the lite client's "Light version" card (lite.js liteBanner). The full client's capability notices were the same card
-   and are now chips on the status strip (#hudstatus below, statuschips.js); lite.js places this one under its action row
+   and are now chips on the status strip (#hudstatus below, status-chips.js); lite.js places this one under its action row
    inline. The history of the old placements is in git (#185 B2). */
 .capnotice {
-  position: fixed; left: 50%; transform: translateX(-50%); top: 8px; z-index: 95;   /* top-centre, over everything until dismissed (owner, 09-27; capnotice.js says why) */
+  position: fixed; left: 50%; transform: translateX(-50%); top: 8px; z-index: 95;   /* top-centre, over everything until dismissed (owner, 09-27; cap-notice.js says why) */
   max-width: min(320px, 46vw);   /* NARROW, not merely right-anchored: at 720px the card still reached back across the centred action bar and blocked 7 of 9 tiles even from top-right. The long text is the title tooltip anyway (09-05 note above). #185 B2. */ padding: 5px 10px; font-size: var(--fs-sm); line-height: 1.4;
   display: flex; flex-direction: row; align-items: center; gap: 10px; border-radius: 8px;
   border: 1px solid color-mix(in srgb, var(--attn) 70%, transparent); background: color-mix(in srgb, var(--attn) 10%, var(--bg));   /* THE attention amber: a message they must click through (owner, 09-19) */
@@ -1542,7 +1520,7 @@ kbd {
    five tiles covered on a phone; dropping it to full width at top:62 cleared the
    tiles and covered a DOCK BUTTON instead. The band below the bar and right of
    the rail is the one rectangle measured clear of #dock, #micbtn, #earbtn,
-   #emenu, #stick and #hintbar in BOTH orientations. The card is transient chrome
+   #main-menu, #stick and #hintbar in BOTH orientations. The card is transient chrome
    on a reduced-capability browser and it yields; the bar is a primary control. */
 @media (max-width: 900px) {
   .capnotice { left: 50px; right: 8px; max-width: none; transform: none; }   /* stretched on a phone */
@@ -1556,10 +1534,10 @@ kbd {
 /* F1 (hide HUD) hides every HUD/overlay element mounted on body — panels, dock, voice/VR buttons
    (#micbtn, #earbtn, #xrbtn), build-mode chrome (.edit-*), popovers, touch controls, notices —
    leaving only the 3D canvas (plus hidden media elements and pre-entry splash/door/VR veil). */
-html:not(.lite) body.photo > :not(canvas):not(video):not(audio):not(script):not(style):not(#splash):not(#door):not(.xr-veil) { display: none !important; }
+html:not(.lite) body.photo > :not(canvas):not(video):not(audio):not(script):not(style):not(#splash):not(#join-screen):not(.xr-veil) { display: none !important; }
 
-/* THE STATUS STRIP (statuschips.js): small pills on the ∃'s status line, past the mic/ear glyphs — "WebGL 2 ⓘ",
-   "reduced detail", "graphics reset". Amber = a caveat, red = a failure. statuschips.js writes left/top; the strip runs
+/* THE STATUS STRIP (status-chips.js): small pills on the ∃'s status line, past the mic/ear glyphs — "WebGL 2 ⓘ",
+   "reduced detail", "graphics reset". Amber = a caveat, red = a failure. status-chips.js writes left/top; the strip runs
    along the ∃'s row on a vertical rail and down (up) its column on a horizontal one. z 45: the glyphs' own layer —
    over frames (≤25), the rail (27) and the ∃ menu (40, which opens clear of it), under hints/toasts (60). */
 #hudstatus { position: fixed; z-index: 45; display: flex; flex-wrap: nowrap; gap: 6px; align-items: center; overflow: hidden; }
@@ -1575,6 +1553,9 @@ html:not(.lite) body.photo > :not(canvas):not(video):not(audio):not(script):not(
   backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
 }
 .stchip .st-label { display: block; min-width: 0; line-height: 1; overflow: hidden; text-overflow: ellipsis; }
+/* short of room, the amber chips shrink to their icon; a red one keeps its words */
+#hudstatus.compact .stchip:not([data-level="err"]) { padding: 0 5px; gap: 0; flex: none; }
+#hudstatus.compact .stchip:not([data-level="err"]) .st-label { display: none; }
 .stchip[data-level="err"] { --c: var(--err); color: var(--err); border-color: color-mix(in srgb, var(--err) 45%, transparent); }
 .stchip svg { opacity: .65; flex: none; display: block; }
 .stchip:hover, .stchip[aria-expanded="true"] { color: var(--c); border-color: color-mix(in srgb, var(--c) 65%, transparent); background: color-mix(in srgb, var(--c) 10%, var(--chip)); }
@@ -1594,7 +1575,7 @@ html:not(.lite) body.photo > :not(canvas):not(video):not(audio):not(script):not(
 #stpop .st-list li { margin: 0; }
 #stpop .st-btns { display: flex; gap: 6px; margin-top: 4px; }
 #stpop .st-btns button { padding: 4px 10px; font-size: var(--fs-xs); }
-/* THE PRE-VR MIC STEP (vrmic.js): the door's grammar at a third of its size — title chip, a sentence, one outlined action.
+/* THE PRE-VR MIC STEP (vr-mic.js): the door's grammar at a third of its size — title chip, a sentence, one outlined action.
    Over the visor (#xrbtn sits at z 45), under the door (120). */
 #vrmic { z-index: 50; background: rgb(8 12 14 / .62); }
 #vrmic .sheet { width: min(380px, 100%); padding: 0; overflow: visible; background: rgb(var(--panel-rgb) / .96); border: 1px solid rgb(255 255 255 / .14); box-shadow: 0 0 0 1px rgb(0 0 0 / .5), 0 24px 60px rgb(0 0 0 / .5); }
@@ -1607,36 +1588,44 @@ html:not(.lite) body.photo > :not(canvas):not(video):not(audio):not(script):not(
 #vrmic .vrmic-btns .go { margin-top: 0; flex: 1; padding: 9px 14px; }
 #vrmic .vrmic-btns button:not(.go) { padding: 9px 14px; }
 
-/* THE NAMEPLATE CARD (platecard.js): an in-world tooltip beside a person's nameplate — hover a plate 300 ms, or tap it
+/* THE NAMEPLATE CARD (plate-card.js): an in-world tooltip beside a person's nameplate — hover a plate 300 ms, or tap it
    on a touch screen. The status-chip popover's recipe in the neutral edge instead of amber: nothing here is a caveat.
    z 9: a thing in the world, so every panel (windows.js Z_LO 10 … 25) and all chrome sit over it as it follows. */
 #platecard {
-  position: fixed; z-index: 9; min-width: 150px; max-width: min(220px, calc(100vw - 16px)); box-sizing: border-box;
-  padding: 8px 10px; display: flex; flex-direction: column; gap: 4px; font-size: var(--fs-sm); line-height: 1.35;
+  position: fixed; z-index: 9; width: max-content; max-width: min(290px, calc(100vw - 16px)); box-sizing: border-box;
+  padding: 6px 9px; display: flex; flex-direction: column; gap: 3px; font-size: var(--fs-sm); line-height: 1.35;
   border-radius: 8px; border: 1px solid var(--edge-hi); background: rgb(var(--panel-rgb) / .94);
   backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); pointer-events: auto;
   animation: platecard-in .12s ease-out;
 }
 @keyframes platecard-in { from { opacity: 0; } }
 #platecard[hidden] { display: none; }
-#platecard .pc-head { display: flex; align-items: center; gap: 6px; margin-bottom: 2px; min-width: 0; }
+#platecard .pc-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
 #platecard .pc-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
 #platecard .pc-name { font-weight: 600; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 #platecard .pc-pres { font-size: var(--fs-xs); color: var(--dim); flex: none; }
 #platecard .pc-pres[data-presence="away"] { color: var(--attn); }
 #platecard .pc-pres[data-presence="busy"] { color: var(--err); }
-#platecard .pc-row { display: flex; align-items: center; gap: 6px; color: var(--dim); }
-#platecard .pc-row svg { flex: none; opacity: .8; }
-#platecard .pc-row[data-on="true"] { color: var(--fg); }
-#platecard .pc-row[data-on="true"] svg { color: var(--ok); opacity: 1; }
-#platecard .pc-where { margin-left: auto; padding-left: 8px; font-size: var(--fs-xs); color: var(--dim); flex: none; }
+#platecard .pc-icons { display: flex; gap: 7px; margin-left: 5px; flex: none; }
+#platecard .pc-icon { display: flex; color: var(--dim); }
+#platecard .pc-icon[data-on="true"] { color: var(--ok); }
+#platecard .pc-icon[data-k="owner"] { color: var(--attn); }
+#platecard .pc-line { color: var(--dim); }
+#platecard .pc-line [data-on="true"] { color: var(--fg); }
+#platecard .pc-said { color: var(--attn); }
+/* what they may do to you: an outline is your own switches, a filled one is set for this person */
+#platecard .pc-lets { display: grid; grid-template-columns: repeat(2, max-content); gap: 4px 6px; margin-top: 3px; font-size: var(--fs-xs); }
+#platecard .pc-lets > .pc-line { grid-column: 1 / -1; }
+#platecard .pc-chip { display: flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: 10px; border: 1px solid var(--edge-hi); color: var(--dim); }
+#platecard .pc-chip b { font-weight: 600; }
+#platecard .pc-chip[data-s="on"] { border-color: var(--ok); color: var(--ok); }
+#platecard .pc-chip[data-s="always"] { background: var(--ok); border-color: var(--ok); color: rgb(var(--panel-rgb)); }
+#platecard .pc-chip[data-s="never"] { background: var(--err); border-color: var(--err); color: rgb(var(--panel-rgb)); }
 #platecard .pc-btns { display: flex; gap: 6px; margin-top: 4px; }
 #platecard .pc-btns button { padding: 4px 10px; font-size: var(--fs-xs); }
-/* VR: the same card rasterised onto a quad beside the plate (platecard.js). The quad has no world behind it to blur or
-   see through, so it is opaque like the VR panels; no fade-in (a raster taken mid-fade would keep it); the "message"
-   button opens a desktop tab, so it is not drawn there. */
+/* VR: the same card rasterised onto a quad beside the plate (plate-card.js). The quad has no world behind it to blur or
+   see through, so it is opaque like the VR panels; no fade-in (a raster taken mid-fade would keep it). */
 #platecard[data-xr] { animation: none; backdrop-filter: none; -webkit-backdrop-filter: none; background: rgb(var(--panel-rgb)); }
-#platecard[data-xr] .pc-btns { display: none; }
 
 #touch { position: fixed; inset: 0; z-index: 3; display: none; pointer-events: none; }
 body.touch #touch { display: block; }
@@ -1742,7 +1731,7 @@ body.touch #touch { display: block; }
   color: var(--dim); opacity: .85; overflow-wrap: anywhere; margin-top: 1px;
   max-height: calc(2 * 1.3em); clip-path: inset(0);   /* two dim lines have said everything a filename will */
 }
-/* hand-drawn truncation cue: perfscope.js measures the last visible line and
+/* hand-drawn truncation cue: perf-scope.js measures the last visible line and
    pins this at its end (standard line-clamp is off the table here — see above —
    and its support varies, so ONE deterministic path for every browser). */
 .perf-loupe .pl-ell { position: absolute; font-style: normal; }
@@ -1805,7 +1794,7 @@ body.touch #touch { display: block; }
   opacity: 0; transition: opacity .12s ease;
 }
 #tipchip.show { opacity: 1; }
-/* the same chip in a VR panel (xrtip.js): rasterised onto the panel's quad, so opaque (no blur, no fade) and outlined in
+/* the same chip in a VR panel (xr-tip.js): rasterised onto the panel's quad, so opaque (no blur, no fade) and outlined in
    the ring's rule ink to stand off the panel it sits on */
 #xr-tip { max-width: 320px; padding: 4px 10px; border-radius: 6px; font-family: var(--font); font-size: var(--fs-sm); line-height: 1.45;
   color: var(--fg); background: rgb(var(--panel-rgb)); border: 1px solid rgb(143 232 200 / .45); white-space: pre-line; overflow-wrap: break-word; }
@@ -1820,8 +1809,8 @@ body.touch #touch { display: block; }
   white-space: pre; overflow-x: auto;
 }
 
-/* schema panels — a frame body declared as FIELDS (edit/fieldpanels.js); the same
-   fields paint a VR quad (xrpanels.js). Desktop renderer styles: */
+/* schema panels — a frame body declared as FIELDS (edit/field-panels.js); the same
+   fields paint a VR quad (xr-panels.js). Desktop renderer styles: */
 .schema-panel { padding: 0; overflow: hidden; font-size: var(--fs-sm, 12px); }
 .schema-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 8px 10px; }
 .sp-row { display: flex; align-items: center; gap: 8px; margin: 5px 0; }
@@ -1838,7 +1827,7 @@ body.touch #touch { display: block; }
 .sp-text { flex: 1; min-width: 0; background: var(--panel); border: 1px solid var(--edge); color: var(--fg); border-radius: 4px; padding: 3px 6px; }
 .sp-btn { background: var(--brand); border: none; color: #14100c; font-weight: 600; border-radius: 6px; padding: 4px 10px; cursor: pointer; }
 .sp-btn.danger, .sp-mini.danger { background: #6e2a2a; color: var(--fg); }
-/* the searchable pick list (edit/fieldpanels.js openPop: Add Component). Opaque, one lit row — the keyboard's (review 10-07 S10) */
+/* the searchable pick list (edit/field-panels.js openPop: Add Component). Opaque, one lit row — the keyboard's (review 10-07 S10) */
 .sp-pop { background: var(--e-bg1, #1e1e21); border: 1px solid var(--e-line, #3a3a40); border-radius: 6px; box-shadow: 0 8px 28px rgb(0 0 0 / .55); padding: 6px; color: var(--e-text, #d8d8dc); font: 12.5px var(--font); }
 .sp-pop .sp-pop-search { width: 100%; box-sizing: border-box; margin-bottom: 6px; background: var(--e-well, #121214); color: inherit; border: 1px solid var(--e-line, #3a3a40); border-radius: 4px; padding: 4px 6px; font: inherit; }
 .sp-pop .sp-pop-list { overflow-y: auto; flex: 1; min-height: 0; }
@@ -1855,7 +1844,7 @@ body.touch #touch { display: block; }
 .sp-item-sub { color: var(--dim); font-size: var(--fs-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sp-mini { background: var(--well); border: none; color: var(--fg); border-radius: 4px; padding: 2px 7px; cursor: pointer; }
 .sp-empty { color: var(--dim); font-style: italic; padding: 4px 7px; }
-/* schema fields added for build mode (edit/fieldpanels.js: group / enum / color / tree, units) */
+/* schema fields added for build mode (edit/field-panels.js: group / enum / color / tree, units) */
 .sp-unit { color: var(--dim); font-size: 11px; margin-left: 2px; }
 .sp-enum { background: var(--panel); border: 1px solid var(--edge); color: var(--fg); border-radius: 4px; padding: 2px 4px; font: inherit; }
 .sp-color { width: 34px; height: 22px; padding: 0; border: 1px solid var(--edge); border-radius: 4px; background: none; }
@@ -1864,18 +1853,27 @@ body.touch #touch { display: block; }
 .sp-color-sw.open { outline: 2px solid var(--accent, #5fa8ff); outline-offset: 1px; }
 .sp-picker { order: 99; flex-basis: 100%; display: flex; flex-direction: column; gap: 6px; padding: 4px 0 2px; }
 .sp-picker[hidden], .sp-pick-recent[hidden] { display: none; }
-.sp-pick-grid { display: grid; grid-template-columns: repeat(12, 1fr); gap: 2px; }
+.sp-wheel { position: relative; width: min(100%, 190px); aspect-ratio: 1; margin: 0 auto; touch-action: none; cursor: crosshair; border-radius: 50%; }
+.sp-wheel.off { opacity: .4; pointer-events: none; }
+.sp-wheel-ring { position: absolute; inset: 0; border-radius: 50%; background: conic-gradient(red, yellow, lime, cyan, blue, magenta, red);
+  -webkit-mask: radial-gradient(closest-side, transparent 81.5%, #000 82.5%); mask: radial-gradient(closest-side, transparent 81.5%, #000 82.5%); }
+.sp-wheel-sq { position: absolute; inset: 22.17%; background: linear-gradient(to top, #000, transparent), linear-gradient(to right, #fff, var(--hue, red)); }
+.sp-wheel-dot { position: absolute; width: 12px; height: 12px; margin: -6px 0 0 -6px; border-radius: 50%; border: 2px solid #fff; box-shadow: 0 0 0 1px rgb(0 0 0 / .6); box-sizing: border-box; pointer-events: none; }
+.sp-pick-nums { display: grid; grid-template-columns: auto 1fr auto 1fr; gap: 4px 6px; align-items: center; }
+.sp-pick-ch { color: var(--dim); font-size: 11px; text-align: right; }
+.sp-pick-nums .sp-step.compact .sp-num, .frame.edit .sp-pick-nums .sp-step.compact .sp-num { width: 60px; }
 .sp-pick-row { display: flex; gap: 2px; }
 .sp-pick-recent .sp-pick-cell { width: calc((100% - 22px) / 12); flex: none; }
 .sp-pick-cell { aspect-ratio: 1; min-height: 16px; border-radius: 3px; cursor: pointer; box-sizing: border-box; border: 1px solid rgba(0,0,0,.25); }
 .sp-pick-cell.on { outline: 2px solid currentColor; outline-offset: 1px; position: relative; z-index: 1; }
 .sp-pick-hex { width: 7.5em; font: inherit; font-family: ui-monospace, monospace; }
 .sp-tree-row .sp-item-label { font-weight: 500; }
+.sp-item-id { flex: 0 1 auto; min-width: 0; color: var(--e-dim, var(--dim)); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* ---- build mode: the look (DESIGN-SPEC 2026-09-30, for R: "dark gray, utilitarian — Resonite/Godot/
    Blender/Maya"). The chrome is grey; the WORLD is the only colour. Colour in the chrome means one of:
    selection/focus (accent), an axis (x/y/z), danger, or a driven value.
    The --e-* values are kept twice: here, as literals so first paint needs no script, and in
-   client/lib/edit/theme.js (the VR painter imports it). Change both; test/client/edittheme-test.ts fails if they differ.
+   client/lib/edit/theme.js (the VR painter imports it). Change both; test/client/edit-theme-test.ts fails if they differ.
    Scoped to the edit workspace / edit frames only — the HUD outside build mode never sees them. */
 body.edit-workspace, .frame.edit {
   --e-bg0: #141818; --e-bg1: #1b2020; --e-bg2: #232929; --e-well: #101414; --e-line: #2c3434;
@@ -1887,7 +1885,7 @@ body.edit-workspace, .frame.edit {
 /* Play & Build = siblings, not twins: cool neutral slate (Play teal drained to ~5% chroma so scene colors stay true),
    shared type/radii/mint accent, and a thin amber edge on the Build bar signaling edit mode. */
 body.edit-workspace { --panel-rgb: 27 32 32; --panel: rgb(var(--panel-rgb) / var(--panel-a)); }
-/* the house tokens, re-pointed INSIDE edit frames, so the shared renderers (edit/fieldpanels.js) and the
+/* the house tokens, re-pointed INSIDE edit frames, so the shared renderers (edit/field-panels.js) and the
    frame chrome are reused untouched */
 .frame.edit, body.edit-workspace .frame.docked {
   --panel-rgb: 27 32 32; --panel-a: .98;
@@ -1922,7 +1920,7 @@ body.edit-workspace .frame.docked::after { box-shadow: none; }   /* docked colum
 .frame.edit .sp-row[data-axis="y"] .sp-label { color: var(--e-y); }
 .frame.edit .sp-row[data-axis="z"] .sp-label { color: var(--e-z); }
 /* driven (a motion comp composes onto this rest pose) is the FIELD's job: an amber edge and a ~ inside its left
-   end, so the label keeps its axis colour — axis and provenance read at once (R, 09-30). Title: edit/fieldpanels.js. */
+   end, so the label keeps its axis colour — axis and provenance read at once (R, 09-30). Title: edit/field-panels.js. */
 .frame.edit .sp-row.driven .sp-label { color: var(--e-dim); }
 .frame.edit .sp-row.driven[data-axis="x"] .sp-label { color: var(--e-x); }
 .frame.edit .sp-row.driven[data-axis="y"] .sp-label { color: var(--e-y); }
@@ -2037,10 +2035,6 @@ body.edit-workspace .frame.docked input[type=text], body.edit-workspace .frame.d
 .frame.edit .sp-tree { gap: 0; max-height: none; }
 .frame.edit .sp-row.sp-f-tree > .sp-tree { flex: 1 1 auto; min-width: 0; }   /* the rows span the panel (a short list shrank to its longest name, and the eye sat mid-row) */
 /* the Add Component / New Script bar under Transform: two buttons on one line, its own little area */
-/* provenance dot on a card's title (amber: a draft; hollow: nothing here reads it) */
-.frame.edit .sp-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-left: 7px; vertical-align: middle; }
-.frame.edit .sp-dot-draft { background: #e0a33a; }
-.frame.edit .sp-dot-foreign { border: 1.5px solid var(--e-dim); box-sizing: border-box; }
 /* a card's title-line actions (remove …): on the right, shown while the line is hovered or focused */
 .frame.edit .sp-row.sp-f-group.has-acts { position: relative; }
 .frame.edit .sp-gacts { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); display: none; gap: 2px; }
@@ -2074,7 +2068,7 @@ body.edit-workspace .frame.docked input[type=text], body.edit-workspace .frame.d
 .sp-tree-row .sp-row-on, .frame.edit .sp-tree-row input.sp-row-on { flex: none; width: 14px; height: 14px; margin: 0 6px 0 0; cursor: pointer; align-self: center; }
 .sp-tree-row .sp-row-on.gap { display: inline-block; visibility: hidden; }
 .sp-tree-row .sp-row-on:disabled { cursor: default; opacity: .55; }
-.sp-tree-row.off .sp-item-label, .sp-tree-row.off .sp-item-sub { opacity: .45; }
+.sp-tree-row.off .sp-item-label, .sp-tree-row.off .sp-item-sub, .sp-tree-row.off .sp-item-id { opacity: .45; }
 .sp-tree .sp-eye.on { position: relative; }
 .frame.edit .sp-tree .sp-eye.on { color: var(--e-mine); }
 .sp-tree .sp-eye.on::after { content: ''; position: absolute; right: 1px; bottom: 1px; width: 5px; height: 5px; border-radius: 50%; background: var(--e-mine, #b08ad8); }
@@ -2106,6 +2100,7 @@ body.edit-workspace [data-frame="console"] { z-index: 30 !important; }   /* over
 .sp-mini.on { background: var(--brand); color: #14100c; }
 /* channels: the numeric lane — one label, one number, nothing else */
 .sp-step.compact .sp-num { width: 76px; text-align: right; padding-right: 6px; }
+.sp-range + .sp-step.compact .sp-num, .frame.edit .sp-range + .sp-step.compact .sp-num { width: 60px; }   /* beside its bar, which takes the rest */
 .sp-num { cursor: ew-resize; }
 .sp-num:focus { cursor: text; }
 .sp-num.scrub { cursor: ew-resize; user-select: none; border-color: var(--edge-hi); background: var(--well); }
@@ -2200,7 +2195,7 @@ body.edit-workspace #dock button.edit-overflow { display: none !important; }
 .frame.edit .sp-row.sp-more .sp-label { display: none; }
 .frame.edit .sp-row.sp-more .sp-info { color: var(--e-dim); font-size: 12px; white-space: nowrap; line-height: 24px; cursor: default; }
 .edit-marquee { position: fixed; z-index: 30; pointer-events: none; border: 1px dashed var(--e-accent, #4d8ae0); background: color-mix(in srgb, var(--e-accent, #4d8ae0) 12%, transparent); }
-/* the grip editor's panel: floats under the viewport bar (gripedit.js) */
+/* the grip editor's panel: floats under the viewport bar (grip-edit.js) */
 .gripedit { position: fixed; z-index: 29; width: 236px; display: flex; flex-direction: column; gap: 6px; padding: 6px 7px; border-radius: 6px;
   background: color-mix(in srgb, var(--e-bg1, #1e1e21) 92%, transparent); border: 1px solid var(--e-line, #2f2f35); color: var(--e-text, #d8d8dc); font: 12px var(--font); }
 .gripedit-head { display: flex; align-items: center; gap: 6px; }
@@ -2219,7 +2214,7 @@ body.edit-workspace #dock button.edit-overflow { display: none !important; }
 .edit-camsw, .edit-ro-tabs { display: inline-flex; margin-right: 6px; border: 1px solid var(--e-line); border-radius: 4px; overflow: hidden; }
 .edit-camsw .edit-cam, .edit-ro-tabs .edit-ro-tab { border: none; border-radius: 0; padding: 0 8px; height: 22px; }
 .edit-camsw .edit-cam.on, .edit-ro-tabs .edit-ro-tab.on { background: var(--e-accent-bg); color: var(--e-text); box-shadow: inset 0 -2px 0 var(--e-accent); }
-/* a row's menu as a button: only where there is no right-click (a frame on a headset quad, domquad.js's #xr-stage) */
+/* a row's menu as a button: only where there is no right-click (a frame on a headset quad, dom-quad.js's #xr-stage) */
 .sp-ctxbtn { display: none; flex: none; margin-left: auto; width: 22px; height: 20px; padding: 0; border: 1px solid var(--edge); border-radius: 4px; background: none; color: var(--dim); cursor: pointer; line-height: 1; }
 #xr-stage .sp-ctxbtn { display: inline-flex; align-items: center; justify-content: center; }
 .sp-item-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
@@ -2262,7 +2257,7 @@ body.edit-workspace #dock button[data-toggles="edit"].on {
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--attn) 65%, transparent);
 }
 body.edit-workspace #dock button[data-toggles="edit"].on::before { display: block; background: var(--attn); }
-/* a row's context menu (edit/fieldpanels.js contextMenu) */
+/* a row's context menu (edit/field-panels.js contextMenu) */
 .sp-group.sp-flash { box-shadow: inset 0 0 0 1.5px var(--e-text, #ddd); transition: box-shadow .3s; }
 .sp-ctx { position: fixed; z-index: 45; min-width: 160px; padding: 4px; background: #232326; border: 1px solid rgb(255 255 255 / .12);
   border-radius: 6px; box-shadow: 0 10px 28px rgb(0 0 0 / .5); display: flex; flex-direction: column; }
@@ -2270,6 +2265,11 @@ body.edit-workspace #dock button[data-toggles="edit"].on::before { display: bloc
 .sp-ctx-item:hover { background: rgb(255 255 255 / .09); }
 .sp-ctx-item.danger { color: #ff9e9e; }
 .sp-ctx-name { color: var(--e-accent, var(--brand)); }
+/* right-click > look at (ui/look-tip.js) */
+.look-tip { max-width: min(300px, calc(100vw - 22px)); padding: 4px 7px; color: #e4e4e8; font: 13px/1.45 var(--font); }
+.look-tip b { font-weight: 600; }
+.look-tip p { margin: 2px 0 0; white-space: pre-line; overflow-wrap: anywhere; }
+.look-tip p.none { color: #a0a0a8; }
 .sp-disc { width: 14px; flex: none; padding: 0; background: none; border: none; color: var(--dim); font-size: 10px; cursor: pointer; line-height: 1; }
 .sp-disc.none { cursor: default; }
 .sp-disc:not(.none):hover { color: var(--fg); }
@@ -2296,7 +2296,7 @@ body.edit-workspace #dock button:focus-visible { outline: 1px solid var(--edge-h
 /* tool rail: every glyph the same grey; active = press + an accent glyph; key hints faint in the corner */
 body.edit-workspace .edit-tools { background: var(--e-bg0); border-right: 1px solid var(--e-line); }
 .edit-tool { color: var(--e-dim); border-radius: 4px; display: grid; place-items: center; }
-.edit-tool svg, .edit-vbtn svg, .edit-btn svg, #structbar .sb-btn svg { stroke-width: 2.25; display: block; }   /* 1.5 px at 16 px */
+.edit-tool svg, .edit-vbtn svg, .edit-btn svg { stroke-width: 2.25; display: block; }   /* 1.5 px at 16 px */
 .edit-tool:hover { background: var(--e-hover); color: var(--e-text); }
 .edit-tool.on { background: var(--e-press); color: var(--e-accent); box-shadow: none; }
 .edit-tool-key, .edit-tool.on .edit-tool-key { color: var(--e-faint); font: 9px/1 var(--font-code); right: 3px; bottom: 3px; background: none; border: none; box-shadow: none; padding: 0; }
@@ -2327,7 +2327,7 @@ body.edit-workspace .sp-ctx-item.danger { color: var(--e-danger); }
 .edit-right > :is([data-frame="inspector"], [data-frame="history"]) > .fr-head { display: none !important; }
 .edit-right[data-tab="inspector"] > :is([data-frame="history"], [data-frame="attributes"]), .edit-right[data-tab="history"] > :is([data-frame="inspector"], [data-frame="attributes"]),
 .edit-right[data-tab="attributes"] > :is([data-frame="inspector"], [data-frame="history"]) { display: none !important; }
-/* tiles (edit/fieldpanels.js 'tiles'): a grid; an icon or a picture over a short label. Quiet at rest, hover fill,
+/* tiles (edit/field-panels.js 'tiles'): a grid; an icon or a picture over a short label. Quiet at rest, hover fill,
    armed = press fill + an accent glyph — the tool rail's look */
 .frame.edit .sp-f-tiles.sp-row { display: block; margin: 2px 0 4px; }
 .frame.edit .sp-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
@@ -2361,8 +2361,17 @@ body.edit-workspace [data-frame="chat"] { --brand: var(--e-text); --accent: var(
 body.edit-workspace [data-frame="chat"] .fr-body * { font-style: normal; }
 </style>
 <script>
+/* Back, and a tab the browser reopens, fetch this page again but take our scripts from the cache unasked: after a deploy, a
+   new page over old modules. Loading once more asks for each (a 304 if unchanged). stop() keeps the rest of this page from running.
+   Once only, whatever the browser calls the second load; without sessionStorage to remember that, not at all. */
+try {
+  const again = performance.getEntriesByType('navigation')[0]?.type === 'back_forward' && !sessionStorage.getItem('ew-loaded-again');
+  if (again) { sessionStorage.setItem('ew-loaded-again', '1'); stop(); location.reload(); } else sessionStorage.removeItem('ew-loaded-again');
+} catch {}
+</script>
+<script>
 /* pre-paint token restore (the default accent flashed for a beat before
-   snapping) — same key stylepanel.js persists to; runs before any module so
+   snapping) — same key style-panel.js persists to; runs before any module so
    first paint already wears the chosen tokens. Kept inline: modules are
    deferred, and a FOUC fix that loads late isn't one. */
 try { const o = JSON.parse(localStorage.getItem('ew-style-tokens') || '{}');
@@ -2430,7 +2439,7 @@ try { const o = JSON.parse(localStorage.getItem('ew-style-tokens') || '{}');
     // fork-only: a host-admitted guest visit (?guest=1) joins through net.js, never the early socket's account join
     if (params.get('earlysock') === '0' || params.get('guest') === '1') return;
     if (!person) return;
-    if (params.has('door')) return;   // ?door opens the door, which chooses the name (main.js firstRun)
+    if (params.has('join') || params.has('door')) return;   // ?join (or legacy ?door) opens the join screen, which chooses the name (main.js firstRun)
     const name = params.get('name')
       || (localStorage.getItem('ew-name-set') === '1' ? localStorage.getItem('ew-name') : null);
     if (!name) return;   // the first-run door decides identity — never preempt it
@@ -2470,7 +2479,7 @@ try { const o = JSON.parse(localStorage.getItem('ew-style-tokens') || '{}');
      three.webgpu.js) unless declared here: modulepreload starts the fetch
      +parse the moment the HTML lands, in parallel with main.js and the GPU
      init. Only the STATIC graph belongs in this list — the ragdoll engine is a dynamic
-     import (bodysim.js warms it after boot unless the saved engine is verlet), and preloading it would tax the very
+     import (body-sim.js warms it after boot unless the saved engine is verlet), and preloading it would tax the very
      window this exists to shorten.
 
      INJECTED rather than static, because lite mode (phones: chat, gestures and
@@ -2515,10 +2524,10 @@ try { const o = JSON.parse(localStorage.getItem('ew-style-tokens') || '{}');
     };
     const tripKey = (params) => `ew-boot-attempt:${keyWorld(params)}`;
     const retryKey = (params) => `ew-boot-retried:${keyWorld(params)}`;   // a desktop's one retry (rule 2)
-    globalThis.__ewRetryKey = retryKey;   // boot.js and litechoice.js clear it with the trip key
+    globalThis.__ewRetryKey = retryKey;   // boot.js and lite-choice.js clear it with the trip key
     globalThis.__ewTripKey = tripKey;   // boot.js disarms the same key
 
-    const decideLite = ({ params, stored, lastBootDied, retried, deviceMemory, gpuApi, mobile }) => {
+    const decideLite = ({ params, stored, lastBootDied, retried, deviceMemory, gpuApi, gpuFailed, mobile }) => {
       // 0. A RENDERER IS NEVER LITE. A ?renderer page exists to draw (the /screenshot renderers that
       //    deploy/render-watchdog.ts keeps), and a lite one is a renderer that cannot render. The
       //    watchdog kills its renderer for a living and a kill runs no pagehide, so the tripwire
@@ -2529,6 +2538,9 @@ try { const o = JSON.parse(localStorage.getItem('ew-style-tokens') || '{}');
       //    way back for someone whose device just died mid-boot. (Only a renderer
       //    outranks it: rule 0.)
       if (params.has('lite')) return { lite: params.get('lite') !== '0', why: 'url' };
+      // 1b. The full client just tried to start 3D here and couldn't (lite-choice.js noGpuToLite): it was tried,
+      //     so it outranks a saved "3D", which would only try it again.
+      if (gpuFailed) return { lite: true, why: 'gpu-failed' };
       // 2. The last full boot armed the tripwire and never came back to clear it.
       //    Whatever killed it — RAM, GPU, an OS that reaped the tab — this device has
       //    DEMONSTRATED it cannot, which beats every guess below. It is also the only
@@ -2617,6 +2629,18 @@ try { const o = JSON.parse(localStorage.getItem('ew-style-tokens') || '{}');
     };
     globalThis.__ewTripIsCrash = tripIsCrash;   // test seam
 
+    // A browser can carry the WebGL API and still not draw (acceleration off, a blocked driver), so WebGL is asked for
+    // a context. WebGPU can only be asked asynchronously: core.js finds out, and comes back here if there is nothing.
+    const makesContext = () => {
+      try {
+        const gl = document.createElement('canvas').getContext('webgl2');
+        gl?.getExtension('WEBGL_lose_context')?.loseContext();   // given back: a page may hold only a few
+        return !!gl;
+      } catch { return false; }
+    };
+    let gpuFailed = false;   // for one load, so a browser that has 3D again next time gets it
+    try { gpuFailed = sessionStorage.getItem('ew-no-gpu') === '1'; sessionStorage.removeItem('ew-no-gpu'); } catch { /* storage blocked */ }
+
     const params = new URLSearchParams(location.search);
     const now = Date.now();
     let stored = null, lastBootDied = false, retried = false;
@@ -2639,12 +2663,13 @@ try { const o = JSON.parse(localStorage.getItem('ew-style-tokens') || '{}');
       lastBootDied,
       retried,
       deviceMemory: navigator.deviceMemory ?? 0,
-      gpuApi: ('gpu' in navigator) || !!globalThis.WebGL2RenderingContext,
+      gpuApi: ('gpu' in navigator) || makesContext(),
+      gpuFailed,
       mobile: isMobile(navigator),
     });
     globalThis.__ewLite = lite;
     // the one retry is spent the moment it is taken; a boot that survives (boot.js), a deliberate exit (pagehide) or a
-    // chosen 3D (litechoice.js) gives it back
+    // chosen 3D (lite-choice.js) gives it back
     try { if (why === 'retry') localStorage.setItem(retryKey(params), String(Date.now())); } catch { /* storage blocked */ }
     globalThis.__ewLiteWhy = why;
     document.documentElement.classList.toggle('lite', lite);
@@ -2706,18 +2731,24 @@ try { const o = JSON.parse(localStorage.getItem('ew-style-tokens') || '{}');
   })();
 </script>
 <style>
-/* confirmcenter.js: a yes/no in the middle of the screen, over everything */
+/* confirm-center.js: a yes/no in the middle of the screen, over everything */
 /* ---- roles + moderation (research roles 10-06): the person menu, its form and sheet, the two dock panels ---- */
 .who-badge { flex: none; margin-left: 4px; padding: 0 6px; border-radius: 999px; font-size: 10.5px; line-height: 16px; letter-spacing: .02em;
   color: var(--dim); border: 1px solid var(--edge-hi); background: rgb(255 255 255 / .04); white-space: nowrap; max-width: 9em; overflow: hidden; text-overflow: ellipsis; }
 .who-badge[data-tone="owner"] { color: var(--brand); border-color: color-mix(in srgb, var(--brand) 55%, transparent); background: color-mix(in srgb, var(--brand) 12%, transparent); }
 .who-badge[data-tone="mod"] { color: var(--attn); border-color: color-mix(in srgb, var(--attn) 55%, transparent); background: color-mix(in srgb, var(--attn) 12%, transparent); }
 .who-badge[data-tone="guest"] { font-style: italic; }
-/* in a narrow column the NAME keeps its room and the badge gives way first (it shrinks 4× as fast, down to its first letters) */
+.who-crown { flex: none; display: inline-flex; margin-left: -2px; color: var(--attn); }
 .chat-side-list .who-row .n { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: min(6ch, 50%); flex: 0 1 auto; }
-.chat-side-list .who-row .who-badge { flex: 0 6 auto; min-width: 1.4em; padding: 0 4px; }
 .chat-side-list .who-row[aria-haspopup] { -webkit-touch-callout: none; user-select: none; -webkit-user-select: none; }   /* a long-press is the person menu, not text selection */
 .who-muted { flex: none; margin-left: 3px; color: var(--err); font-size: var(--fs-xs); }
+.rf-lines { max-height: 220px; overflow: auto; padding: 6px 8px; border: 1px solid var(--edge); border-radius: 6px; font-size: var(--fs-xs); overflow-wrap: anywhere; }
+.rf-words, .rf-sent { overflow-wrap: anywhere; white-space: pre-wrap; }
+.rf-picture { display: block; max-width: 100%; max-height: 260px; margin-top: 6px; border: 1px solid var(--edge); border-radius: 6px; }
+.rf-file { display: flex; align-items: center; gap: 8px; }
+.rf-file span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.rp-report { grid-column: 1 / -1; }
+.who-mine { padding-left: 16px; color: var(--dim); font-size: var(--fs-xs); font-style: italic; }
 .sp-ctx-head { padding: 4px 9px 5px; font: 600 11.5px var(--font); color: #b9b9be; border-bottom: 1px solid rgb(255 255 255 / .08); margin-bottom: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 240px; }
 .sp-ctx-item.dim, .sp-ctx-item:disabled { color: #8a8a90; cursor: default; white-space: normal; max-width: 240px; font-size: 11.5px; }
 .sp-ctx-item:disabled:hover { background: none; }
@@ -2737,6 +2768,7 @@ try { const o = JSON.parse(localStorage.getItem('ew-style-tokens') || '{}');
 .pm-text { width: 100%; box-sizing: border-box; margin-top: 6px; }
 .pm-btns { display: flex; justify-content: flex-end; gap: 8px; }
 .pm-go { border-color: var(--edge-hi); font-weight: 600; }
+.pm-go:disabled { opacity: .5; cursor: default; }
 .pm-go.armed { background: color-mix(in srgb, var(--err) 18%, transparent); border-color: var(--err); }
 .pm-err { color: var(--err); font-size: var(--fs-sm); margin: 0; }
 .pm-can { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: var(--fs-sm); }
@@ -2755,8 +2787,6 @@ try { const o = JSON.parse(localStorage.getItem('ew-style-tokens') || '{}');
 #person-sheet .pm-close { align-self: stretch; min-height: 44px; }
 #platecard .pc-more { padding: 4px 10px; font-weight: 700; letter-spacing: .1em; }
 #platecard .pm-strip { margin: 4px 0 0; }
-#platecard[data-xr] .pc-btns { display: flex; }
-#platecard[data-xr] .pc-btns button[data-act="mention"] { display: none; }
 .rp-row { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--edge); }
 .sec-card > .rp-row:first-child, .rp-list > .rp-row:first-child { padding-top: 0; }
 .sec-card > .rp-row:last-child, .rp-list > .rp-row:last-child { border-bottom: none; padding-bottom: 0; }
@@ -2815,7 +2845,7 @@ input[type=checkbox]:focus-visible { outline: 1px solid var(--edge-hi); outline-
 .rp-holders b { color: var(--fg); }
 .rp-holder select { font-size: var(--fs-xs); }
 .rp-actions { margin-top: 4px; display: flex; flex-wrap: wrap; gap: 6px; }
-.rp-doors { margin-top: 0; }
+.rp-access-modes { margin-top: 0; }
 .rp-actions.rp-foot { justify-content: flex-end; margin-top: var(--space-2); padding-top: var(--space-2); border-top: 1px solid var(--edge); }
 .rp-add { margin-top: 6px; padding: var(--space-2) var(--space-3); border: 1px solid var(--edge); border-radius: var(--r-md); background: var(--well); }
 @media (max-width: 600px) { .rp-row { grid-template-columns: 1fr; } .rp-row > .rp-btn, .rp-row > .rp-row-ctls { grid-row: auto; grid-column: 1; justify-self: start; margin-top: 4px; } }
@@ -2829,7 +2859,7 @@ input[type=checkbox]:focus-visible { outline: 1px solid var(--edge-hi); outline-
 #confirm-center .cc-ok { background: var(--brand-deep); color: var(--ink-on-brand, var(--bg)); border: 1px solid var(--brand); font-weight: 600; }
 #confirm-center .cc-alt { background: var(--chip); color: var(--fg); border: 1px solid var(--edge); }
 #confirm-center .cc-danger { background: #5a2424; color: #ffd9d4; border: 1px solid #b0524a; font-weight: 600; }
-#confirm-center .cc-btns button:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+#confirm-center .cc-btns button:focus-visible, #confirm-center .cc-no:focus { outline: 2px solid var(--brand); outline-offset: 2px; }
 #confirm-center .cc-btns.cc-many { flex-wrap: wrap; }
 #confirm-center .cc-input { min-height: 32px; padding: 0 10px; border-radius: 6px; border: 1px solid var(--edge-hi); background: var(--chip); color: var(--fg); font: 14px var(--font); }
 
@@ -2874,10 +2904,10 @@ html.lite .frame.chat-frame > .fr-body { height: auto !important; flex: 1 1 auto
 /* the ∃ leads the top bar and is the way into the 3D world (lite.js) */
 /* on a screen wider than the column the chat gets its side edges back, so it reads as a pane, not a page */
 @media (min-width: 721px) { html.lite .frame.chat-frame { border-left: 1px solid var(--edge); border-right: 1px solid var(--edge); } }
-html.lite #lite-action-host #hud.emark { position: static; flex: none; width: 44px; height: 44px; padding: 0;   /* the house 9 px side padding left a 24 px box the 30 px mark overflowed to the right (measured 3 px off-centre, owner 10-01) */ border-radius: 10px; color: var(--brand); background: var(--chip); border: 1px solid var(--edge); }
-html.lite #lite-action-host #hud.emark:active { background: var(--act); }
-html.lite #lite-action-host #hud.emark:disabled { color: var(--dim); cursor: default; }
-html.lite #lite-action-host #hud.emark svg { width: 30px; height: 30px; }   /* matched to the emoji glyphs beside it (owner, 10-01) */
+html.lite #lite-action-host #menu-button.emark { position: static; flex: none; width: 44px; height: 44px; padding: 0;   /* the house 9 px side padding left a 24 px box the 30 px mark overflowed to the right (measured 3 px off-centre, owner 10-01) */ border-radius: 10px; color: var(--brand); background: var(--chip); border: 1px solid var(--edge); }
+html.lite #lite-action-host #menu-button.emark:active { background: var(--act); }
+html.lite #lite-action-host #menu-button.emark:disabled { color: var(--dim); cursor: default; }
+html.lite #lite-action-host #menu-button.emark svg { width: 30px; height: 30px; }   /* matched to the emoji glyphs beside it (owner, 10-01) */
 .lite-action {
   min-width: 44px; min-height: 44px; font-size: 22px; line-height: 1;
   background: var(--chip); color: var(--fg);
@@ -2890,10 +2920,10 @@ html.lite #lite-action-host #hud.emark svg { width: 30px; height: 30px; }   /* m
 
 #lite-banner .cn-btns button { min-height: 44px; font-size: 15px; }
 
-/* The key door. A first-time key-gated participant has no other way in, and the full
+/* The token prompt. A first-time token-gated participant has no other way in, and the full
    client is not an option for the device this exists for. */
 #lite-door {
-  position: fixed; inset: 0; z-index: 90;
+  position: fixed; inset: 0; z-index: 96;   /* over the lite banner (.capnotice), which would cover its top on a short screen */
   display: flex; align-items: center; justify-content: center;
   padding: 16px; background: rgb(0 0 0 / .72);
 }
@@ -2904,13 +2934,14 @@ html.lite #lite-action-host #hud.emark svg { width: 30px; height: 30px; }   /* m
   border-radius: 12px; box-shadow: var(--rim);
 }
 .lite-door-title { color: var(--fg); font-size: 16px; font-weight: 600; }
-.lite-door-msg { color: var(--dim); font-size: var(--fs-sm, 12px); line-height: 1.4; }
-.lite-door-key {
-  min-height: 44px; padding: 8px 10px; font-size: 16px;   /* 16px: iOS zooms a smaller field */
+.lite-door-hint { color: var(--dim); font-size: var(--fs-sm, 12px); line-height: 1.4; }
+.lite-door-why { color: var(--fg); font-size: 15px; line-height: 1.45; overflow-wrap: anywhere; }
+.lite-door-card .lite-door-box {
+  min-height: 44px; padding: 8px 10px; font-size: 16px;   /* 16px: iOS zooms a smaller field; two classes, to outrank the page's text-box rule */
   background: var(--well); color: var(--fg);
   border: 1px solid var(--edge); border-radius: 8px;
 }
-.lite-door-key:focus { outline: none; border-color: var(--brand); }
+.lite-door-card .lite-door-box:focus { outline: none; border-color: var(--brand); }
 .lite-door-go {
   min-height: 44px; font-size: 15px; cursor: pointer;
   background: var(--brand-deep); color: var(--bg);
@@ -2943,7 +2974,7 @@ html.lite .frame.panel { max-width: 100%; }
   <div class="sp-sub">stepping into <b class="sp-world">a world</b> as <b class="sp-name">…</b></div>
   <div class="sp-bar"><div class="sp-bar-fill"></div></div>
   <div class="sp-status"><span class="sp-phase">waking the engine</span><span class="sp-detail"></span></div>
-  <div class="sp-items" aria-live="polite"></div>
+  <div class="sp-items"></div>
   <div class="sp-tip"></div>
   <button class="sp-skip">go in anyway →</button>
 </div>
@@ -2951,11 +2982,11 @@ html.lite .frame.panel { max-width: 100%; }
 <!-- no .panel here: the mark lives INSIDE the dock's glass now, and a nested
      panel's backdrop-filter (blur + saturate) re-processes the rail beneath
      it — a subtly brighter square that read as a mistake -->
-<button id="hud" class="emark" title="eidoverse — menu">
+<button id="menu-button" class="emark" title="eidoverse — menu">
   <!-- the mark drawn as geometry, not typed as a glyph: no font can vary it. This is the HAND-SET 24 px
        master (notes: logo small/mark-24.svg — 3 px arms and peg on whole pixels, wider doorways than the
        splash's master scaled down), its sphere clip baked into the two hook outlines so the drawing
-       carries no ids (the lantern copies this svg, commandbar.js EMARK). The splash's #splash .sp-logo is
+       carries no ids (the lantern copies this svg, command-bar.js EMARK). The splash's #splash .sp-logo is
        the large master; the favicon (<head>) is the 32/16 px masters.
        The PEG is scaled straight from the big master (owner, 10-01): as thick as the arms (3.025 units), not the
        whole-pixel 2 it once was, which read thin beside the arms at every size; at 1x it lands on half pixels. -->
@@ -2966,7 +2997,7 @@ html.lite .frame.panel { max-width: 100%; }
   </svg>
 </button>
 <div id="dock" class="panel"></div>
-<div id="emenu" class="panel" hidden></div>
+<div id="main-menu" class="panel" hidden></div>
 
 <div id="trayzone">
   <div id="loading" class="panel"></div>
@@ -2980,7 +3011,7 @@ html.lite .frame.panel { max-width: 100%; }
   <div id="touchbtns"></div>
 </div>
 
-<div id="door" class="scrim"><div class="sheet panel"></div></div>
+<div id="join-screen" class="scrim"><div class="sheet panel"></div></div>
 <div id="help" class="scrim"><div class="sheet panel"></div></div>
 
 <script>
@@ -2989,7 +3020,8 @@ html.lite .frame.panel { max-width: 100%; }
   // WebGPU) would otherwise leave this splash saying "waking the engine"
   // forever. So any uncaught error or rejection before the engine marks
   // itself up is shown ON the splash, and twenty silent seconds earn a
-  // diagnosis hint. core.js sets __ewEngineUp after renderer.init() (module
+  // diagnosis hint. One of the page's modules not arriving (the network blinked) isn't an error on window: the entry
+  // <script> hears it, and the page loads once more when the server answers. core.js sets __ewEngineUp after renderer.init() (module
   // resolution AND the GPU both proven); lite.js sets it for itself.
   (() => {
     const phase = () => document.querySelector('.sp-phase');
@@ -2999,23 +3031,39 @@ html.lite .frame.panel { max-width: 100%; }
       el.textContent = msg;
       el.style.color = '#ff9d8a';
     };
-    addEventListener('error', (e) => fail(
-      `the engine failed to load — ${e.message || (e.target && e.target.src) || 'see the console'}`));
-    addEventListener('unhandledrejection', (e) => fail(
-      `the engine failed to start — ${(e.reason && e.reason.message) || e.reason || 'see the console'}`));
+    addEventListener('error', (e) => { told = true; fail(
+      `the engine failed to load — ${e.message || 'see the console'}`); });
+    // A reload, not a second import: the browser may hand back the failed module from memory. Not before the server
+    // answers, or a page that is still offline is swapped for the browser's own error page. Once, then the words.
+    let told = false;   // the real reason is up: the timers below only guess
+    const RETRY = 'ew-load-retried';
+    document.addEventListener('load', (e) => { if (e.target.id === 'entry') try { sessionStorage.removeItem(RETRY); } catch { /* storage blocked */ } }, true);
+    addEventListener('error', (e) => {
+      if (e.target.id !== 'entry') return;
+      let again = false;
+      try { again = sessionStorage.getItem(RETRY) !== '1'; if (again) sessionStorage.setItem(RETRY, '1'); else sessionStorage.removeItem(RETRY); } catch { /* storage blocked: no way to count, so no retry */ }
+      told = true;
+      if (!again) return fail("part of this page didn't arrive. Reload to try again");
+      fail('the connection dropped while this page was loading. It will try again as soon as it can');
+      const ask = () => fetch(e.target.src, { cache: 'no-store', signal: AbortSignal.timeout?.(8000) })
+        .then((r) => { if (r.status < 500) location.reload(); else throw r; }).catch(() => setTimeout(ask, 2000));
+      setTimeout(ask, 1000);
+    }, true);
+    addEventListener('unhandledrejection', (e) => { told = true; fail(
+      `the engine failed to start — ${(e.reason && e.reason.message) || e.reason || 'see the console'}`); });
     // An XR boot (?xr=1) asks for an XR-compatible GL context inside renderer.init(), and that call
     // blocks on the OpenXR runtime: SteamVR started after Chrome, or a runtime mid-handshake, hangs the
     // engine before ANY module can report. Name it early.
     const xrBoot = new URLSearchParams(location.search).has('xr');
     if (xrBoot) setTimeout(() => {
-      if (globalThis.__ewEngineUp) return;
+      if (globalThis.__ewEngineUp || told) return;
       fail('VR boot: waiting on the headset runtime for an XR-compatible GPU context (8 s). If SteamVR started after Chrome: chrome://restart, then this link again. To get in without VR, drop xr=1 from the URL.');
     }, 8000);
     setTimeout(() => {
-      if (globalThis.__ewEngineUp) return;
+      if (globalThis.__ewEngineUp || told) return;
       fail(xrBoot
-        ? 'still no XR-compatible context after 20 s — chrome://restart with SteamVR already running, or drop xr=1 from the URL. F12 → Console shows what init is waiting on.'
-        : 'still waking after 20s — open the console. Fresh checkout? run: cd client && bun install. The client needs WebGPU or WebGL 2 (current Chrome or Firefox).');
+        ? 'still no XR-compatible context after 20 s — chrome://restart with SteamVR already running, or drop xr=1 from the URL. Open the browser console to see what init is waiting on.'
+        : 'still waking after 20 s — try reloading, or open the browser console for details. The client needs WebGPU or WebGL 2 (current Chrome or Firefox).');
     }, 20000);
   })();
 </script>
@@ -3027,6 +3075,7 @@ html.lite .frame.panel { max-width: 100%; }
   (() => {
     const s = document.createElement('script');
     s.type = 'module';
+    s.id = 'entry';   // the watchdog above listens for it
     s.src = globalThis.__ewLite ? './lite.js' : './main.js';
     document.body.appendChild(s);
   })();

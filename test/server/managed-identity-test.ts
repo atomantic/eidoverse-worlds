@@ -13,7 +13,7 @@ import { tryUntil } from "../gate/wait.ts";
 import { startServer, scratchState } from "../harness/harness.ts";
 import { WORLD_ROOT_LEASE } from "../../server/world-root-lease.ts";
 import { directoryAt } from "../../server/directory.ts";
-import { custodyFileIn, directoryFileIn } from "../../server/keyfiles.ts";
+import { custodyFileIn, directoryFileIn } from "../../server/key-files.ts";
 import { helloOf } from "../../shared/protocol/hello.js";
 import { readLog, fold } from "../../shared/protocol/fold.js";
 import { effectiveIn } from "../../shared/protocol/authority.js";

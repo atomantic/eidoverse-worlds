@@ -1,4 +1,5 @@
-import { mapGrassArgs, presetStrokes } from '../shared/flora_args.js';
+// Used outside this repo: eido-bridge (the native-renderer bridge) imports projectFlora from here; keep it until that moves.
+import { mapGrassArgs, presetStrokes } from '../shared/flora-args.js';
 import { placeInstances, placeRows, placeExplicit, resetFloraOccupancy } from '../shared/flora-placement.js';
 import presets from '../defs/flora/_presets.json';
 import grass from '../defs/flora/grass.json';

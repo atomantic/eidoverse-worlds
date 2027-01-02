@@ -1,12 +1,6 @@
-// shared/facing.js — relative bearing, mutual facing cues, and turn-toward-nearby-person yaw helpers.
-// Pure ESM, zero DOM/Node deps: shared between the browser client (controller.js) and MCPL (agent.ts / agent-senses.ts).
-//
-// Coordinate convention (right-handed Y-up, matching shared/rot.js & mcpl/agent.ts face()):
-//   yaw = 0       -> forward (0, +1)  (+Z, South)
-//   yaw = +pi/2   -> forward (+1, 0)  (+X, East)
-//   yaw = pi      -> forward (0, -1)  (-Z, North)
-//   yaw = -pi/2   -> forward (-1, 0)  (-X, West)
-//   right vector  -> cross(fwd, +Y) = (-cos(yaw), +sin(yaw))
+// Relative bearing, mutual facing cues, and turn-toward-nearby-person yaw helpers (pure ESM).
+// Right-handed Y-up (matching shared/rot.js): yaw 0 -> +Z, +pi/2 -> +X, pi -> -Z, -pi/2 -> -X;
+// right = cross(fwd, +Y) = (-cos(yaw), +sin(yaw)).
 
 /** Default max horizontal distance (m) within which arriving or sitting turns toward the nearest person. */
 export const FACE_NEARBY_MAX_DIST_M = 8.0;
@@ -32,8 +26,8 @@ function toXYZ(v) {
 
 /**
  * Bearing of `toPos` relative to a viewer at `fromPos` facing `fromYaw`.
- * Returns one of: "ahead", "ahead-right", "to your right", "behind-right",
- * "behind", "behind-left", "to your left", "ahead-left", or null when overlapping / non-finite.
+ * Returns one of: "ahead", "ahead to your right", "to your right", "behind you to your right",
+ * "behind you", "behind you to your left", "to your left", "ahead to your left", or null when overlapping / non-finite.
  */
 export function relativeBearing(fromPos, fromYaw, toPos) {
   const a = toXYZ(fromPos);
@@ -45,20 +39,19 @@ export function relativeBearing(fromPos, fromYaw, toPos) {
   if (!(dist >= MIN_SEP_M)) return null;
   const sinY = Math.sin(fromYaw);
   const cosY = Math.cos(fromYaw);
-  // Dot with viewer forward (sinY, cosY) and viewer right (-cosY, sinY)
   const fwd = (dx * sinY + dz * cosY) / dist;
   const right = (dx * -cosY + dz * sinY) / dist;
   const ang = Math.atan2(right, fwd); // 0 = ahead, +pi/2 = right, ±pi = behind, -pi/2 = left
   const oct = Math.round(((ang + Math.PI * 2) % (Math.PI * 2)) / (Math.PI / 4)) % 8;
   const labels = [
     'ahead',
-    'ahead-right',
+    'ahead to your right',
     'to your right',
-    'behind-right',
-    'behind',
-    'behind-left',
+    'behind you to your right',
+    'behind you',
+    'behind you to your left',
     'to your left',
-    'ahead-left',
+    'ahead to your left',
   ];
   return labels[oct];
 }
@@ -81,12 +74,8 @@ export function facingRelation(selfPos, otherPos, otherYaw) {
   return null;
 }
 
-/**
- * Yaw (radians) turning from `pos` toward the nearest person in `others` within `maxDist` (horizontal)
- * and `maxDy` (vertical). Returns `fallbackYaw` when nobody qualifies.
- * When `opts.keepIfFacing` is true and `fallbackYaw` is finite, keeps `fallbackYaw` unchanged if ANY
- * qualifying person in range is already within ±45° (`FACING_COS_MIN`) of `fallbackYaw`.
- */
+/** Yaw (rad) from `pos` toward the nearest person in `others` within `maxDist`/`maxDy`, else `fallbackYaw`.
+ *  If `opts.keepIfFacing` and `fallbackYaw` is finite, keeps it when any qualifying person is within ±45°. */
 export function yawTowardNearest(pos, others, fallbackYaw = null, opts = {}) {
   const me = toXYZ(pos);
   if (!me || !others) return fallbackYaw;

@@ -6,12 +6,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { directoryAt, directoryFor, anonConfig, isMinted, accountTag, nameTagKey, foldName, lockFor } from "../../server/directory.ts";
-import { CUSTODY_FILE, DIRECTORY_FILE, OLD_NAMES, custodyFileIn } from "../../server/keyfiles.ts";
+import { CUSTODY_FILE, DIRECTORY_FILE, OLD_NAMES, custodyFileIn } from "../../server/key-files.ts";
 import { custodyAt } from "../../server/custody.ts";
-import { openLive } from "../harness/labhost.ts";
-import { request, actIndexOf, isBanned } from "../../shared/protocol/authority.js";
+import { openLive } from "../harness/lab-host.ts";
+import { request, requestIndexOf, isBanned } from "../../shared/protocol/authority.js";
 import { suite } from "../gate/suite.ts";
-import { COMPONENTS } from "../../shared/protocol/componentspec.js";
+import { materialize } from "../../shared/protocol/component-spec.js";
+const LIGHT_D = materialize("light", {}).value;   // a point's defaults written in (intensity is by kind: the registry's when rules)
 
 const { ok, mode, done } = suite("directory-check", { quiet: true, cap: 300 });
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "dir-check-"));
@@ -133,7 +134,7 @@ ok(foldName("Marígold") === foldName("marigold") && foldName("JOSÉ") === foldN
   ok(r7.ok && home, "K4f …the return was due: the server that holds the key, reading at the same clock, logs it", { r7: r7.ok ?? r7.refused, logged: w.entries.slice(n7).map((e: any) => e?.verb) }); }
 // K4d, K4e: a world with an engine, served by a server without its key: a read with a thrown thing's rest due, and the
 // load's settlement of a hold its holder left, skip what they can't log
-{ let T = 1800000000000; const d = directoryAt(file); const { ENGINES } = await import("../../shared/protocol/simlayer.js");
+{ let T = 1800000000000; const d = directoryAt(file); const { ENGINES } = await import("../../shared/protocol/sim-layer.js");
   const opts = (c: string) => ({ now: () => (T += 100), custodyFile: path.join(tmp, c), nameOf: d.nameOf, kindOf: (id: string) => d.entry(id)?.kind ?? null });
   const w: any = openLive(path.join(tmp, "worlds", "k5"), "k5", opts("k5-custody.json"));
   const me = d.resolve({ sub: "human:discord:557", name: "Kit" });
@@ -213,7 +214,7 @@ ok(foldName("Marígold") === foldName("marigold") && foldName("JOSÉ") === foldN
   ok(set("label", 42).refused?.code === "shape" && set("model", { x: 1 }).refused?.code === "shape", "S5 label and model are typed");
   ok(set("placer", { id: "me" }).refused?.code === "derived", "S6 placer is derived (L2): refused");
   const lit: any = request(w, me, "create", { id: "lamp", components: { transform: { pos: [2, 1, 2] }, light: {} } });
-  ok(lit.ok && w.state().entities.lamp.c.light.intensity === COMPONENTS.light.defaults.intensity && w.state().entities.lamp.c.light.range === COMPONENTS.light.defaults.range, "S7 an agent's light {} gets the registry's defaults, as the editor's does (R9)", w.state().entities.lamp?.c.light);
+  ok(lit.ok && w.state().entities.lamp.c.light.intensity === LIGHT_D.intensity && w.state().entities.lamp.c.light.range === LIGHT_D.range, "S7 an agent's light {} gets the registry's defaults, as the editor's does (R9)", w.state().entities.lamp?.c.light);
   ok(request(w, me, "set", { id: "@world", component: "sky", value: { hours: 9, rate: 1, weathr: "rain" } }).refused?.code === "schema", "S8 sky is registered: its fields are checked"); }
 
 // ---- U: undo across people (F2 decided 10-05; round-2 R10, R11; round-1 F3) ----
@@ -224,36 +225,36 @@ ok(foldName("Marígold") === foldName("marigold") && foldName("JOSÉ") === foldN
   const q = (who: string, verb: string, a: any = {}) => request(w, who, verb, a) as any;
   q(ann, "create-world", { title: "u" });
   for (const [id, role] of [[dee, "owner"], [bob, "builder"], [cy, "builder"], [vic, "basic"]]) q(ann, "set", { id: "@world", component: `roles:${id}`, value: { role } });
-  const actOf = (r: any) => r.act ?? r.seq - 1;
+  const requestOf = (r: any) => r.act ?? r.seq - 1;
   const b1 = q(bob, "create", { id: "bench", model: "crate", place: { at: [1, 1] } });
-  ok(q(vic, "undo", { act: actOf(b1) }).refused?.code === "rights", "U1 a basic-role participant can't undo someone else's act (rights: without inspect)");
-  const r1 = q(cy, "undo", { act: actOf(b1) });
+  ok(q(vic, "undo", { act: requestOf(b1) }).refused?.code === "rights", "U1 a basic-role participant can't undo someone else's act (rights: without inspect)");
+  const r1 = q(cy, "undo", { act: requestOf(b1) });
   ok(r1.ok && !w.state().entities.bench, "U2 a builder undoes another builder's act (peer review)", r1.refused);
   const a1 = q(ann, "create", { id: "arch", model: "crate", place: { at: [3, 3] } });
-  ok(q(bob, "undo", { act: actOf(a1) }).refused?.code === "rank", "U3 a builder can't undo an owner's act (never upward)");
-  ok(q(dee, "undo", { act: actOf(a1) }).ok && !w.state().entities.arch, "U4 an owner undoes another owner's act (owners revert owners)");
+  ok(q(bob, "undo", { act: requestOf(a1) }).refused?.code === "rank", "U3 a builder can't undo an owner's act (never upward)");
+  ok(q(dee, "undo", { act: requestOf(a1) }).ok && !w.state().entities.arch, "U4 an owner undoes another owner's act (owners revert owners)");
   const b2 = q(bob, "create", { id: "table", model: "table", place: { at: [5, 5] } }); q(cy, "set", { id: "table", component: "label", value: "cy's now" });
-  const r4 = q(ann, "undo", { act: actOf(b2) });
+  const r4 = q(ann, "undo", { act: requestOf(b2) });
   ok(!r4.ok && r4.refused?.code === "conflict" && w.state().entities.table, "U5 reverting someone's act never writes over a third person's later work", r4.refused);
   const a2 = q(ann, "create", { id: "shelf", model: "table", place: { at: [8, 8] } });
   q(bob, "create", { id: "cup", model: "crate", place: { on: "shelf" } });
   const cupAt = JSON.stringify(w.state().entities.cup?.c.transform?.pos);
-  const r5 = q(ann, "undo", { act: actOf(a2) }); const cup = w.state().entities.cup;
+  const r5 = q(ann, "undo", { act: requestOf(a2) }); const cup = w.state().entities.cup;
   ok(r5.ok && !w.state().entities.shelf && cup && !cup.c.parent, "U6 undoing a create lets go of what others hung on it: it stays, unparented (round-1 F3)", [r5.refused, cup?.c.parent]);
   ok(cup && JSON.stringify(cup.c.transform.pos) !== cupAt && Math.abs(cup.c.transform.pos[0] - 8) < 1, "U7 …where it was in the world (its local pose became a world pose)", [cupAt, cup?.c.transform.pos]);
   q(ann, "create", { id: "post", model: "crate", place: { at: [11, 11] } });
   const war: any[] = [];
-  for (const v of ["a", "b", "c"]) { const s1 = q(bob, "set", { id: "post", component: "label", value: v }); war.push(q(cy, "undo", { act: actOf(s1) })); }
+  for (const v of ["a", "b", "c"]) { const s1 = q(bob, "set", { id: "post", component: "label", value: v }); war.push(q(cy, "undo", { act: requestOf(s1) })); }
   ok(war.every((r) => r.ok), "U8 undo keeps no count: a third revert across people on one thing within the hour is taken like the first", war.map((r) => r.ok || r.refused?.code));
   ok(q(bob, "undo", { acts: 3 }).refused?.code === "unknown-arg", "U10 a typo'd undo argument is refused, not a silent undo of your latest act (R10)"); }
 
 // ---- W: the sky panel's writes in a world: the authority's own sky and weather verbs ----
-{ let T = 1800000000000; const d = directoryAt(file); const { worldEditOps } = await import("../../shared/worldentity.js");
+{ let T = 1800000000000; const d = directoryAt(file); const { worldEditOps } = await import("../../shared/world-entity.js");
   const w: any = openLive(path.join(tmp, "worlds", "wx"), "wx", { now: () => (T += 1000), custodyFile: path.join(tmp, "wx-custody.json"), nameOf: d.nameOf, kindOf: (id: string) => d.entry(id)?.kind ?? null });
   const own = d.resolve({ sub: "human:discord:w1", name: "Wyn" }), vis = d.resolve({ sub: "human:discord:w2", name: "Val" });
   request(w, own, "create-world", { title: "wx" }); request(w, own, "set", { id: "@world", component: `roles:${vis}`, value: { role: "basic" } });
   const panel = { hours: 18, rate: 2, clouds: "cumulus", weather: "clear", azimuth: 1.2 };   // sun/fill/world/clock cut 10-16: not sent here
-  const m: any = { verb: "sky", args: panel };   // what the sky panel sends (client/lib/edit/skypanel.js)
+  const m: any = { verb: "sky", args: panel };   // what the sky panel sends (client/lib/edit/sky-panel.js)
   const we: any = worldEditOps({ sky: null, terrain: null, grass: null }, { "weather.state": "rain" }, { now: T });
   ok(we.ops.length === 1 && we.ops[0].verb === "weather" && we.ops[0].args.weather === "rain", "W1 edit @world plans the authority's own tools (weather), never a v1 verb", we);
   const r: any = request(w, own, m.verb, m.args); const sky = w.state().entities["@world"].c.sky;
@@ -278,7 +279,7 @@ ok(foldName("Marígold") === foldName("marigold") && foldName("JOSÉ") === foldN
   const r = q(own, "undo", { actor: mal, since }); const E = w.state().entities;
   ok(r.ok && !E["junk-1"] && !E["junk-2"] && E.fountain && E.fountain.c.label === undefined, "RB2 an owner rolls back everything a person did since a version, in one act", r.refused);
   ok(E["junk-3"]?.c.label === "car kept this one" && r.notes?.some((n: any) => n.skipped?.length), "RB3 …a third person's later work stands (and the reply says what was left)", [E["junk-3"]?.c, r.notes]);
-  const rolled: number[] = w.entries.at(-2)?.body?.rollback?.acts ?? []; const X = actIndexOf(w);
+  const rolled: number[] = w.entries.at(-2)?.body?.rollback?.acts ?? []; const X = requestIndexOf(w);
   ok(rolled.length === 3 && rolled.every((qq) => X.undone.has(qq)), "RB4 the acts the rollback took back count as undone (the one left in force, junk-3, doesn't)", rolled);
   const s2 = { seq: w.entries.length - 1, head: w.headAt(w.entries.length - 1) };
   for (let i = 0; i < 22; i++) q(mal, "create", { id: `spam-${i}`, model: "crate", place: { at: [i - 11, -6] } });
@@ -346,7 +347,7 @@ ok(foldName("Marígold") === foldName("marigold") && foldName("JOSÉ") === foldN
 // content addresses, and is compared with HER sim (tools/import-v1/eidosim-v1.js beside the v1 fold, as sweep §3).
 { const { emptyState: v1Empty, foldEntry } = await import("../../tools/import-v1/fold.js");
   const eidosim = await import("../../tools/import-v1/eidosim-v1.js");   // HER engine: what the v1 log means
-  const { DEFAULT_ENGINE } = await import("../../shared/protocol/simlayer.js"); const { simFold } = await import("../harness/labmodels.js");
+  const { DEFAULT_ENGINE } = await import("../../shared/protocol/sim-layer.js"); const { simFold } = await import("../harness/lab-models.js");
   const { readLog, fold } = await import("../../shared/protocol/fold.js");
   const TV1 = await import("../../tools/import-v1/translate-v1.js");
   const crypto = await import("node:crypto");

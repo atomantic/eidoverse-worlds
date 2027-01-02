@@ -1,13 +1,13 @@
 // The mic glyph and the sensitivity bar go gold when the room can hear you, and only then — through the real transport.
-// micstate.js roomHears() is the one answer: the lane is sending (the gate, the held key, mute, a synth voice), its track
-// is on, voicesfu.js carries it on a connected peer connection, and no moderator has muted you (voicesfubridge.js).
-// mictoggle-glyph-test.mjs and mic-meter-gate-test.mjs run the gate's side; this runs the transport's.
+// mic-state.js roomHears() is the one answer: the lane is sending (the gate, the held key, mute, a synth voice), its track
+// is on, voice-sfu.js carries it on a connected peer connection, and no moderator has muted you (voice-sfu-bridge.js).
+// mic-toggle-glyph-test.mjs and mic-meter-gate-test.mjs run the gate's side; this runs the transport's.
 //
-// Real: voicesfu.js, voicesfubridge.js, micstate.js, micgate.js, voiceconsent.js, voicesource.js, mictoggle.js,
-// audiopanel.js. Stubbed at the browser boundary: RTCPeerConnection (a transceiver list whose negotiated direction the
+// Real: voice-sfu.js, voice-sfu-bridge.js, mic-state.js, mic-gate.js, voice-consent.js, voice-source.js, mic-toggle.js,
+// audio-panel.js. Stubbed at the browser boundary: RTCPeerConnection (a transceiver list whose negotiated direction the
 // test sets), MediaStream and getUserMedia, an AudioContext whose analyser hears `room`, and a synth provider that keeps
 // its own record of when it last wrote an audible frame (as tts.js's pacer does). net.js, ui.js, chat.js, stt.js,
-// ttsrow.js, audiounlock.js and the player modules are no-ops. The in-VR indicator (xrmicicon.js) runs for real on a
+// tts-row.js, audio-unlock.js and the player modules are no-ops. The in-VR indicator (xr-mic-icon.js) runs for real on a
 // stubbed camera, canvas and Image, which records every glyph it is asked to draw.
 //
 // Run: BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 bun test/client/mic-room-hears-test.mjs
@@ -42,7 +42,7 @@ globalThis.MediaStream = FakeStream;
 Object.defineProperty(globalThis.navigator, 'mediaDevices', { value: { getUserMedia: async () => {
   if (gumFails) throw new DOMException('no microphone', 'NotFoundError');
   return new FakeStream([mkTrack('device')]); } }, configurable: true });
-mock.module(lib('audio/audioctx.js'), () => ({
+mock.module(lib('audio/audio-ctx.js'), () => ({
   audioContext: () => ({
     currentTime: 0, sampleRate: 48000, get state() { return ctxOwn.get(this._fn) ?? ctxState; }, destination: node(),
     addEventListener(type, fn) { if (type === 'statechange') { ctxListeners.push(fn); this._fn = fn; } },
@@ -65,8 +65,8 @@ mock.module(lib('net.js'), () => ({ ...Object.fromEntries(NET.filter(n => n !== 
 let sttAv = false;   // speech-to-text available: the mute tooltip's captions clause reads it
 mock.module(lib('audio/stt.js'), () => ({ setSTT() {}, sttAvailable: () => sttAv, sttOn: () => false }));
 mock.module(lib('ui/chat.js'), () => ({ logChat: () => {} }));
-mock.module(lib('audio/audiounlock.js'), () => ({ playWhenAllowed: () => {} }));
-mock.module(lib('audio/ttsrow.js'), () => ({ ttsSection: () => document.createElement('div') }));
+mock.module(lib('audio/audio-unlock.js'), () => ({ playWhenAllowed: () => {} }));
+mock.module(lib('audio/tts-row.js'), () => ({ ttsSection: () => document.createElement('div') }));
 mock.module(lib('player/remotes.js'), () => ({ remotes: new Map() }));
 mock.module(lib('player/controller.js'), () => ({ myState: { pos: { x: 0, y: 0, z: 0 } } }));
 // the in-VR indicator's world: a camera that takes children, a canvas with a 2d context, an Image that records each paint
@@ -81,10 +81,10 @@ mock.module(lib('core.js'), () => ({
     Mesh: class extends Obj { constructor(g, m) { super(); this.material = m; } } },
   camera: new Obj(), renderer: {},
 }));
-mock.module(lib('xr/quadcolour.js'), () => ({ quadMaterial() {} }));
+mock.module(lib('xr/quad-colour.js'), () => ({ quadMaterial() {} }));
 // the indicator's canvas: drawImage records the glyph actually drawn; an Image loads (fires onload) after the code that set
 // its src, never inside it, as a browser's does. A paint asks for its glyph once: by setting a src, or (a glyph loaded
-// before, svgimage.js) by drawing the kept Image at once; xrPaints has one entry per paint either way.
+// before, svg-image.js) by drawing the kept Image at once; xrPaints has one entry per paint either way.
 const xrDrawn = [];
 HTMLCanvasElement.prototype.getContext = () => ({ clearRect() {}, beginPath() {}, arc() {}, fill() {},
   drawImage(img) { if (!img._loading) xrPaints.push(img._svg); xrDrawn.push(img._svg); } });
@@ -108,39 +108,40 @@ const negotiated = (pc) => { for (const t of pc.tx) if (t.direction === 'sendonl
 // the synth provider: playing → it is writing audible frames now (heardAt follows the clock); a fresh track per start
 let synthOn = false, playing = false, heardAt = 0;
 const synthTracks = [];
-// the provider's clock is performance.now (voicesource.js); MRH_WALL=1 stamps Date.now, for a red-first run at a base
+// the provider's clock is performance.now (voice-source.js); MRH_WALL=1 stamps Date.now, for a red-first run at a base
 // whose micstate read the wall clock
 const STAMP = process.env.MRH_WALL ? () => Date.now() : () => performance.now();
 setInterval(() => { if (playing) heardAt = STAMP(); }, 10);
 
-document.body.innerHTML = '<div id="hud"></div>';
-const vc = await import(lib('audio/voiceconsent.js'));
-const vsrc = await import(lib('audio/voicesource.js'));
+document.body.innerHTML = '<div id="menu-button"></div>';
+const vc = await import(lib('audio/voice-consent.js'));
+const vsrc = await import(lib('audio/voice-source.js'));
 vsrc.setSynthProvider({ available: () => synthOn, start: () => { const t = mkTrack('synth'); synthTracks.push(t); return t; }, stop() {},
   audibleAt: () => heardAt });
-const ms = await import(lib('audio/micstate.js'));
-const sfu = await import(lib('audio/voicesfu.js'));
-const { initVoiceSfu } = await import(lib('audio/voicesfubridge.js'));
+const ms = await import(lib('audio/mic-state.js'));
+const sfu = await import(lib('audio/voice-sfu.js'));
+const { initVoiceSfu } = await import(lib('audio/voice-sfu-bridge.js'));
 const { bus } = await import(lib('base.js'));
 initVoiceSfu('p');
-const mt = await import(lib('audio/mictoggle.js'));
-const { initAudioPanel } = await import(lib('audio/audiopanel.js'));
+const mt = await import(lib('audio/mic-toggle.js'));
+const { initAudioPanel } = await import(lib('audio/audio-panel.js'));
 initAudioPanel();
 // before the mic has ever been on there is no gate, so the panel can't know yet whether a release will have a tail
 const pttHintBeforeGate = [...document.querySelectorAll('#sec-audio [title]')].map((e) => e.title).find((x) => /^Transmit only while holding V/.test(x)) || '';
-await import(lib('xr/xrmicicon.js'));
+await import(lib('xr/xr-mic-icon.js'));
 bus.emit('xr:state', true);   // in VR: the indicator ticks at the HUD's cadence
 
 let ok = 0, bad = 0;
 const t = (n, cond, d = '') => { cond ? ok++ : bad++; console.log(`${cond ? 'ok  ' : 'FAIL'} ${n}${cond ? '' : `  — ${d}`}`); };
 const glyph = () => document.querySelector('#micbtn')?.innerHTML || '';
 const gold = () => glyph().includes('drop-shadow');
-const slashed = () => glyph().includes('x1="7" y1="4"');
+const slashed = () => glyph().includes('x1="7" y1="4"');   // off
+const crossed = () => glyph().includes('data-muted') && !slashed();   // on, but muted: its own shape
 const lvl = document.querySelector('#sec-audio [data-lvl]');
 const GOLD = /255, 214, 107|#ffd66b/i;
 const barGold = () => GOLD.test(lvl.style.background);
 const waves = () => glyph().includes('data-synth');
-const state = () => `glyph gold=${gold()} slash=${slashed()} waves=${waves()} bar=${lvl.style.background} title="${document.querySelector('#micbtn')?.title}"`;
+const state = () => `glyph gold=${gold()} slash=${slashed()} cross=${crossed()} waves=${waves()} bar=${lvl.style.background} title="${document.querySelector('#micbtn')?.title}"`;
 // the in-VR indicator: what it last drew, and whether that is what the HUD's glyph would draw now
 const xrLast = () => xrDrawn.at(-1) || '';   // what the headset was last DRAWN, not only asked for
 const xrShows = () => xrLast() === mt.micIndicatorSvg(84);
@@ -153,17 +154,17 @@ const POLLS = 'three glyph polls and many bar frames';
 function afterTurn(who) {
   if (watchTurns) queueMicrotask(() => turns.push({ who, hud: gold(), vr: (xrPaints.at(-1) || '').includes('drop-shadow') }));
 }
-// A push-to-talk release keeps what was said while the key was down: it is still in the 50 ms lookahead, so the cut's
+// A push-to-talk release keeps what was said while the key was down: it is still in the 80 ms lookahead, so the cut's
 // 5 ms ramp starts one lookahead after the release, and the gold holds until that cut has closed. The close repaints
-// the indicators itself (micstate.js 'audio:ptt-tail-end'), so the gold does not wait for a poll. `release` is the
+// the indicators itself (mic-state.js 'audio:ptt-tail-end'), so the gold does not wait for a poll. `release` is the
 // gesture; atOnce is what shows in its own turn, closed() what shows as the cut closes.
-const LOOK_S = 0.05, CUT_S = 0.005, TAIL_MS = (LOOK_S + CUT_S) * 1000;
+const LOOK_S = 0.08, CUT_S = 0.005, TAIL_MS = (LOOK_S + CUT_S) * 1000;
 // ...and not late: the close's own timer fires ~1 ms after the cut, where the glyph's 8 Hz poll could land up to 125 ms
 // after it. "Late" is an order, not a reading of the clock: releaseKey arms a reference timer this long just after the
 // release (see it there), and the close must come before it fires. A stalled process (the gate at peak load: 114.9, 186.9 and 100.6 ms
 // were read against a 100 ms wall-clock bound) delays both timers alike, and they still fire in the order they fall due;
 // a tail-end timer set late, or a poll standing in for it, falls due after the reference and is told apart on any machine.
-const TAIL_LATE_MS = 100;
+const TAIL_LATE_MS = 130;
 const closedOnTime = (c) => !!c && c.ms >= TAIL_MS && !c.late;
 const near = (a, b) => typeof a === 'number' && Math.abs(a - b) < 1e-9;
 const tipNow = () => document.querySelector('#micbtn')?.title || '';
@@ -222,27 +223,27 @@ t('the gold is named for what it means: "going out to the room" (glyph and bar),
 
 // ── 2. muted: the icon says so (Winifred's third point), and a moderator's mute is a mute ──────────────────────────
 ms.toggleMute(true);
-await tryUntil('the glyph repaints for the mute', () => !gold() && slashed());
-t('muted: the glyph is not the ordinary on icon (it carries the slash), and not gold',
-  !gold() && slashed() && glyph() !== mt.micGlyphFor(true, false), state());
+await tryUntil('the glyph repaints for the mute', () => !gold() && crossed());
+t('muted: the glyph is neither the ordinary on icon nor the off one (it carries the cross, no slash), and not gold',
+  !gold() && crossed() && glyph() !== mt.micGlyphFor(true, false), state());
 t('muted: its tooltip says none of your voice goes out', /muted — none of your voice goes out/.test(document.querySelector('#micbtn').title), state());
 t('muted carries no synth waves (only a synth voice that is going out does, mic on or off)', !waves(), state());
 ms.toggleMute(false);
-await tryUntil('unmuted, gold again', () => gold() && !slashed());
+await tryUntil('unmuted, gold again', () => gold() && !slashed() && !crossed());
 bus.emit('your-rights', { role: 'basic', muted: { channels: ['voice'], until: null } });
 await pause(`a moderator's voice mute (the SFU drops us at ingress): ${POLLS}`, 400);
 t("moderator voice mute: not gold, though the lane is open (the server drops it)", !gold() && !barGold(), state());
 t('...the glyph shows the mute and the tooltip names the moderator',
-  slashed() && /moderator/.test(document.querySelector('#micbtn').title), state());
+  crossed() && /moderator/.test(document.querySelector('#micbtn').title), state());
 bus.emit('your-rights', { role: 'basic' });
 t('the moderator lifts it: gold again', !!(await tryUntil('gold after the lift', () => gold() && barGold())), state());
 ms.setPttHeld(false);
 await tryUntil('key up: the gold goes out', () => !gold());
 t('in VR, mic on and silent: the indicator draws the plain on glyph', mt.micIndicatorState() === 'on'
-  && !!(await tryUntil('the indicator repaints on', () => xrShows() && !xrLast().includes('x1="7" y1="4"'))), xrState());
-ms.toggleMute(true);   // a mute landing while silent: gold never changes, only the slash does
-t('in VR, muted while silent: the indicator repaints with the slash (key "muted")', !!(await tryUntil('the indicator repaints muted',
-  () => mt.micIndicatorState() === 'muted' && xrShows() && xrLast().includes('x1="7" y1="4"'))), xrState());
+  && !!(await tryUntil('the indicator repaints on', () => xrShows() && !/x1="7" y1="4"|data-muted/.test(xrLast()))), xrState());
+ms.toggleMute(true);   // a mute landing while silent: gold never changes, only the cross does
+t('in VR, muted while silent: the indicator repaints with the cross (key "muted")', !!(await tryUntil('the indicator repaints muted',
+  () => mt.micIndicatorState() === 'muted' && xrShows() && xrLast().includes('data-muted'))), xrState());
 const tip = () => document.querySelector('#micbtn').title;
 t('muted, speech-to-text off: the tooltip says none of your voice goes out', /none of your voice goes out/.test(tip()) && !/caption/.test(tip()), tip());
 sttAv = true; vc.setSttConsent(true);
@@ -282,8 +283,8 @@ t('With the mic off under a moderator\'s voice mute, speech-to-text stops being 
 sttAv = true;
 t('When speech-to-text is available again, still without an event, the tooltip is repainted to say captions would post.',
   !!(await tryUntil('the words follow back', () => /captions would post/.test(tip()), { ms: 2000 })), tip());
-t('the mic tooltip says mic and hearing on/off are visible to everyone in this world, on and off (docs/reference/POSE-WIRE.md)',
-  /mic and hearing on\/off are visible to everyone in this world/.test(micTitle) && /mic and hearing on\/off are visible to everyone in this world/.test(tip()), `on="${micTitle}" off="${tip()}"`);
+t('the mic tooltip says what everyone in this world can see of it, on and off (docs/reference/POSE-WIRE.md)',
+  /everyone in this world can see if your mic and headphones are on, and if you're on a computer/.test(micTitle) && /everyone in this world can see if your mic and headphones are on, and if you're on a computer/.test(tip()), `on="${micTitle}" off="${tip()}"`);
 net.myRights = { role: 'basic' }; bus.emit('your-rights', net.myRights);
 document.querySelector('#micbtn').click();
 const clickedOn = !!(await tryUntil('a click on the HUD mic turns it on', () => !slashed() && !/^mic off/.test(tip())));
@@ -292,17 +293,17 @@ const clickedOff = !!(await tryUntil('a second click turns it off', () => slashe
 t('a click on the HUD mic turns it on (the slash goes), and a second click turns it off (the slash is back)', clickedOn && clickedOff, state());
 ms.toggleMute(true);
 await sfu.sfuMic(true); negotiated(pc);
-await tryUntil('the mic back on, muted', () => mt.micLive() && slashed());
+await tryUntil('the mic back on, muted', () => mt.micLive() && crossed());
 vc.setSttConsent(false); sttAv = false;
 ms.toggleMute(false);
-t('...and unmuted, the slash goes from the indicator', !!(await tryUntil('the indicator repaints unmuted',
-  () => mt.micIndicatorState() === 'on' && xrShows() && !xrLast().includes('x1="7" y1="4"'))), xrState());
+t('...and unmuted, the cross goes from the indicator', !!(await tryUntil('the indicator repaints unmuted',
+  () => mt.micIndicatorState() === 'on' && xrShows() && !/x1="7" y1="4"|data-muted/.test(xrLast()))), xrState());
 bus.emit('your-rights', { role: 'basic', muted: { channels: ['voice'], until: null } });
 t("in VR, a moderator's mute while silent: the indicator shows it", !!(await tryUntil('the indicator repaints for the moderator',
-  () => mt.micIndicatorState() === 'muted' && xrShows() && xrLast().includes('x1="7" y1="4"'))), xrState());
+  () => mt.micIndicatorState() === 'muted' && xrShows() && xrLast().includes('data-muted'))), xrState());
 bus.emit('your-rights', { role: 'basic' });
-t('...and lifted, the stale slash goes', !!(await tryUntil('the indicator repaints after the lift',
-  () => mt.micIndicatorState() === 'on' && xrShows() && !xrLast().includes('x1="7" y1="4"'))), xrState());
+t('...and lifted, the stale cross goes', !!(await tryUntil('the indicator repaints after the lift',
+  () => mt.micIndicatorState() === 'on' && xrShows() && !/x1="7" y1="4"|data-muted/.test(xrLast()))), xrState());
 vc.setPttMode(false);
 
 // ── 3. a synth voice published with the mic off (finding 2), heard on a stalled analyser (finding 1) ───────────────
@@ -351,7 +352,7 @@ t('...and nothing is gold', !gold() && !barGold(), state());
 // ── 6. the generator rebuilt while muted, through the bridge's hook and the swap (finding 6's test) ────────────────
 synthOn = true;
 ms.toggleMute(true);
-vsrc.notifySynthTrackChanged(mkTrack('ignored'));   // voicesfubridge.js's hook: mic off, provider available → sfuMic(false)
+vsrc.notifySynthTrackChanged(mkTrack('ignored'));   // voice-sfu-bridge.js's hook: mic off, provider available → sfuMic(false)
 const rebuilt = await tryUntil('the swap put a new synth track on the sender', () => synthTracks.length > 1 && pc.tx[0].sender.track === synthTracks.at(-1) && synthTracks.at(-1));
 t('muted rebuild: the sender got the new track already off', !!rebuilt && pc.tx[0].sender.enabledAtReplace === false && rebuilt.enabled === false,
   `enabledAtReplace=${pc.tx[0].sender.enabledAtReplace}`);
@@ -368,19 +369,19 @@ vc.setPttMode(true); ms.setPttHeld(true);
 t('setup: the device lane is gold under the held key, on the HUD and in VR',
   !!(await tryUntil('gold under PTT', () => gold() && xrShows() && xrGold())), `${state()} ${xrState()}`);
 const keyUp = releaseKey(() => window.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyV' })));
-t('PTT keyup: still gold in the same turn, because the last 50 ms said under the key is still going out',
+t('PTT keyup: still gold in the same turn, because the last 80 ms said under the key is still going out',
   keyUp.atOnce.hears === true && keyUp.atOnce.gold === true, `${JSON.stringify(keyUp.atOnce)} ${state()}`);
 t('...and the tooltip says so: released, the end of the word still being sent, not "hold V to speak" beside a gold glyph',
   /^You let go of push-to-talk, and the end of your last word is still being sent\./.test(keyUp.atOnce.title) && !/hold V/.test(keyUp.atOnce.title), keyUp.atOnce.title);
 const keyUpClosed = await keyUp.closed();
 t(`...and dark as the cut closes (${TAIL_MS} ms after the keyup, before a ${TAIL_LATE_MS} ms timer armed at the release), painted by the close itself, not the last poll`,
   closedOnTime(keyUpClosed) && keyUpClosed.hears === false && keyUpClosed.gold === false
-  && /^Push-to-talk is ready: hold V \(or X on the left VR controller\) to speak\./.test(keyUpClosed.title), `${JSON.stringify(keyUpClosed)} ${state()}`);
+  && /^Push-to-talk is ready: hold V to speak\./.test(keyUpClosed.title), `${JSON.stringify(keyUpClosed)} ${state()}`);
 ms.setPttHeld(true);
 await tryUntil('gold again under the key, in VR too', () => gold() && xrShows() && xrGold());
 // the left XR controller's X release (xr.js): setPttHeld alone, no key event
 const vrRel = releaseKey(() => ms.setPttHeld(false));
-t('VR controller release: the HUD and the indicator stay gold while the last 50 ms goes out',
+t('VR controller release: the HUD and the indicator stay gold while the last 80 ms goes out',
   vrRel.atOnce.gold === true && vrRel.atOnce.xrKey === 'hot', `${JSON.stringify(vrRel.atOnce)} ${xrState()}`);
 const vrClosed = await vrRel.closed();
 t(`...and as the cut closes (${TAIL_MS} ms on, before a ${TAIL_LATE_MS} ms timer armed at the release) the indicator asks for the plain glyph and the HUD drops gold, with no tick`,
@@ -408,12 +409,12 @@ t('the transport turns the mic off with no event: the bar goes dark',
 
 // ── 8. airtight: one read per VR paint, a throwing answer, the bar's loop across a VR exit, the panel rebuilt ────────
 const pttHint = [...document.querySelectorAll('#sec-audio [title]')].map((e) => e.title).find((x) => /^Transmit only while holding V/.test(x)) || '';
-t('the push-to-talk hint says the mic and the gold cut off after a ~50 ms tail that keeps the end of the word, and that it does not control a synth voice',
-  /When you let go, your mic and the gold bar turn off after a short ~50 ms tail, so your last word is not cut short\./.test(pttHint)
+t('the push-to-talk hint says the mic and the gold cut off after a ~80 ms tail that keeps the end of the word, and that it does not control a synth voice',
+  /When you let go, your mic and the gold bar turn off after a short ~80 ms tail, so your last word is not cut short\./.test(pttHint)
   && !/at once|If this device|fades out/.test(pttHint) && /It does not control a synthesized voice\./.test(pttHint), pttHint);
-t('...and before any gate was built it promised neither: 50 ms later where the device can hold the voice back, at once where it can\'t',
-  /When you let go, your mic and the gold bar turn off\. If this device supports it, they first wait a short ~50 ms tail/.test(pttHintBeforeGate)
-  && !/turn off after a short ~50 ms tail|at once/.test(pttHintBeforeGate), pttHintBeforeGate);
+t('...and before any gate was built it promised neither: 80 ms later where the device can hold the voice back, at once where it can\'t',
+  /When you let go, your mic and the gold bar turn off\. If this device supports it, they first wait a short ~80 ms tail/.test(pttHintBeforeGate)
+  && !/turn off after a short ~80 ms tail|at once/.test(pttHintBeforeGate), pttHintBeforeGate);
 // xr.js reads the left controller's X (buttons[4]) for the key; the right's A, the same index, is jump
 t('...and names the key as it is held: V, or X on the left VR controller (not V alone, and not A, which is jump)',
   /^Transmit only while holding V \(or X on the left VR controller\)/.test(pttHint) && !/\bA\//.test(pttHint), pttHint);
@@ -456,7 +457,7 @@ t('...and the bar fails toward not gold while it throws (its frame loop reads a 
 delete laneTrack.enabled; laneTrack.enabled = realEnabled;
 t('...and the bar\'s frame loop outlives the throw: gold again once the answer is', !!(await tryUntil('the bar gold again', () => gold() && barGold())), state());
 // the bar's loop across a VR exit: a frame still waiting on the session when it ends
-const { installFrameClock } = await import(lib('xr/xr_frame_clock.js'));
+const { installFrameClock } = await import(lib('xr/xr-frame-clock.js'));
 const ses = { cbs: new Map(), n: 0, ends: [],
   requestAnimationFrame(cb) { this.cbs.set(++this.n, cb); return this.n; }, cancelAnimationFrame(id) { this.cbs.delete(id); },
   addEventListener(type, cb) { if (type === 'end') this.ends.push(cb); },
@@ -513,7 +514,7 @@ gainLog.length = 0;
 const gainRel = releaseKey(() => ms.setPttHeld(false));
 const relLog = gainLog.slice();
 const relSet = relLog.find((g) => g[0] === 'set'), last = relLog.at(-1) || [];
-t('PTT release cuts the gain one lookahead later: held at its level until +50 ms, then a ramp to 0 that ends at +55 ms; not the voice-activation fade (setTargetAtTime τ 30 ms)',
+t('PTT release cuts the gain one lookahead later: held at its level until +80 ms, then a ramp to 0 that ends at +85 ms; not the voice-activation fade (setTargetAtTime τ 30 ms)',
   !!relSet && relSet[1] > 0.9 && near(relSet[2], LOOK_S) && last[0] === 'ramp' && last[1] === 0 && near(last[2], LOOK_S + CUT_S)
   && !relLog.some((g) => g[0] === 'target' && g[1] === 0 && g[2] > 0.01), JSON.stringify(relLog));
 t('...and gold holds in the same turn: the room is still getting the end of the word', gainRel.atOnce.hears === true && gainRel.atOnce.gold === true,
@@ -545,7 +546,7 @@ t('a mute inside the release tail brings the cut forward: it starts at once, and
   atOnceCut(gainLog) && ms.roomHears() === false && !gold(), `${JSON.stringify(gainLog)} ${state()}`);
 ms.toggleMute(false);
 await pause('past the tail', 100);
-// a re-press inside the tail: the pending cut is cancelled, or it would cut the new word 50 ms in
+// a re-press inside the tail: the pending cut is cancelled, or it would cut the new word 80 ms in
 ms.setPttHeld(true);
 await tryUntil('gold under the key again', () => gold());
 await pause('the key held past the 8 ms attack, so the gain is open when it comes up', 60);
@@ -559,7 +560,7 @@ const holdAt = rePress.findIndex((g, i) => i > cancelAt && g[0] === 'set');
 t('...and the gain does not dip: after the cancel it is held at the level it had (near full, not 0) and reopens from there',
   cancelAt >= 0 && holdAt > cancelAt && holdAt < openAt && rePress[holdAt][1] > 0.9 && near(rePress[holdAt][2], 0)
   && !rePress.some((g) => (g[0] === 'set' || g[0] === 'ramp') && g[1] === 0), JSON.stringify(rePress));
-// the menus (the ∃ menu, the VR ring) draw the HUD glyph: mictoggle.js announces each change of its key, in the turn
+// the menus (the ∃ menu, the VR ring) draw the HUD glyph: mic-toggle.js announces each change of its key, in the turn
 // it happens, so they repaint with the HUD and not at a sweep
 const announced = [];
 const offInd = bus.on('mic:indicator', (k) => announced.push(k));
@@ -629,8 +630,8 @@ t('mic off under a moderator mute: the tooltip names the moderator, not "V to ta
     && !/V to talk|arm push-to-talk/.test(document.querySelector('#micbtn').title))), state());
 // the menus' mic icon: the same glyph as the HUD (slash for a mute, gold while going out)
 await sfu.sfuMic(true); negotiated(pc);
-await tryUntil('mic on, moderator-muted', () => mt.micLive() && slashed());
-t('the menu mic icon shows the moderator mute (slashed), as the HUD does', /x1="7" y1="4"/.test(mt.micGlyph(16)), mt.micGlyph(16));
+await tryUntil('mic on, moderator-muted', () => mt.micLive() && crossed());
+t('the menu mic icon shows the moderator mute (crossed, not the off slash), as the HUD does', /data-muted/.test(mt.micGlyph(16)) && !/x1="7" y1="4"/.test(mt.micGlyph(16)), mt.micGlyph(16));
 bus.emit('your-rights', { role: 'basic' });
 vc.setPttMode(true); ms.setPttHeld(true);
 await tryUntil('gold again', () => gold());
@@ -735,7 +736,7 @@ fresh.style.display = '';
 t('gold, the panel hidden, still talking, the panel shown: the bar is gold in the turn it shows, beside a gold glyph',
   hiddenGlyphGold && gold() && barGoldNow(), `glyph while hidden=${hiddenGlyphGold} ${state()} bar=${lvlNow.style.background}`);
 // ...and a panel first built while hidden, the voice already going out (no change of the glyph will come to tell it)
-// (each panel built from here on repoints audiopanel.js's `_sync` to its own checkboxes: a later row reading `fresh`'s mic, hear or connect checkbox would see stale values)
+// (each panel built from here on repoints audio-panel.js's `_sync` to its own checkboxes: a later row reading `fresh`'s mic, hear or connect checkbox would see stale values)
 { const late = document.createElement('div'); late.style.display = 'none'; document.body.appendChild(late);
   globalThis.__builds.audio(late);
   const lateLvl = late.querySelector('[data-lvl]');
@@ -896,7 +897,7 @@ ctxState = 'running';
 for (const fn of ctxListeners) fn();
 await tryUntil('gold back', () => gold());
 // a release while the context is suspended: the audio clock is stopped, so a hold of one lookahead on it would run only
-// after resume, holding the word near full for 50 ms while gold (the context not running) is dark. With the clock stopped
+// after resume, holding the word near full for 80 ms while gold (the context not running) is dark. With the clock stopped
 // the cut starts at once instead: set at +0, ramp to 0 by +5 ms
 ctxState = 'suspended';
 if (gateGain) gateGain._v = 0.98;   // where the audio clock left the gain under the key
@@ -1022,12 +1023,12 @@ await withFakeClock({ date: (real) => real() - 30000 }, async () => {   // the w
 // and the VR indicator all show it by the end of that turn; the VR indicator keeps no clock of its own
 // The bar and the HUD glyph each check whether the room hears you. The bar checks on every frame, and the glyph checks
 // every 125 ms. Whichever notices a change first announces it: the bar with mic:hears, the glyph with mic:indicator. The
-// other one updates in the same turn (mictoggle.js paint, audiopanel.js look). On a slow runner the glyph can notice
+// other one updates in the same turn (mic-toggle.js paint, audio-panel.js look). On a slow runner the glyph can notice
 // first, so this row accepts an announcement from either one. It waits until both the open and the close have been
 // announced.
 { const told = [];
   const offHears = bus.on('mic:hears', (hot) => told.push({ by: 'bar', hot, hud: gold(), bar: barGoldNow() }));
-  // mictoggle.js paint() announces before it draws the HUD glyph, so the glyph's side is read at the end of the turn
+  // mic-toggle.js paint() announces before it draws the HUD glyph, so the glyph's side is read at the end of the turn
   const offInd = bus.on('mic:indicator', (k) => {
     queueMicrotask(() => told.push({ by: 'glyph', hot: k.startsWith('hot'), hud: gold(), bar: barGoldNow() }));
     afterTurn('announce');
@@ -1081,7 +1082,7 @@ await tryUntil('gold under the key', () => gold());
 { const realRaf = globalThis.requestAnimationFrame, waiting = [];
   globalThis.requestAnimationFrame = (cb) => (waiting.push(cb), 0);   // no frame is called until the tab shows again
   // the bar too (#383's review, 3): with no frame its meter samples nothing, so it is dark at the tail's end only by
-  // following the glyph's announcement in that turn (read after mictoggle.js's own listener has repainted)
+  // following the glyph's announcement in that turn (read after mic-toggle.js's own listener has repainted)
   const barAtRelease = barGoldNow();
   let barAtEnd = null;
   const offBar = bus.on('audio:ptt-tail-end', () => { barAtEnd ??= barGoldNow(); });
@@ -1119,17 +1120,17 @@ await sfu.sfuMic(true); negotiated(pc);
 room = 1e-4;   // far under the marker
 t('...and it is true: on the consented raw lane, sound far under the marker is going out (gold), which is what the hint now says',
   !!(await tryUntil('the raw lane goes gold under the line', () => gold() && barGoldNow())) && /raw mic audio, room noise included, is sent/.test(floorTip()) && !/Your mic is off/.test(floorTip()), `${state()} ${floorTip()}`);
-t('...and the push-to-talk hint promises no 50 ms tail there: the raw track is switched off at once',
+t('...and the push-to-talk hint promises no 80 ms tail there: the raw track is switched off at once',
   !!(await tryUntil('the raw lane\'s push-to-talk hint', () => /When you let go, your mic and the gold bar turn off at once\./.test(pttTip()), { ms: 2000 }))
-  && !/50 ms/.test(pttTip()), pttTip());
+  && !/80 ms/.test(pttTip()), pttTip());
 // back to a device that can build the gate: the words follow the lane, with no event of their own
 ungatedBox.checked = false; ungatedBox.dispatchEvent(new Event('change'));
 t('the tick taken back with the mic still on: the hint asks for the tick alone (the mic is on already)',
   mt.micLive() === true && /Your mic will not transmit until you tick ‘Transmit ungated’ below\.$/.test(floorTip()), `micLive=${mt.micLive()} ${floorTip()}`);
 synthOn = true; await sfu.sfuMic(false); noGate = false; synthOn = false;
 await sfu.sfuMic(true); negotiated(pc);
-t('the gate built again: both hints are the gated lane\'s again (the marker keeps quiet sound in; a release has its 50 ms tail)',
-  !!(await tryUntil('the gated hints', () => /Quieter sound is not sent as voice/.test(floorTip()) && /turn off after a short ~50 ms tail, so your last word/.test(pttTip()), { ms: 3000 })),
+t('the gate built again: both hints are the gated lane\'s again (the marker keeps quiet sound in; a release has its 80 ms tail)',
+  !!(await tryUntil('the gated hints', () => /Quieter sound is not sent as voice/.test(floorTip()) && /turn off after a short ~80 ms tail, so your last word/.test(pttTip()), { ms: 3000 })),
   `${floorTip()} | ${pttTip()}`);
 // G2-016: the synth fallback (mic wanted, no device to open) is republished when the generator is rebuilt, from the synth
 // provider alone: the mic intent stays on and the device is not asked for again

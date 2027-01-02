@@ -1,13 +1,14 @@
 import { isComponent, isIdentity, REDACTED } from "../fold.js";
-import { COMPONENTS, defOf, baseOf, YAW_LIMIT } from "../componentspec.js";
+import { COMPONENTS, defOf, baseOf, YAW_LIMIT } from "../component-spec.js";
 import { motionNode, partSlot } from "../names.js";
 import * as R from "../roles.js";
 import { canonRoles } from "../old-roles.js";
 import { isAdmittedSource, admittedSources } from "../../video.js";
-import { instanceProblem, ESSENTIAL_NAMES, LEGACY_FIELDS, unchangedStoredAt } from "../../particle_effects.js";
-import { LAYER_DEFAULT, scans, worldPose } from "../simlayer.js";
+import { instanceProblem, ESSENTIAL_NAMES, LEGACY_FIELDS, unchangedStoredAt } from "../../particle-effects.js";
+import { LAYER_DEFAULT, scans, worldPose } from "../sim-layer.js";
 import { trustRefusal } from "../../drafts.js";
 import { VOLUME_MODES } from "../../zone.js";
+import { colorProblem } from "../../gradient.js";
 import { guessKey, mediaValueCheck, nearMiss, schemaCheck, schemaRefusal, unknownKeys } from "../schema-check.js";
 import { CTX, UP } from "./ctx.js";
 import { Refusal, refuse } from "./refuse.js";
@@ -17,9 +18,10 @@ import { toggleOf } from "./use.js";
 import { scriptCeiling } from "./scripts.js";
 import { CAPACITY_CEILING } from "./capacity.js";
 import { isNum } from "../is.js";
-import { featureOf, shapeable, tileIndex, tileOf, MAX_NAMED, MAX_TILES, SCULPT } from "../../terrainshape.js";
+import { featureOf, shapeable, tileIndex, tileOf, MAX_NAMED, MAX_TILES, SCULPT } from "../../terrain-shape.js";
+import { isValidTag, MAX_TAGS } from "../../tags.js";
 const guess = (...a) => UP.guess(...a);
-const guessThing = (...a) => UP.guessThing(...a);
+const guessEntity = (...a) => UP.guessEntity(...a);
 
 function valueCheck(s, { id, comp, value: v }, { carry = false, now = null, prev } = {}) {
   const prevVal = prev === undefined ? s.entities[id]?.c?.[comp] : prev;
@@ -59,14 +61,27 @@ function valueCheck(s, { id, comp, value: v }, { carry = false, now = null, prev
   if ((id === "@world" && comp === "speech" || comp === "audio-volume") && obj && isNum(v.near) && isNum(v.radius) && v.near > v.radius)
     refuse("bounds", `${at}.near (${v.near}) can't be above radius (${v.radius})`, "near is full-volume distance; radius is where speech reaches silence");
   const whoOk = (x, where) => { if (carry || x === undefined) return;
-    const fix = "who may: a role name (that rank or above), {permission: '<name>'} (anyone holding it), or {roles: ['<id>', …]} (exactly those)";
-    if (typeof x === "string") { if (!R.roleDef(wcS, x)) refuse("shape", `${where}.who must be a role here (${roleIds().join(", ")}; got ${JSON.stringify(x)})${R.renamedRole(wcS, x)}`, fix, { didYouMean: guess(String(x), roleIds()) }); return; }
-    if (!R.isWhoValue(x)) refuse("shape", `${where}.who must be a role name, {permission: one of ${R.PERMISSION_NAMES.join(", ")}}, or {roles: 1–16 role ids} (got ${JSON.stringify(x)})`, fix);
+    const fix = "who may: a role name (that rank or above), {permission: '<name>'} (anyone holding it), {roles: ['<id>', …]} (exactly those), or {people: ['u-…', …]} (1–64 named people)";
+    if (typeof x === "string") {
+      if (!R.roleDef(wcS, x)) refuse("shape", `${where}.who must be a role here (${roleIds().join(", ")}; got ${JSON.stringify(x)})${R.renamedRole(wcS, x)}`, fix, { didYouMean: guess(String(x), roleIds()) }); return;
+    }
+    if (!R.isWhoValue(x)) refuse("shape", `${where}.who must be a role name, {permission: one of ${R.PERMISSION_NAMES.join(", ")}}, {roles: 1–16 role ids}, or {people: 1–64 person ids} (got ${JSON.stringify(x)})`, fix);
     for (const r of x.roles ?? []) if (!R.roleDef(wcS, r)) refuse("shape", `${where}.who names ${JSON.stringify(r)}, which isn't a role here (${roleIds().join(", ")})${R.renamedRole(wcS, r)}`, fix, { didYouMean: guess(String(r), roleIds()) }); };
   if (comp === "physics" && obj) whoOk(v.who, at);
   if (comp === "grabbable" && obj) whoOk(v.who, at);
   if (comp === "reactions" && obj) for (const [act, h] of Object.entries(v)) if (h && typeof h === "object") whoOk(h.who, `${at}.${act}`);
   if (comp === "station" && obj) whoOk(v.who, at);
+  if (comp === "spawn-point" && obj) whoOk(v.who, at);
+  if (comp === "tags") {
+    if (!Array.isArray(v)) refuse("shape", `${at} must be an array of up to ${MAX_TAGS} tag strings`, "e.g. ['ball', 'team:red']");
+    if (v.length > MAX_TAGS) refuse("bounds", `${at} holds ${v.length} tags (max ${MAX_TAGS})`, `keep tags to at most ${MAX_TAGS}`);
+    const seen = new Set();
+    for (const t of v) {
+      if (!isValidTag(t)) refuse("shape", `${at}: invalid tag ${JSON.stringify(t)} (lowercase a-z, 0-9, ':', '-', 1–32 chars)`, "e.g. 'ball' or 'team:red'");
+      if (seen.has(t)) refuse("shape", `${at}: duplicate tag '${t}'`, "list each tag once");
+      seen.add(t);
+    }
+  }
   if (comp === "transform") { if (!obj || !nums(v.pos, 3) || !nums(v.q, 4, 1.0001) || !nums(v.scale, 3, 1e3) || Object.keys(v).some((k) => !["pos", "q", "scale"].includes(k)))
     refuse("shape", `${at} must be {pos: [x,y,z], q: [x,y,z,w], scale: [x,y,z]}, finite and within bounds`, "pos within ±100 km, q a rotation, scale within ±1000");
     if (Math.hypot(...v.q) < 1e-6) refuse("shape", `${at}.q is all zeros, which isn't a rotation`, "no rotation is [0, 0, 0, 1]");
@@ -75,7 +90,7 @@ function valueCheck(s, { id, comp, value: v }, { carry = false, now = null, prev
     refuse("shape", `${at} must be {min: [x,y,z], max: [x,y,z]} with min < max on every axis (a box with room inside)`, "e.g. {min: [-20, 0, -20], max: [20, 12, 20]}"); }
   if (comp === "parent") { if (!obj || typeof v.to !== "string") refuse("shape", `${at} must be {to: <id>}`, "");
     if (v.socket !== undefined) refuse("legacy", `${at}.socket is the old spelling: a socket is a child entity now`, `parent {to: <the socket's id>} (inspect {id: '${v.to}'} lists its sockets)`);
-    if (!s.entities[v.to]) refuse("not-found", `no thing called '${v.to}'`, "", { didYouMean: guessThing(v.to, s) });
+    if (!s.entities[v.to]) refuse("not-found", `no thing called '${v.to}'`, "", { didYouMean: guessEntity(v.to, s) });
     if (v.to === id || ancestors(s, v.to).includes(id)) refuse("loop", `${id} can't be inside ${v.to}: that makes a loop`, "");
     if (ancestors(s, id).length >= 32) refuse("deep", `${id} is already 32 deep; a parent chain stops there`, "attach it higher up, or flatten part of the chain", { depth: ancestors(s, id).length }); }
   if (comp === "model" && !modelOf(v)) refuse("shape", `no model called '${v}'`, "find {kind: 'model', query} lists models", { didYouMean: guess(String(v), CTX.cat.list(String(v).split("/").pop().replace(/\.[a-z0-9]+$/i, "").slice(0, 12)).map(([k]) => k).slice(0, 200)) });
@@ -108,7 +123,7 @@ function valueCheck(s, { id, comp, value: v }, { carry = false, now = null, prev
       for (const f of ["field", "unless"]) if (h[f] !== undefined && typeof h[f] !== "string") refuse("shape", `reactions.${act}.${f} is a field name (a string)`, "");
       if (h.kind === "reset" && !(Array.isArray(h.targets) && h.targets.length >= 1 && h.targets.length <= 64 && h.targets.every((t) => typeof t === "string")))
         refuse("shape", `reactions.${act} (reset) names what it sends home: targets [1 to 64 ids]`, "e.g. {reset: {kind: 'reset', targets: ['ball-0', 'ball-1']}}");
-      if (h.kind === "reset") { const gone = h.targets.filter((t) => !s.entities[t]); if (gone.length) refuse("not-found", `reactions.${act} (reset) names ${gone.join(", ")}, which ${gone.length > 1 ? "aren't" : "isn't"} here`, "", { didYouMean: guessThing(gone[0], s) }); }
+      if (h.kind === "reset") { const gone = h.targets.filter((t) => !s.entities[t]); if (gone.length) refuse("not-found", `reactions.${act} (reset) names ${gone.join(", ")}, which ${gone.length > 1 ? "aren't" : "isn't"} here`, "", { didYouMean: guessEntity(gone[0], s) }); }
       if (h.kind === "impulse") for (const f of ["strength", "angular"]) if (h[f] !== undefined && !(typeof h[f] === "number" && Number.isFinite(h[f]))) refuse("shape", `reactions.${act}.${f} is a number`, "e.g. {push: {kind: 'impulse', strength: 0.5}}");
       if (h.kind === "script" && !(typeof h.script === "string" && isComponent(`script:${h.script}`))) refuse("shape", `reactions.${act} (script) names the script: {kind: 'script', script: '<name>'} for the script:<name> on this thing`, "e.g. {ring: {kind: 'script', script: 'bell'}}");
       handlerCheck(at, act, h); effectCheck(s, id, act, h); } }
@@ -125,12 +140,23 @@ function valueCheck(s, { id, comp, value: v }, { carry = false, now = null, prev
       && isNum(w.amplitude) && w.amplitude >= 0 && w.amplitude <= 5 && isNum(w.wavelength) && w.wavelength >= 0.1 && w.wavelength <= 1e4
       && Array.isArray(w.direction) && w.direction.length === 2 && w.direction.every(isNum) && Math.hypot(...w.direction) > 0 && (w.phase === undefined || isNum(w.phase));
     if (!ok) refuse("shape", `${at}.waves[${i}] is {amplitude (m, 0..5), wavelength (m, 0.1..10000), direction [x, z] (not zero), phase? (rad)}`, "e.g. waves: [{amplitude: 0.3, wavelength: 12, direction: [1, 0]}]"); });
+  if (comp === "water" && obj && v.splashes !== undefined && typeof v.splashes !== "boolean") {
+    const sp = v.splashes;
+    const ok = sp && typeof sp === "object" && !Array.isArray(sp) && Object.keys(sp).every((k) => k === "scale")
+      && (sp.scale === undefined || (isNum(sp.scale) && sp.scale >= 0 && sp.scale <= 4));
+    if (!ok) refuse("shape", `${at}.splashes is a bool or {scale? (0..4)}`, "e.g. splashes: false, or splashes: {scale: 1.2}");
+  }
+  if (comp === "water" && obj && v.ripples !== undefined && typeof v.ripples !== "boolean") {
+    const rp = v.ripples;
+    const ok = rp && typeof rp === "object" && !Array.isArray(rp) && Object.keys(rp).every((k) => k === "intensity")
+      && (rp.intensity === undefined || (isNum(rp.intensity) && rp.intensity >= 0 && rp.intensity <= 4));
+    if (!ok) refuse("shape", `${at}.ripples is a bool or {intensity? (0..4)}`, "e.g. ripples: false, or ripples: {intensity: 1.5}");
+  }
   if (comp === "climb" && obj && v.points !== undefined && !(Array.isArray(v.points) && v.points.length >= 2 && v.points.length <= 16 && v.points.every((p) => Array.isArray(p) && p.length === 3 && p.every((x) => isNum(x) && Math.abs(x) <= 1e4))))
     refuse("shape", `${at}.points is 2–16 points [x, y, z] in the thing's own frame (metres, each within ±10000)`, "e.g. climb {points: [[0, 0, 0.3], [0, 3, 0.3]]}");
   if (comp === "climb" && obj && Array.isArray(v.face) && !(Math.hypot(v.face[0], v.face[2]) > 1e-6)) refuse("shape", `${at}.face is a direction with a part in the ground plane (x or z not 0)`, "e.g. face: [0, 0, 1]: the climber faces the thing's +z");
-  if (comp === "sky" && obj && v.gradient !== undefined) { const g = v.gradient, rgb = (c) => Array.isArray(c) && c.length === 3 && c.every((x) => isNum(x) && x >= 0 && x <= 1);
-    if (!(g && typeof g === "object" && !Array.isArray(g) && Object.keys(g).every((k) => ["top", "horizon", "bottom"].includes(k)) && rgb(g.top) && rgb(g.horizon) && (g.bottom === undefined || rgb(g.bottom))))
-      refuse("shape", `${at}.gradient is {top, horizon, bottom?}, each a linear colour [r, g, b] 0..1`, "e.g. gradient: {top: [0.03, 0.25, 0.53], horizon: [0.51, 0.72, 0.79]} (absent bottom is the horizon's)"); }
+  if (comp === "sky" && obj && v.color !== undefined) { const bad = colorProblem(v.color);
+    if (bad) refuse("shape", `${at}.color${bad.startsWith(".") ? "" : " "}${bad}`, "e.g. color: 0xff7ab8, or color: {stops: [{at: 0, color: 0xff7ab8}, {at: 1, color: 0x4a2a8a}], blend: 'linear', space: 'oklab'} (0 is the horizon, 1 straight up)"); }
   if (comp === "zone" && obj && typeof v.shape === "string") { const need = { box: ["size"], sphere: ["radius"], capsule: ["radius", "height"], cylinder: ["radius", "height"] }[v.shape];
     const geo = ["size", "radius", "height"], fix = "e.g. zone {shape: 'box', size: [4, 2, 4]}, {shape: 'sphere', radius: 3} or {shape: 'cylinder', radius: 2, height: 5}";
     for (const k of geo) if (need && v[k] !== undefined && !need.includes(k)) refuse("shape", `${at}: a ${v.shape} takes ${need.join(" and ")}, not ${k}`, fix);
@@ -152,14 +178,14 @@ function mediaCheck(s, id, comp, v, at, obj, carry = false) {
     for (const m of v.marks) { if (typeof m !== "string") refuse("shape", `${at}.marks holds thing ids (strings)`, "");
       if (m === id) refuse("loop", `${id}'s story can't mark ${id} itself`, "marks names other things: what this one commemorates");
       if (seen.has(m)) refuse("shape", `${at}.marks names ${m} twice`, ""); seen.add(m);
-      if (!s.entities[m] || m === "@world") refuse("not-found", `${at}.marks: no thing called '${m}'`, "look lists what's here", { didYouMean: guessThing(m, s, false) }); } }
+      if (!s.entities[m] || m === "@world") refuse("not-found", `${at}.marks: no thing called '${m}'`, "look lists what's here", { didYouMean: guessEntity(m, s, false) }); } }
   if (comp === "text" && obj && typeof v.text === "string" && v.text.split("\n").length > 16) refuse("bounds", `${at}.text is ${v.text.split("\n").length} lines; a sign holds at most 16`, "a longer text is a story (Inspect reads it), or several signs");
   if (isLookAt(comp) && obj) {
     const T = v.target;
     if (typeof T === "string" && T.startsWith("@") && !LOOK_WORDS.includes(T)) refuse("shape", `${at}.target '${T}' isn't one of ${LOOK_WORDS.join(", ")}`, "@viewer: each viewer's own eyes; @nearest: whoever is nearest; or a thing's id, or a person's identity (u-…)", { didYouMean: guess(T, LOOK_WORDS) });
     else if (typeof T === "string" && T.startsWith("@")) { }
     else if (typeof T === "string" && /^u-/.test(T)) { if (!isIdentity(T)) refuse("shape", `${at}.target '${T}' isn't an identity`, "whois {name} finds a person's identity"); }
-    else if (typeof T === "string") { if (!s.entities[T] || T === "@world") refuse("not-found", `${at}.target: no thing called '${T}'`, "look lists what's here", { didYouMean: guessThing(T, s, false) });
+    else if (typeof T === "string") { if (!s.entities[T] || T === "@world") refuse("not-found", `${at}.target: no thing called '${T}'`, "look lists what's here", { didYouMean: guessEntity(T, s, false) });
       if (T === id || ancestors(s, T).includes(id)) refuse("loop", `${id} can't turn to face ${T === id ? "itself" : `${T}, which rides it`}`, "pick a thing outside it"); }
     for (const f of ["yaw", "pitch"]) if (v[f] !== undefined) { const lim = f === "yaw" ? Math.PI : Math.PI / 2;
       if (!(Array.isArray(v[f]) && v[f].length === 2 && v[f].every((x) => isNum(x) && Math.abs(x) <= lim + 1e-12) && v[f][0] <= v[f][1])) refuse("bounds", `${at}.${f} is [min, max] radians from rest, each within ±${f === "yaw" ? "π" : "π/2"}, min ≤ max`, `e.g. ${f}: [-0.785, 0.785] (±45°)`); }
@@ -174,21 +200,21 @@ function mediaCheck(s, id, comp, v, at, obj, carry = false) {
 }
 const LEVEL_FIX = "give the world a ground that isn't level first: set {id: '@world', component: 'terrain', value: {kind: 'noise', amplitude: 0}} is flat ground you can shape (amplitude rolls hills)";
 function groundPieceCheck(s, at, comp, v) {
-  const wc = s.entities["@world"]?.c ?? {}, feature = comp.startsWith("terrain-feature:"), def = COMPONENTS[feature ? "terrain-feature" : "terrain-tile"];
-  if (!shapeable(wc.terrain)) refuse("level-ground", `${at}: this world's ground is the level floor (${wc.terrain ? "its terrain is kind flat" : "it has no terrain"}), which nothing shapes`, LEVEL_FIX);
+  const worldComp = s.entities["@world"]?.c ?? {}, feature = comp.startsWith("terrain-feature:"), def = COMPONENTS[feature ? "terrain-feature" : "terrain-tile"];
+  if (!shapeable(worldComp.terrain)) refuse("level-ground", `${at}: this world's ground is the level floor (${worldComp.terrain ? "its terrain is kind flat" : "it has no terrain"}), which nothing shapes`, LEVEL_FIX);
   if (feature) {
     const pts = v.type === "ridge" ? ["x1", "z1", "x2", "z2"] : ["x", "z"], other = v.type === "ridge" ? ["x", "z"] : ["x1", "z1", "x2", "z2"];
     for (const k of pts) if (v[k] === undefined) refuse("schema", `${at}: a ${v.type} needs ${pts.join(", ")}`, def.help);
     const stray = [...other, ...(v.type === "flatten" ? [] : ["edge"])].find((k) => v[k] !== undefined);
     if (stray) refuse("shape", `${at}: a ${v.type} takes ${pts.join(", ")}${v.type === "flatten" ? ", edge" : ""}, not ${stray}`, def.help);
     if (!featureOf(v)) refuse("shape", `${at} isn't a shape the ground reads`, def.help);
-    const n = Object.keys(wc).filter((k) => k.startsWith("terrain-feature:")).length;
+    const n = Object.keys(worldComp).filter((k) => k.startsWith("terrain-feature:")).length;
     if (n > MAX_NAMED) refuse("full", `this world holds ${MAX_NAMED} named terrain features, the most a ground carries`, "delete one first (delete {id: '@world', component: 'terrain-feature:<name>'}); finer work is sculpt's");
     return; }
   const ij = tileIndex(comp.slice(13));
   if (!ij) refuse("shape", `${comp} names no tile of the ground: a key is <i>-<j>, each 0–${SCULPT.span - 1} with no leading zero`, def.help);
   if (!tileOf(v)) refuse("shape", `${at}.mm must be ${SCULPT.tile ** 2} whole numbers (millimetres), each within ±${SCULPT.limit}`, def.help);
-  const n = Object.keys(wc).filter((k) => k.startsWith("terrain-tile:")).length;
+  const n = Object.keys(worldComp).filter((k) => k.startsWith("terrain-tile:")).length;
   if (n > MAX_TILES) refuse("full", `this world's ground holds ${MAX_TILES} sculpted tiles, the most it carries`, "level a tile you don't need (delete {id: '@world', component: 'terrain-tile:<i>-<j>'}); a change that wide is the terrain's own (its heightmap, or a feature)");
 }
 /** A written value as the fold will read it (member is basic in a role position); a role-defs naming both is refused, never
@@ -240,7 +266,12 @@ export function zoneRules(s, ids) {
         const off = Array.isArray(pa.modes) ? pa.modes.filter((m) => !VOLUME_MODES.includes(m)) : [];
         return { code: "shape", reason: `${id}.physics-volume.modes is ${JSON.stringify(off.length ? off : pa.modes)}${off.length ? ", not a mode" : ""}: a non-empty list of ${VOLUME_MODES.join(" | ")}`,
           fix: `modes: any of ${VOLUME_MODES.join(", ")}, or leave it out for every mode` }; } }
-    if (c["physics-volume"] !== undefined && !(c.zone?.shape === "box" || c.zone?.global === true)) return { code: c.zone === undefined ? "needs" : "shape", reason: `${id}.physics-volume: ${c.zone === undefined ? "a physics-volume on a thing needs a sibling zone {shape, size} (its extent)" : `it reads a box zone or a global one (shape '${c.zone.shape}' isn't read yet)`}`, fix: zoneFix(id, "a physics-volume") };
+    if (c["physics-volume"] !== undefined && c.zone === undefined) return { code: "needs", reason: `${id}.physics-volume: a physics-volume on a thing needs a sibling zone {shape, ...} (its extent)`, fix: zoneFix(id, "a physics-volume") };
+    // gi-volume and reflection-probe read a box zone, never a global one: a grid, and a room's picture, need an extent (client/lib/render/gi.js, shared/zone.js reflectionProbesOf)
+    for (const k of ["gi-volume", "reflection-probe"])
+      if (c[k] !== undefined && !(c.zone?.shape === "box" && c.zone.global !== true)) return { code: c.zone === undefined ? "needs" : "shape", reason: `${id}.${k}: ${c.zone === undefined ? `a ${k} on a thing needs a sibling zone {shape: 'box', size} (its extent)` : c.zone.global === true ? "it reads its zone's box, and a global zone has none" : `it reads a box zone (shape '${c.zone.shape}' isn't read)`}`, fix: zoneFix(id, `a ${k}`) };
+    if (c.mirror !== undefined && c.mesh?.shape !== "plane") return { code: c.mesh === undefined ? "needs" : "shape", reason: `${id}.mirror: ${c.mesh === undefined ? "a mirror needs a flat thing: a sibling mesh {shape: 'plane', size}" : `a mirror is flat, and the mesh here is a ${c.mesh?.shape}`}`,
+      fix: `a create carries the plane beside it (components: {mesh: {shape: 'plane', size: [1, 0.05, 2]}, mirror: {}}); on a thing that exists, set {id: '${id}', component: 'mesh', value: {shape: 'plane', size: [x, 0.05, z]}} first, or take the mirror off before changing the shape` };
     if (c["audio-volume"] !== undefined) {
       if (!c.zone) return { code: "needs", reason: `${id}.audio-volume: an audio-volume on a thing needs a sibling zone {shape, ...} (its extent)`, fix: zoneFix(id, "an audio-volume") };
       if (c.zone.global === true) return { code: "shape", reason: `${id}.audio-volume cannot use a global zone: world-wide speech range goes on @world.speech`, fix: "use a bounded zone (box, sphere, capsule or cylinder), or set @world.speech for world-wide range" };
@@ -249,7 +280,7 @@ export function zoneRules(s, ids) {
     if (has.length > 1) return { code: "shape", reason: `${id} has both water and water-exclusion: a thing is a water body or a dry pocket, not both`, fix: "put the dry pocket on a child thing with its own zone" };
     if (c.zone === undefined) return { code: "needs", reason: `${id}.${has[0]}: ${has[0]} on a thing needs a sibling zone {shape, size} (its extent)`, fix: zoneFix(id, has[0]) };
     const g = globalWater(id, c); if (g) return g;
-    if (c.zone.shape !== "box" && c.zone.global !== true) return { code: "shape", reason: `${id}.${has[0]} reads a box zone (shape '${c.zone.shape}' isn't read by water yet)`, fix: zoneFix(id, has[0]) }; }
+    if (c["water-exclusion"] !== undefined && c.zone.global === true) return { code: "shape", reason: `${id}.water-exclusion cannot use a global zone`, fix: "use a bounded zone (box, sphere, capsule or cylinder)" }; }
   return null;
 }
 // a collision layer (componentspec collider.layer, Godot's 32 numbered layers plus names)

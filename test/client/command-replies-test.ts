@@ -2,7 +2,7 @@
 //   BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 bun test/client/command-replies-test.ts
 // The real handlers.js and registry.js, with net.js's requestDebug stood in (grant-command-test's harness).
 // #291: /debug tells an unanswered flight-recorder read from an empty recorder. #285: /rename and /name's help name what reopens the door.
-import '../fixtures/reach-frame-fixture.ts';   // stands in for the renderer cone handlers.js reaches (avatar.js, reachnet.js)
+import '../fixtures/reach-frame-fixture.ts';   // stands in for the renderer cone handlers.js reaches (avatar.js, reach-net.js)
 import { mock } from 'bun:test';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -20,16 +20,16 @@ const labels = new Map<string, string>();
 const modules: any = {
   'base.js': { CONFIG: { name: 'me' }, bus: { on: noop, emit: noop }, report: noop },
   'render/capture.js': { captureFrame: noop },
-  'world.js': { entities: new Map(), avatarMounts: mounts, bagOf: (id: string) => (labels.has(id) ? { label: labels.get(id) } : null), roleOf: noop, worldHasOwner: () => true },
+  'world.js': { entities: new Map(), avatarMounts: mounts, componentMapOf: (id: string) => (labels.has(id) ? { label: labels.get(id) } : null), roleOf: noop, worldHasOwner: () => true },
   'net.js': { net: { myId: 'me' }, identityOf: () => null, replica: { st: { entities: {} }, active: true }, replicaActive: () => true,
     sendRequest: async () => ({ ok: true }), sendMod: noop, sendPuppet: noop, sendWorldFork: noop, sendWorldFound: noop, sendWorldReset: noop,
     requestDebug: () => debugAnswer(), sendAnim: noop, sendDrag: noop },
   'player/remotes.js': { remotes: new Map() },
-  'player/controller.js': { myState: { pos: { x: 0, y: 0, z: 0 } }, setPosture: noop, standUp: noop, sitHere: noop, flightReport: () => '', flying: () => false, offGround: () => exits.off, unstickMe: async () => { exits.asked++; return exits.unstuck; }, respawnAsked: async () => { exits.asked++; return exits.respawn; } },
-  'thingphysics.js': { punt: noop, grab: noop, put: (...a: any[]) => { puts.push(a); }, drop: noop, throwHeld: noop }, 'ui/chat.js': { logChat: (_w: string, t: string) => messages.push(t) },
-  'ui/ui.js': { toggleHelp: noop, flashHint: noop, toast: noop }, 'scenegraph.js': { sceneAttach: noop, sceneDetach: noop },
-  'player/consent.js': { setPushable: noop, pushable: () => false }, 'player/localbody.js': { trySitOn: noop, vacateSeat: noop }, 'player/mybody.js': { getMe: () => null },
-  'edit/writes.js': { send: async (req: any) => { sentReqs.push(req); return { ok: true }; }, clientLevelFor: () => 'see' }, 'ui/stylepanel.js': { panelAlpha: () => 1, setPanelAlpha: noop },
+  'player/controller.js': { myState: { pos: { x: 0, y: 0, z: 0 } }, setPosture: noop, loopAnim: () => false, standUp: noop, sitHere: noop, flightReport: () => '', flying: () => false, offGround: () => exits.off, unstickMe: async () => { exits.asked++; return exits.unstuck; }, respawnAsked: async () => { exits.asked++; return exits.respawn; } },
+  'hand-actions.js': { punt: noop, grab: noop, put: (...a: any[]) => { puts.push(a); }, drop: noop, throwHeld: noop }, 'ui/chat.js': { logChat: (_w: string, t: string) => messages.push(t) },
+  'ui/ui.js': { toggleHelp: noop, flashHint: noop, toast: noop }, 'scene-graph.js': { sceneAttach: noop, sceneDetach: noop },
+  'player/consent.js': { setPushable: noop, pushable: () => false }, 'player/local-body.js': { trySitOn: noop, vacateSeat: noop }, 'player/my-body.js': { getMe: () => null },
+  'edit/writes.js': { send: async (req: any) => { sentReqs.push(req); return { ok: true }; }, clientLevelFor: () => 'see' }, 'ui/style-panel.js': { panelAlpha: () => 1, setPanelAlpha: noop },
 };
 const at = (name: string) => fileURLToPath(new URL('../../client/lib/' + name, import.meta.url));
 const stale = Object.keys(modules).filter((name) => !existsSync(at(name)));   // a mock on a path that moved mocks nothing
@@ -67,13 +67,13 @@ debugAnswer = async () => ({ events: [{ ts: 0, kind: 'deny', verb: 'spawn' }] })
 said = await run('debug', '5');
 check('(control) /debug with one event prints it', said.length === 1 && /\[deny\] verb=spawn/.test(said[0]), JSON.stringify(said));
 
-// #285: the door opens on ?door (main.js firstRun), not on clearing ew-name, which only turns the name into a guest's
+// #285: /rename and /name's help point to Profile for mid-visit rename (and ?join=1 for the join screen), never clearing ew-name
 said = await run('rename');
-check("/rename's hint says ?door re-opens the front door, a Discord-verified name being Discord's, and never to clear ew-name",
-  said.length === 1 && /\?door/.test(said[0]) && /front door/.test(said[0]) && /Discord/.test(said[0]) && !/ew-name/.test(said[0]) && !/authority/.test(said[0]), JSON.stringify(said));
+check("/rename's hint points to Profile (and ?join=1), a Discord-verified name being Discord's, and never claims unsupported or to clear ew-name",
+  said.length === 1 && /Profile/.test(said[0]) && /\?join/.test(said[0]) && /Discord/.test(said[0]) && !/isn't supported/.test(said[0]) && !/ew-name/.test(said[0]) && !/authority/.test(said[0]), JSON.stringify(said));
 const nameHelp = COMMANDS.find((c: any) => c.name === 'name')?.help ?? '';
-check("/name's help says the name is chosen at the front door by ?door (not 'the authority'), a Discord-verified one being Discord's",
-  /front door/.test(nameHelp) && /\?door/.test(nameHelp) && !/authority/.test(nameHelp) && /Discord/.test(nameHelp), nameHelp);
+check("/name's help points to Profile (and ?join=1), a Discord-verified one being Discord's",
+  /Profile/.test(nameHelp) && /\?join/.test(nameHelp) && !/isn't supported/.test(nameHelp) && !/authority/.test(nameHelp) && /Discord/.test(nameHelp), nameHelp);
 
 
 // /unstuck and /respawn: which answer of controller.js unstickMe / respawnAsked the reply tells apart. Not stuck and nothing

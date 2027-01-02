@@ -4,14 +4,14 @@
 //
 //   SHOTS=<dir> MODE=before|after bun test/labs/particles-shots.ts      (under the house guards: flock + perf-guard)
 //
-// Every shot writes {effect, seed} (the registry has no `preset`: componentspec.js particles). MODE labels the output dir only;
+// Every shot writes {effect, seed} (the registry has no `preset`: component-spec.js particles). MODE labels the output dir only;
 // a baseline photographs an older checkout: run this script from that checkout (it serves its own tree; there is no --tree). Same seed, same place, same camera; the warm-up is
 // a wall-clock sleep (3.5 s, +1.5 s with PRE), so frames can also differ by timing, not only by the renderer.
 // @ts-nocheck
 import fs from "node:fs";
 import path from "node:path";
 import { scratchBench, mkCheck, sleep } from "../harness/harness.ts";
-import { idAliases } from "../harness/idalias.ts";
+import { idAliases } from "../harness/id-alias.ts";
 import { helloOf } from "../../shared/protocol/hello.js";
 const IDS = idAliases();   // R 10-17: the owner's names ride as placeholders and minted ids
 
@@ -60,7 +60,7 @@ try {
     if (process.env.PRE) { console.log('  pre:', JSON.stringify(await page(process.env.PRE.replaceAll('$ID', IDS.of(`fx-${p}`))).catch((e) => String(e)))); await sleep(1500); await aim(); }
     const f = await shot(p);
     const st = await page(`const process = { env: { DBG: ${JSON.stringify(process.env.DBG ?? '')} } }; const m = await import('/lib/realize/emitters.js'), w = await import('/lib/world.js'); const h = m._registry.get('${IDS.of(`fx-${p}`)}');
-      return { live: m.emitterCount(), comp: JSON.stringify(w.bagOf('${IDS.of(`fx-${p}`)}')?.particles ?? null), drawn: h ? h.parts.map((x) => x.mesh.count) : null, alive: h ? h.parts.map((x) => x.sim.liveCount()) : null, vis: h ? h.parts.map((x) => x.mesh.visible) : null, dbg: process.env.DBG ? (() => { const m = h.parts[0].mesh; const g = m.geometry; return { pos: [...g.attributes.iPos.array.slice(0, 6)], col: [...g.attributes.iCol.array.slice(0, 8)], sa: [...g.attributes.iSa.array.slice(0, 6)], mw: [...m.matrixWorld.elements.slice(12, 15)], parent: m.parent?.name, gp: m.parent?.parent?.type, inScene: (() => { let o = m; while (o.parent) o = o.parent; return o.type; })(), layers: m.layers.mask, ro: m.renderOrder }; })() : null };`).catch((e) => String(e));
+      return { live: m.emitterCount(), comp: JSON.stringify(w.componentMapOf('${IDS.of(`fx-${p}`)}')?.particles ?? null), drawn: h ? h.parts.map((x) => x.mesh.count) : null, alive: h ? h.parts.map((x) => x.sim.liveCount()) : null, vis: h ? h.parts.map((x) => x.mesh.visible) : null, dbg: process.env.DBG ? (() => { const m = h.parts[0].mesh; const g = m.geometry; return { pos: [...g.attributes.iPos.array.slice(0, 6)], col: [...g.attributes.iCol.array.slice(0, 8)], sa: [...g.attributes.iSa.array.slice(0, 6)], mw: [...m.matrixWorld.elements.slice(12, 15)], parent: m.parent?.name, gp: m.parent?.parent?.type, inScene: (() => { let o = m; while (o.parent) o = o.parent; return o.type; })(), layers: m.layers.mask, ro: m.renderOrder }; })() : null };`).catch((e) => String(e));
     console.log(`  ${p}: ${JSON.stringify(st)}`);
     check(`${p}: instances allocated (mesh.count > 0; not a pixel check)`, Array.isArray(st?.drawn) && st.drawn.some((n: number) => n > 0), st);   // a blank PNG with instances still passes
     console.log(`  ${p}: ${f} (${fs.statSync(f).size} bytes)`);

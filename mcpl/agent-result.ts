@@ -1,5 +1,5 @@
 import type { PublicPose } from "./body-state.ts";
-import { solidOff } from "../shared/protocol/simlayer.js";
+import { solidOff } from "../shared/protocol/sim-layer.js";
 import { recordComponents } from "../shared/protocol/view.js";
 
 /** An act's answer for its tool. `ok` is false when the call didn't do what it
@@ -24,12 +24,10 @@ export function offSwitches(entities: ReadonlyMap<string, any>, id: string): str
   for (let k: string | undefined = id, n = 0; k && n < 33; k = entities.get(k)?.parent?.to, n++) { if (out.includes(k)) break; if (entities.get(k)?.disabled === true) out.push(k); }
   return out;
 }
-export function noOwnCollider(e: any, a: { entities: ReadonlyMap<string, any>; mounts: ReadonlyMap<string, { to: string }> }): string | null {
+export function noOwnCollider(e: any, a: { entities: ReadonlyMap<string, any> }): string | null {
   if (switchedOff(a.entities, e.id)) return "it is switched off (disabled, itself or what it hangs under): no collider, not drawn";
   if (solidOffRecord(e)) return "its collision is off for bodies: walk-through";
   if (recordComponents(e).structure) return "it is a structure's anchor, hidden: bodies meet the structure's own walls and floors";
-  const m = a.mounts.get(e.id);
-  if (m) return `it rides [${m.to}]: mounted cargo has no collider of its own, it collides as its carrier`;
   return null;
 }
 export const bodyStructure = (e: any, entities: ReadonlyMap<string, any>): unknown =>

@@ -3,7 +3,7 @@
 // The real handlers.js and registry.js, with the door (edit/writes.js send), the replica and the person lookup stood in.
 // Mutation (must go red): in handlers.js /grant build the non-forever value as {role, can, until} alone again (I6), or
 // drop the `!role && !cur` refusal (I42).
-import '../fixtures/reach-frame-fixture.ts';   // stands in for the renderer cone handlers.js reaches (avatar.js, reachnet.js)
+import '../fixtures/reach-frame-fixture.ts';   // stands in for the renderer cone handlers.js reaches (avatar.js, reach-net.js)
 import { mock } from 'bun:test';
 import { fileURLToPath } from 'node:url';
 const noop = () => {};
@@ -13,15 +13,15 @@ const world: any = { c: {} };
 const modules: any = {
   'base.js': { CONFIG: { name: 'owner' }, bus: { on: noop, emit: noop }, report: noop },
   'render/capture.js': { captureFrame: noop },
-  'world.js': { entities: new Map(), avatarMounts: new Map(), bagOf: () => null, roleOf: noop, worldHasOwner: () => true },
+  'world.js': { entities: new Map(), avatarMounts: new Map(), componentMapOf: () => null, roleOf: noop, worldHasOwner: () => true },
   'net.js': { net: { myId: 'owner' }, identityOf: (n: string) => (n === 'wren' ? 'u-wren' : null), replica: { st: { entities: { '@world': world } }, active: true }, replicaActive: () => true,
     sendRequest: async () => answer, sendMod: noop, sendPuppet: noop, sendWorldFork: noop, sendWorldFound: noop, sendWorldReset: noop, requestDebug: noop, sendAnim: noop, sendDrag: noop },
   'player/remotes.js': { remotes: new Map() },
-  'player/controller.js': { myState: { pos: { x: 0, y: 0, z: 0 } }, setPosture: noop, standUp: noop, sitHere: noop, flightReport: () => '', flying: () => false, offGround: () => null, unstickMe: async () => ({ spot: null, ok: false }), respawnAsked: async () => ({ ok: false, refused: null }) },
-  'thingphysics.js': { punt: noop, grab: noop, put: noop, drop: noop, throwHeld: noop }, 'ui/chat.js': { logChat: (_w: string, t: string) => messages.push(t) },
-  'ui/ui.js': { toggleHelp: noop, flashHint: noop, toast: noop }, 'scenegraph.js': { sceneAttach: noop, sceneDetach: noop },
-  'player/consent.js': { setPushable: noop, pushable: () => false }, 'player/localbody.js': { trySitOn: noop, vacateSeat: noop }, 'player/mybody.js': { getMe: () => null },
-  'edit/writes.js': { send: async (req: any) => { sent.push(req); return { ok: true }; }, clientLevelFor: () => 'see' }, 'ui/stylepanel.js': { panelAlpha: () => 1, setPanelAlpha: noop },
+  'player/controller.js': { myState: { pos: { x: 0, y: 0, z: 0 } }, setPosture: noop, loopAnim: () => false, standUp: noop, sitHere: noop, flightReport: () => '', flying: () => false, offGround: () => null, unstickMe: async () => ({ spot: null, ok: false }), respawnAsked: async () => ({ ok: false, refused: null }) },
+  'hand-actions.js': { punt: noop, grab: noop, put: noop, drop: noop, throwHeld: noop }, 'ui/chat.js': { logChat: (_w: string, t: string) => messages.push(t) },
+  'ui/ui.js': { toggleHelp: noop, flashHint: noop, toast: noop }, 'scene-graph.js': { sceneAttach: noop, sceneDetach: noop },
+  'player/consent.js': { setPushable: noop, pushable: () => false }, 'player/local-body.js': { trySitOn: noop, vacateSeat: noop }, 'player/my-body.js': { getMe: () => null },
+  'edit/writes.js': { send: async (req: any) => { sent.push(req); return { ok: true }; }, clientLevelFor: () => 'see' }, 'ui/style-panel.js': { panelAlpha: () => 1, setPanelAlpha: noop },
 };
 for (const [name, exports] of Object.entries(modules)) mock.module(fileURLToPath(new URL('../../client/lib/' + name, import.meta.url)), () => exports as any);
 await import('../../client/lib/ui/commands/handlers.js');
@@ -81,7 +81,7 @@ check('/epoch still sends the physics-engine set the help teaches', sent.at(-1)?
   world.c = { 'role-defs': { basic: { name: 'Regular' } } };
   for (const w of ['members', 'visitors']) { await cmd('access', w);
     const m = messages.join(' ');
-    check(`/access ${w} sends nothing and teaches the four doors`, sent.length === 0 && new RegExp(`'${w}' isn't one of the doors`).test(m) && ['invite-only', 'watch', 'public', 'open'].every((d) => m.includes(`${d} (`)), m); }
+    check(`/access ${w} sends nothing and teaches the four access modes`, sent.length === 0 && new RegExp(`'${w}' isn't an access mode`).test(m) && ['invite-only', 'watch', 'public', 'open'].every((d) => m.includes(`${d} (`)), m); }
   const m = messages.join(' ');
   check('…naming the newcomer roles from the registry (a renamed basic role reads as its name)', /newcomers get the Regular role/.test(m) && /newcomers with an account get the Builder role; guests start with the Regular role/.test(m), m);
   await cmd('access', 'public');

@@ -32,7 +32,7 @@ if (process.env.__EIDO_TEST_CACHE_OFF !== '1') {
 
 const { WorldAgent } = await import("../../mcpl/agent.ts");
 const { tryUntil, pause } = await import("../gate/wait.ts");
-const { DRAG_SILENCE_MS } = await import("../../shared/protocol/physconst.js");
+const { DRAG_SILENCE_MS } = await import("../../shared/protocol/phys-const.js");
 
 const W = process.env.WORLD ?? `kd-${Math.random().toString(36).slice(2, 8)}`;   // WORLD: the door's own world (bot #318)
 console.log(`[knockdown] world ${W}${process.env.WORLD_URL ? ` at ${process.env.WORLD_URL}` : " (scratch sequencer)"}`);
@@ -65,6 +65,7 @@ function human(name: string): Promise<Human> {
       const m = JSON.parse(String(e.data));
       if (m.type === "error") errors.push(String(m.error));
       if (m.type === "frame") for (const [id, p] of Object.entries(m.poses ?? {}) as [string, any][]) if (Array.isArray(p?.p)) seen.set(id, p.p);
+      if (m.type === "snapshot") for (const o of m.present ?? []) { const q = o?.pose?.p; if (Array.isArray(q)) seen.set(o.id, q); }
       if (m.type === "snapshot") res({
         ws, send, errors,
         close: () => ws.close(),

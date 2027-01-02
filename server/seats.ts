@@ -1,13 +1,14 @@
 import { existsSync, readFileSync, writeFileSync, renameSync, appendFileSync, statSync, openSync, closeSync, writeSync, fsyncSync, fstatSync, unlinkSync, linkSync } from "node:fs";
 import { join } from "node:path";
-import { validateProfile, profileStatus } from "../shared/seatcore.js";
+import { validateProfile, profileStatus } from "../shared/seat-core.js";
 import { OPT_DIR, LIBRARY_DIR, PATCH_DIR } from "./config.ts";
+import { isExtrasLayout, libraryDiskPath } from "./extras-layout.ts";
 import { worlds } from "./world.ts";
 import { sha256Bytes } from "../shared/protocol/hash.js";
-import { atomicWrite } from "./fsutil.ts";
+import { atomicWrite } from "./fs-util.ts";
 import { syncFile, syncDir, mkdirDurable, readLogBytes } from "./durable.ts";
 import { avatarDefs } from "./defs.ts";
-import { resolveLibFile } from "./libfile.ts";
+import { resolveLibFile } from "./lib-file.ts";
 
 export const SEAT_POSE = "sitchair";
 export const CLIP_REL = "eidoverse/assets/animations/sitting_normal_chair.vrma";
@@ -58,7 +59,7 @@ export class SeatStore {
   private quarantined: string | null = null;
   private shaCache = new Map<string, { mtime: number; size: number; sha: string }>();
   private clipBases: string[];
-  private vrmDirs: string[];
+  private bases: string[];
   private fs: SeatFs;
   private lockFs: LockFs;
   private lockTimeoutMs: number;
@@ -69,8 +70,8 @@ export class SeatStore {
     this.file = join(this.dir, "profiles.json");
     this.logFile = join(this.dir, "profiles.log.jsonl");
     this.lockFile = join(this.dir, ".write-lock");
-    this.clipBases = [patchDir, optDir, libraryDir].filter(Boolean).map((d) => join(d!, CLIP_REL));
-    this.vrmDirs = [patchDir, optDir, libraryDir].filter(Boolean).map((d) => join(d!, "eidoverse/assets/vrms"));
+    this.bases = [patchDir, optDir, libraryDir].filter(Boolean) as string[];
+    this.clipBases = this.bases.map((d) => libraryDiskPath(d, CLIP_REL)).filter((p): p is string => !!p);
     this.fs = { writeFileSync, renameSync, appendFileSync, ...fsOverride };
     this.lockFs = { renameSync, linkSync, fsyncSync, ...lockFs };
     this.lockTimeoutMs = lockTimeoutMs;
@@ -316,7 +317,17 @@ export class SeatStore {
   rosterHas(name: string): boolean {
     const vrm = avatarDefs()[name]?.vrm;
     if (vrm && resolveLibFile(vrm)) return true;
-    return this.vrmDirs.some((d) => existsSync(join(d, `${name}.vrm`)) || existsSync(join(d, `${name}.glb`)));
+    return this.bases.some((d) => {
+      for (const ext of ["vrm", "glb"]) {
+        const legacy = libraryDiskPath(d, `eidoverse/assets/vrms/${name}.${ext}`);
+        if (legacy && existsSync(legacy)) return true;
+        if (isExtrasLayout(d)) {
+          const canon = libraryDiskPath(d, `assets/avatars/${name}.${ext}`);
+          if (canon && existsSync(canon)) return true;
+        }
+      }
+      return false;
+    });
   }
 
   judge(name: string, vrmPath: string): SeatVerdict {
@@ -348,7 +359,7 @@ export class SeatStore {
     const val = validateProfile(record);
     if (!val.ok) return { ok: false, status: 422, why: val.why };
     if (record.review && record.review.status !== "proposed")
-      return { ok: false, status: 403, why: "this door writes proposals only — countersign is an operator act" };
+      return { ok: false, status: 403, why: "this endpoint writes proposals only — countersign is an operator act" };
     return this.withLock(() => {
       if (confirm) {
         const c = confirm();

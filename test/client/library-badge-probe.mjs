@@ -4,6 +4,7 @@
 // chip's hover (title) lists every pass with its reason (a card with no chip, e.g. all passes pending, has no such list). Searches broadly so the page renders the server's real catalog, then
 // checks every card against the JSON the route returned for the same query.
 import { launchBrowser, ownedWorld, checker } from '../harness/probe-harness.mjs';
+import { SKY_GUARD } from '../harness/sky-guard.mjs';
 import { tryUntil, pause } from '../gate/wait.ts';
 import { beyondGpuNoise } from '../harness/gpu-noise.ts';
 const { check, done } = checker();
@@ -14,7 +15,7 @@ try {
   const pg = await page();
   const errs = []; pg.on('pageerror', (e) => errs.push(String(e)));
   // THE SKY GUARD, before any module reads localStorage: a cloudy sky bakes on the CPU in headless Chromium
-  await pg.addInitScript(() => { try { localStorage.setItem('ew-cloud-quality', 'off'); } catch {} });
+  await pg.addInitScript(SKY_GUARD);
   // the real catalog has no stale/deferred entries today — without these the ⚠ rule for them would pass on an
   // EMPTY measurement. Append synthetic entries (stale, deferred, pending, built, refused; not not-needed or unsupported) to the real response.
   const SYN = [
@@ -160,10 +161,11 @@ try {
   // the control: the card body's click reaches the handler, and that handler holds a ghost. The ghost is the real model's
   // load, whose time is the host's (4.8 s alone, 7.5 s at 6× CPU; over 15 s in a loaded 16-shard gate, 12-14): one deadline
   // sized for a load, not for a click
-  await pg.evaluate(() => document.querySelector('#sec-build .grid .card span').click());
+  // it holds one only for someone who may build (build.js holdGhost), so this guest wears a builder's rights for the click
+  await pg.evaluate(async () => { const { net } = await import('./lib/net.js'); globalThis.__guest = net.myRights; net.myRights = { role: 'builder', permissions: ['build', 'inspect'] }; document.querySelector('#sec-build .grid .card span').click(); });
   const bodyAsks = await placeAsks();
   const bodyClick = bodyAsks === 1 && !!(await pw('a click on the card body holds a ghost (the model loads first)', async () => (await import('./lib/edit/build.js')).hasGhost(), undefined, 90000));
-  await pg.evaluate(async () => (await import('./lib/edit/build.js')).cancelGhost());
+  await pg.evaluate(async () => { const b = await import('./lib/edit/build.js'); b.cancelGhost(); b.setBuildMode(false, { quiet: true }); (await import('./lib/net.js')).net.myRights = globalThis.__guest; });
   console.log('   chip clicks → placement?', JSON.stringify(chipClicks), '| card body → placement asks', bodyAsks, ', ghost?', bodyClick);
   check('a real click on the pill, a LOD/⚠ chip, or ↻ never starts a placement', Object.values(chipClicks).every((v) => v === false), chipClicks);
   check('…while a click on the card itself still does (the control)', bodyClick === true, bodyClick);
@@ -224,6 +226,33 @@ try {
   console.log('   opening cards:', JSON.stringify(r.opening));
   check('the OPENING (starter) cards carry the rank pill too', r.opening.length >= 6 && r.opening.every((c) => c.rank != null), r.opening);
   check('card tooltip = just the model name; the numbers are on the pill', r.cards.every((c) => c.cardTitle && !/perf|tris|GPU textures/.test(c.cardTitle)), r.cards.slice(0, 2).map((c) => c.cardTitle));
+  // files dropped on the page (edit/upload.js); this page is a guest, who can't build
+  const sent = [];
+  await pg.route('**/upload?**', async (route) => {
+    const name = new URL(route.request().url()).searchParams.get('name'); sent.push(name);
+    await route.fulfill(name === 'bad.glb' ? { status: 415, body: 'not a GLB container (glb/vrm)' } : { status: 200, contentType: 'application/json', body: JSON.stringify({ path: `store/${name}`, name }) });
+  });
+  const drag = (type, names) => pg.evaluate(([type, names]) => {
+    const dataTransfer = new DataTransfer(); for (const n of names) dataTransfer.items.add(new File(['x'], n));
+    document.body.dispatchEvent(new DragEvent(type, { dataTransfer, bubbles: true, cancelable: true }));
+    return !!document.querySelector('.drop-outline');
+  }, [type, names]);
+  const said = (re) => tryUntil(`a toast says ${re}`, () => pg.evaluate((s) => [...document.querySelectorAll('.toast')].map((t) => t.textContent).find((t) => new RegExp(s).test(t)) ?? null, re.source), { ms: 6000 });
+  await drag('dragstart', ['card.png']); const inside = await drag('dragover', ['card.png']); await drag('dragend', []);
+  const outside = await drag('dragover', ['chair.glb']);
+  check('a file over the page brings the outline; something dragged from inside the page does not', outside === true && inside === false, { outside, inside });
+  await drag('drop', ['chair.glb']);
+  const no = await said(/chair\.glb: you can't build/);
+  check('someone who can\'t build is told so before their model is sent, so nothing is left in the store', !!no && sent.length === 0, { no, sent });
+  await drag('drop', ['claude.vrm']);
+  const ask = await said(/already an avatar called "claude"/), before = [...sent];
+  await pg.evaluate(() => [...document.querySelectorAll('.toast-act')].find((b) => b.textContent === 'Replace it')?.click());
+  await tryUntil('the replacement is sent', () => sent.length > 0, { ms: 6000 });
+  check('an avatar whose name is taken is sent only once "Replace it" is pressed', !!ask && before.length === 0 && sent.join() === 'claude.vrm', { ask, before, sent });
+  await pg.evaluate(async () => { (await import('./lib/net.js')).net.myRights = { role: 'builder', permissions: ['build', 'inspect'], gen: false }; });
+  await drag('drop', ['bad.glb', 'one.glb', 'two.glb']);
+  const all = await said(/2 models uploaded/);
+  check('one file the server refuses doesn\'t stop the rest, and its row has the server\'s words', /✗ bad\.glb: not a GLB container[^]*✓ one\.glb[^]*✓ two\.glb/.test(all ?? ''), { all, sent });
   // windows-latest's headless WebGPU drops the device; three's error scopes then reject: dropped only once the page says its device is gone (gpu-noise.ts)
   const { real, gpuGone, dropped, note } = await beyondGpuNoise(errs, (x) => pg.evaluate(x)); gpuNote = note;
   check('no page errors (beyond headless GPU noise)', real.length === 0, JSON.stringify({ gpuGone, dropped, real: real.slice(0, 2) }));

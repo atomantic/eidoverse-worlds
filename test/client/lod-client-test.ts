@@ -50,8 +50,8 @@ plugin({
     // the realizer's cone (imported from realize/ as ../x.js) and the
     // governor's cone (imported from render/ as ./x.js or ../x.js) — state, scheduler,
     // policy, fold and the bus stay REAL, and so do models.js and governor.js
-    for (const f of ['^\\.\\./core\\.js$', '^\\.\\./assets\\.js$', '^\\.\\./colliders\\.js$', '^(\\.\\.?/)+(render/)?lightrig\\.js$', '^(\\.\\.?/)+(render/)?lightgizmo\\.js$', '^\\.\\./world\\.js$',
-      '^(\\.\\.?/)+(render/)?materials\\.js$', '^\\.\\.?/realize/emitters\\.js$', '^\\.\\.?/terrain\\.js$', '^(\\.\\.?/)+(render/)?frameloop\\.js$', '^(\\.\\.?/)+(player/)?remotes\\.js$']) {
+    for (const f of ['^\\.\\./core\\.js$', '^\\.\\./assets\\.js$', '^\\.\\./colliders\\.js$', '^(\\.\\.?/)+(render/)?light-rig\\.js$', '^(\\.\\.?/)+(render/)?light-gizmo\\.js$', '^\\.\\./world\\.js$',
+      '^(\\.\\.?/)+(render/)?materials\\.js$', '^\\.\\.?/realize/emitters\\.js$', '^\\.\\.?/terrain\\.js$', '^(\\.\\.?/)+(render/)?frame-loop\\.js$', '^(\\.\\.?/)+(player/)?remotes\\.js$']) {
       stubResolve(b, new RegExp(f), () => ({ path: STUB }));
     }
   },
@@ -67,10 +67,13 @@ const store = new Map<string, string>();
 const stub: any = await import('../stubs/lod-client-stub.mjs');
 const M: any = await import('../../client/lib/realize/models.js');
 const S: any = await import('../../client/lib/state.js');
-const { scratchWorld } = await import('../harness/scratchworld.ts');
+const { scratchWorld } = await import('../harness/scratch-world.ts');
 const { emptyView } = await import('../../shared/protocol/view.js');
 const { bus } = await import('../../client/lib/base.js');
-const { makeModelQuality, askFor, tierOf } = await import('../../client/lib/render/lod_policy.js');
+const { askFor, tierOf } = await import('../../client/lib/render/lod-policy.js');
+const { settings } = await import('../../client/lib/settings.js');
+const dial = (q: string) => settings.set('models.detail', q === 'auto' ? null : q);
+const lodShed = () => settings.source('models.detail') === 'tier' && settings.effective('models.detail') !== settings.get('models.detail');
 const { keyFromVersion, lodFromVersion, negotiate, withLod } = await import('../../shared/ktx2.js');
 const { LOD_RECIPE } = await import('../../server/store-variants.ts');
 const rig: any = await import('../../tools/assets/rig-load.mjs');
@@ -147,9 +150,9 @@ stub.camera.position.set(0, 0, 0);
 {
   const worldBefore = JSON.stringify(S.state.st);
   const farBefore = obj('far');
-  M.modelQuality.setQuality('full');
-  check('the dial persists in THIS browser (localStorage) and reads back on the next boot',
-    store.get('ew-model-quality') === 'full' && makeModelQuality(globalThis.localStorage).quality === 'full');
+  dial('full');
+  check('the dial persists in THIS browser (localStorage, settings.js models.detail) and reads back on the next boot',
+    JSON.parse(store.get('ew-settings') ?? '{}').set?.['models.detail'] === 'full');
   M.residencySweep(); await settle();
   const last = loadsOf('far').at(-1);
   check('"full detail" re-tiers far in place: a FULL load, the old lod proto released, the new object worn',
@@ -167,12 +170,12 @@ stub.camera.position.set(0, 0, 0);
   spawnAt('mid', 25);   // under "full": a full load, 25m inside the auto edge anyway
   await settle();
   check('mid (25m) joined full', obj('mid')?.userData.tierAsked === 'full');
-  M.modelQuality.setQuality('eco');
+  dial('eco');
   M.residencySweep(); await settle();
   check('"eco" halves the edge: mid (25m > 19.5m) re-tiers to LOD; near (5m) stays full — no dial reduces what you stand beside',
     obj('mid')?.userData.tierAsked === 'lod' && obj('mid')?.userData.tier === 'lod' && loadsOf('near').length === 1,
     JSON.stringify({ mid: obj('mid')?.userData.tierAsked, nearLoads: loadsOf('near').length }));
-  M.modelQuality.setQuality('auto');
+  dial('auto');
 }
 
 // ---- 3. a browser that cannot ask: the wire decides, and reports honestly (review point 2)
@@ -184,10 +187,10 @@ stub.camera.position.set(0, 0, 0);
   const l = loadsOf('nolod')[0];
   check('no transcoder: far placement loads FULL with NO lod= (and no ktx2=) on the wire', l?.tier === 'full' && l?.url === lib('nolod'), l?.url);
   check('…and is reported as never asked: tierAsked full, lodAsked unchanged', obj('nolod')?.userData.tierAsked === 'full' && res().lodAsked === askedBefore);
-  M.modelQuality.setQuality('eco');
+  dial('eco');
   for (let i = 0; i < 2; i++) { M.residencySweep(); await settle(); }
   check('even on "eco" it never re-asks: the policy sees no recipe where none can cross the wire', loadsOf('nolod').length === 1);
-  M.modelQuality.setQuality('auto');
+  dial('auto');
   stub.server.capable = true;
   stub.server.recipe = null;               // a sequencer that published no recipe
   spawnAt('norecipe', 70);
@@ -233,7 +236,6 @@ const sinceMark = (mark: number, id: string) => stub.colliderLog.slice(mark).fil
 }
 const deps: [string, (id: string) => void][] = [
   ['a body sits on it (avatarMounts)', (id) => stub.avatarMounts.set(`occupant-of-${id}`, { to: id })],
-  ['cargo is parented to it (parent.to)', (id) => { spawnAt(`cargo-${id}`, 10); door('set', { id: `cargo-${id}`, component: 'parent', value: { to: id } }); }],
   ['a part motion arrives (motion:<slot> {node})', (id) => door('set', { id, component: 'motion:door', value: { node: 'Door', type: 'pendulum', axis: [0, 1, 0], amp: 0.3, period: 2 } })],
   ['an edit hold begins (editHolds)', (id) => stub.editHolds.add(id)],
 ];
@@ -247,6 +249,34 @@ for (const [what, dep] of deps) {
     JSON.stringify({ same, asked: obj(id)?.userData.tierAsked, colliderOps: sinceMark(mark, id), refused: res().retiersRefused - refusedBefore }));
   check(`${what}: the refused clone is discarded (its meshes got three's object dispose) and the standing object is not`,
     lastClone(id) !== before && discarded(lastClone(id)) && untouched(before), JSON.stringify({ clone: disposals(lastClone(id)), standing: disposals(before) }));
+}
+{ // a thing that rides another, or carries one, changes level like any other, and neither moves on any frame of it
+  const at = (id: string) => { const o = obj(id); o.updateWorldMatrix(true, false); return o.matrixWorld.elements.slice(12, 15).map((x: number) => +x.toFixed(3)).join(); };
+  const id = 'carrier', rider = `rider-${id}`;
+  spawnAt(id, 70); spawnAt(rider, 70); door('set', { id, component: 'transform', value: { pos: [0, 0, 70], q: [0, Math.SQRT1_2, 0, Math.SQRT1_2], scale: 2 } });
+  door('set', { id: rider, component: 'parent', value: { to: id } }); door('set', { id: rider, component: 'transform', value: { pos: [1, 0.5, 0], q: [0, 0, 0, 1], scale: 1 } });
+  await settle(); drain();
+  const far = [obj(id), obj(rider)], rode = obj(rider)?.parent === far[0], t0 = [tracked.get(id), tracked.get(rider)] as any[]; for (const t of t0) t.retierAt = 0;
+  const lod = far.map((o: any) => o?.userData.tier).join(); M.setResidencyFocus(() => ({ x: 0, y: 0, z: 60 }));
+  const places = [at(id), at(rider)]; M.residencySweep(); await settle();
+  const between = [at(id), at(rider)]; drain(); const after = [at(id), at(rider)]; M.setResidencyFocus(() => null);
+  check('walked up to: a carrier and its rider both take the full model, the rider hangs on the new carrier, and neither stood anywhere else before or after the mount',
+    rode && lod === 'lod,lod' && obj(id) !== far[0] && obj(rider) !== far[1] && obj(id)?.userData.tier === 'full' && obj(rider)?.userData.tier === 'full' && obj(rider)?.parent === obj(id) && places.join(' ') === between.join(' ') && places.join(' ') === after.join(' '),
+    JSON.stringify({ rode, lod, now: [obj(id)?.userData.tier, obj(rider)?.userData.tier], hung: obj(rider)?.parent === obj(id), places, between, after }));
+}
+{ // what is out of range is one draw of solid boxes, at its place; a box that was shown stays until its model has landed or failed
+  const F = await import('../../client/lib/render/far-boxes.js'), box = () => stub.scene.children.find((o: any) => o.name === 'far boxes') as any, drawn = () => { F.tickFarBoxes(); return F.farBoxStats().drawn; };
+  const walkUp = (id: string) => door('set', { id, component: 'transform', value: { pos: [0, 0, 30] }, merge: true });
+  const told = stub.reports.length, had = drawn(); spawnAt('fb1', 300); spawnAt('fb2', 310); await settle(); const out = drawn();
+  const at = Array.from({ length: box().count }, (_, i) => box().instanceMatrix.array[i * 16 + 14].toFixed(1));
+  door('set', { id: 'fb2', component: 'hidden', value: true }); const hid = drawn();
+  check('far boxes: two things out of range are two more solid boxes of one draw, where they stand, and a hidden one is not drawn',
+    out === had + 2 && at.includes('300.0') && at.includes('310.0') && hid === had + 1 && !box().material.transparent, JSON.stringify({ had, out, at, hid }));
+  stub.setHold(true); walkUp('fb1'); M.residencySweep(); await settle(); M.residencySweep(); const coming = drawn(), stands = obj('fb1')?.userData.placeholder;
+  for (const x of stub.held.splice(0)) x.release(); await settle(); const landed = drawn(); drain();
+  spawnAt('fb3', 300); await settle(); walkUp('fb3'); M.residencySweep(); await settle(); const before = drawn(); for (const x of stub.held.splice(0)) x.fail(); await settle(); const failed = drawn(); stub.setHold(false); stub.reports.splice(told);   // the failure it was given
+  check('far boxes: walked up to, the box stays while the model is on its way, and is gone when it has landed, or failed',
+    stands === true && coming === had + 1 && landed === had && before === had + 1 && failed === had && obj('fb3')?.userData.placeholder === true, JSON.stringify({ had, stands, coming, landed, before, failed }));
 }
 check('no realizer error was reported through the whole realizer half', stub.reports.length === 0,
   stub.reports.map((r: any) => `${r.where}: ${r.e?.message ?? r.e}`).join(' | '));
@@ -398,8 +428,8 @@ console.log('\n  same-tier keeps — shared libs, in-flight interleavings, the p
   // R7: the dial path with a kept object: "full detail" then "auto" at distance
   spawnAt('dl', 70, false); await settle(); drain();
   const D0 = obj('dl'); const dn = loadsOf('dl').length;
-  M.modelQuality.setQuality('full'); for (const id of ['dl']) cool(id); await beat(); drain();
-  M.modelQuality.setQuality('auto'); cool('dl'); await beat(); drain();
+  dial('full'); for (const id of ['dl']) cool(id); await beat(); drain();
+  dial('auto'); cool('dl'); await beat(); drain();
   for (let i = 0; i < 3; i++) await beat();
   check('R7 dial full → auto at 70m: two asks (full, lod), same object throughout, collider kept, then quiet',
     obj('dl') === D0 && loadsOf('dl').length === dn + 2 && ud('dl')?.tierAsked === 'lod' && stub.colliders.get('dl')?.obj === D0, JSON.stringify({ loads: loadsOf('dl').length - dn, ud: ud('dl') }));
@@ -438,7 +468,15 @@ console.log('\n  same-tier keeps — shared libs, in-flight interleavings, the p
   // _phMat per walk-away/walk-back of the loft, live)
   spawnAt('pa', 400); await settle();   // far: a reservation with a sized stand-in, nothing loading
   const PA0 = watch(obj('pa'));
-  check('R9 setup: a far join stands a placeholder in', PA0?.userData.placeholder === true && untouched(PA0), JSON.stringify(PA0?.userData));
+  const phMeshes: any[] = []; PA0?.traverse((m: any) => { if (m.isMesh) phMeshes.push(m); });
+  check('R9 setup: a far join stands a visible placeholder in (far stand-in stays visible)', PA0?.userData.placeholder === true && untouched(PA0) && phMeshes.length > 0 && phMeshes.every((m) => m.visible === true), JSON.stringify({ ud: PA0?.userData, vis: phMeshes.map((m) => m.visible) }));
+  // while a near model is still loading in range, its placeholder mesh stays hidden (no grey loading box)
+  stub.setHold(true);
+  spawnAt('near-load', 5);
+  const NL0 = obj('near-load');
+  const nlMeshes: any[] = []; NL0?.traverse((m: any) => { if (m.isMesh) nlMeshes.push(m); });
+  check('R9 setup (near loading): in-range loading placeholder hides its grey box', NL0?.userData.placeholder === true && nlMeshes.length > 0 && nlMeshes.every((m) => m.visible === false), JSON.stringify({ ud: NL0?.userData, vis: nlMeshes.map((m) => m.visible) }));
+  for (const x of stub.held.splice(0)) x.release(); stub.setHold(false); await settle();
   place('pa', 5); await beat(); drain();
   check('R9a promote: the model that lands discards the stand-in it replaces', obj('pa') !== PA0 && !obj('pa')?.userData.placeholder && discarded(PA0), JSON.stringify(disposals(PA0)));
   const PA1 = obj('pa'); place('pa', 400); await beat();
@@ -447,6 +485,20 @@ console.log('\n  same-tier keeps — shared libs, in-flight interleavings, the p
   place('pa', 5);
   await beat(); drain();
   check('R9b\' …on the promote', !obj('pa')?.userData.placeholder && discarded(PA2), JSON.stringify(disposals(PA2)));
+  // a material component (the real realize/material-draft.js): it leaves a stand-in alone, whose box the realizer finds by what it wears (its load failing threw); and
+  // taken off while the model it dressed is still on its way, it is off when the model lands
+  { const D: any = await import('../../client/lib/realize/material-draft.js'), wearing = (o: any) => { let m: any = null; o?.traverse((n: any) => { if (n.isMesh && !m) m = n.material; }); return m; };
+    (globalThis as any).requestAnimationFrame ??= (f: any) => setImmediate(f); D.initMaterialOverrides();
+    const paint = (id: string) => door('set', { id, component: 'hesperus/material', value: { color: 0xff0000 } });
+    spawnAt('dressed', 400); await settle(); const was = wearing(obj('dressed')); paint('dressed'); await settle(); const now = wearing(obj('dressed'));
+    let threw = ''; try { await beat(); } catch (e: any) { threw = String(e.message); }
+    check('R9f a stand-in keeps its own look under a material component, and the realizer still finds its box', !!was && now === was && !threw, JSON.stringify({ kept: now === was, threw }));
+    let go: any; stub.setPreparing(new Promise((r) => { go = r; }));
+    place('dressed', 5); await beat(); const ahead = wearing(lastClone('dressed'))?.color.getHex();
+    door('delete', { id: 'dressed', component: 'hesperus/material' }); await settle(); stub.setPreparing(null); go(); await settle(); await settle();
+    check('R9g a material taken off while its model is on its way is off when it lands (it was dressed ahead)', ahead === 0xff0000 && !obj('dressed')?.userData.placeholder && wearing(obj('dressed'))?.color.getHex() === 0xffffff,
+      JSON.stringify({ ahead, landed: !obj('dressed')?.userData.placeholder, now: wearing(obj('dressed'))?.color.getHex() }));
+    door('delete', { id: 'dressed' }); await settle(); drain(); }
   spawnAt('pr', 400); await settle();
   const PR0 = watch(obj('pr'));
   door('delete', { id: 'pr' }); await settle();
@@ -474,46 +526,53 @@ console.log('\n  entry points — the governor lever and the dial callback\n');
 {
   const G: any = await import('../../client/lib/render/governor.js');   // real, over the same stub cone: every lever below "lod" answers "nothing to shed"
   const GN: any = await import('../../client/lib/ui/graphics-notice.js');
-  M.modelQuality.setQuality('auto');
+  const cut = () => GN.simplifiedCuts().some((c: any) => c.id === 'gov:lod');
+  dial('auto');
+  // a model-detail change while the lever is shed (the cold read's repro): the cut follows the row, not the lever
+  { dial('auto'); drain();
+    for (let i = 0; i < 200; i++) G.governPerformance(12);
+    const chipped = cut() && lodShed();
+    dial('balanced'); dial('auto');
+    for (let i = 0; i < 600; i++) G.governPerformance(60);
+    check('model detail set and unset mid-shed: once the frame rate is back, the simplified cut is gone',
+      chipped && !cut() && !lodShed(), JSON.stringify({ chipped, cuts: GN.simplifiedCuts(), shed: lodShed() })); }
+  // a tier change while the lever is shed: the shed ends, and its cut with it, even where the new tier's default is eco too
+  { drain();
+    for (let i = 0; i < 200 && !lodShed(); i++) G.governPerformance(12);
+    const chipped = cut() && settings.effective('models.detail') === 'eco';
+    settings.set('tier', 'low');
+    check('shed to eco at medium, then the tier goes low: the shed is over and its cut clears',
+      chipped && !lodShed() && !cut(), JSON.stringify({ chipped, cuts: GN.simplifiedCuts(), shed: lodShed() }));
+    settings.set('tier', null); drain(); }
   spawnAt('gov', 25); await settle();                          // inside the auto edge (39m) — full
   drain();
   check('gov (25m) joined full under "auto"', obj('gov')?.userData.tierAsked === 'full');
   const toastsBefore = stub.toasts.length;
-  const hist = () => G.governorDebug().history as string[];
+  const hist = () => G.governorDebug().history as string[];   // capped at 60 entries, full by now: rows read the shed itself
   let windows = 0;
-  while (!hist().some((h) => h.startsWith('− lod')) && windows++ < 4) for (let i = 0; i < 4; i++) G.governPerformance(12);
+  while (!lodShed() && windows++ < 4) for (let i = 0; i < 4; i++) G.governPerformance(12);
   const cutsShed = GN.simplifiedCuts();
   const noticeShed = GN.graphicsNotice();
   check('slow seconds with nothing else to shed: the ladder reaches "lod" — the session dial sheds, and reports to the general simplified chip (no toast)',
-    M.modelQuality.shed === true && hist().some((h) => h.startsWith('− lod'))
+    lodShed()
       && cutsShed.some((c: any) => c.id === 'gov:lod') && noticeShed?.label === 'shaders simplified' && stub.toasts.length === toastsBefore,
-    JSON.stringify({ shed: M.modelQuality.shed, hist: hist().slice(-3), cuts: cutsShed, toasts: stub.toasts.slice(-1) }));
+    JSON.stringify({ shed: lodShed(), hist: hist().slice(-3), cuts: cutsShed, toasts: stub.toasts.slice(-1) }));
   M.residencySweep(); await settle(); drain();   // drained: the governor's grace holds while a promote tail is pending
   check('…and it CROSSES into the realizer: gov (25m > the halved 19.5m edge) re-tiers to lod on the next beat',
     obj('gov')?.userData.tierAsked === 'lod' && obj('gov')?.userData.tier === 'lod', JSON.stringify(obj('gov')?.userData));
   windows = 0;
-  while (M.modelQuality.shed && windows++ < 4) for (let i = 0; i < 6; i++) G.governPerformance(60);
+  while (lodShed() && windows++ < 4) for (let i = 0; i < 6; i++) G.governPerformance(60);
   check('smooth seconds: "lod" restores SILENTLY — the dial is off, no toast, and the simplified cut clears',
-    !M.modelQuality.shed && hist().some((h) => h.startsWith('+ lod')) && stub.toasts.length === toastsBefore && !GN.simplifiedCuts().some((c: any) => c.id === 'gov:lod'),
-    JSON.stringify({ shed: M.modelQuality.shed, hist: hist().slice(-3), cuts: GN.simplifiedCuts() }));
-  M.modelQuality.setQuality('full');
+    !lodShed() && stub.toasts.length === toastsBefore && !GN.simplifiedCuts().some((c: any) => c.id === 'gov:lod'),
+    JSON.stringify({ shed: lodShed(), hist: hist().slice(-3), cuts: GN.simplifiedCuts() }));
+  dial('full');
   drain();
-  const histLen = hist().length;
-  for (let i = 0; i < 4; i++) G.governPerformance(12);
-  check('the resident\'s "full detail" is never overridden: under load the lever declines and the ladder passes it by',
-    M.modelQuality.shed === false && !hist().slice(histLen).some((h) => h.startsWith('− lod')), JSON.stringify(hist().slice(histLen)));
-  M.modelQuality.setQuality('auto');
+  for (let i = 0; i < 12; i++) G.governPerformance(12);
+  const underFull = settings.effective('models.detail');
+  dial('auto');
+  check('the resident\'s "full detail" is never overridden: under load the lever declines, so clearing it finds no shed held underneath',
+    underFull === 'full' && !lodShed() && !cut(), JSON.stringify({ underFull, shed: lodShed(), cuts: GN.simplifiedCuts() }));
 
-  // the dial's callback — skypanel.js binds it to the models⚙ row and shows what it returns
-  const hintEco = M.dialModelQuality('eco');
-  check('the row\'s callback sets and persists the dial and says it is yours only',
-    M.modelQuality.quality === 'eco' && store.get('ew-model-quality') === 'eco' && hintEco === 'models: eco (yours only)', hintEco);
-  stub.server.recipe = null;
-  const hintNone = M.dialModelQuality('auto');
-  check('…and where no reduced tier can be asked from this browser, the hint says so', /cannot be asked/.test(hintNone) && M.modelQuality.quality === 'auto', hintNone);
-  stub.server.recipe = REC;
-  const hintUnknown = M.dialModelQuality('ultra');
-  check('an unknown level is refused; the dial stands', M.modelQuality.quality === 'auto' && hintUnknown.startsWith('models: auto'), hintUnknown);
 }
 
 // ============================================================================
@@ -676,6 +735,22 @@ try {
       && !keyless.fetched?.some((u: string) => u.includes('=')), keyless.error ?? JSON.stringify(keyless));
   }
 } finally { await C.stop(); }
+
+// ---- 7. short of graphics memory (last: it lasts for the visit)
+{
+  const { simplifiedCuts } = await import('../../client/lib/ui/graphics-notice.js') as any;
+  dial('auto'); spawnAt('squeezed', 25); await settle(); drain();
+  const before = obj('squeezed')?.userData.tierAsked, now = Date.now;
+  let ahead = 0; Date.now = () => now() + ahead;
+  const beats: string[] = [];
+  try {
+    // memory as it goes: short, eased by the simpler models, then whatever is loaded next
+    for (const p of [0.9, 0.5, 0.5, 0.9, 0.5]) { stub.setPressure(p); ahead += 6000; M.residencySweep(); await settle(); drain(); beats.push(obj('squeezed')?.userData.tierAsked); }
+  } finally { Date.now = now; stub.setPressure(0); }
+  check('short of graphics memory, a thing further off turns simpler, is loaded once and not over and over, and the page says so',
+    before === 'full' && beats.every((t) => t === 'lod') && loadsOf('squeezed').length === 2 && simplifiedCuts().some((c: any) => c.id === 'memory'),
+    JSON.stringify({ before, beats, loads: loadsOf('squeezed').length, cuts: simplifiedCuts() }));
+}
 
 console.log(failures ? `\n\x1b[31m${failures} failed\x1b[0m` : '\n\x1b[32m0 failed\x1b[0m');
 process.exit(failures ? 1 : 0);

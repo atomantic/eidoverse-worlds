@@ -6,8 +6,8 @@
 import { generateKeyPairSync, sign } from "node:crypto";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { scratchSequencer, scratchState, startDoor, startServer } from "../harness/harness.ts";
-import { openLive } from "../../server/livehost.ts";
+import { scratchSequencer, scratchState, startMcpl, startServer } from "../harness/harness.ts";
+import { openLive } from "../../server/live-host.ts";
 import { until } from "../gate/wait.ts";
 import { suite } from "../gate/suite.ts";
 
@@ -45,7 +45,7 @@ const statePath = join(h.SCRATCH, "state.json");
 writeFileSync(statePath, JSON.stringify({ "visitor-guest": 1, __seq: { "commons:legacy-bot": 42000, "annex:legacy-bot": 7000 } }));
 const examplePath = join(h.SCRATCH, "tokens.example.json");
 writeFileSync(examplePath, "{}");
-const startedDoor = await startDoor({
+const startedDoor = await startMcpl({
   ...process.env, ...authEnv, MCPL_INSTANCE_NONCE: h.NONCE,
   WORLD_URL: h.BASE.replace("http", "ws") + "/ws", WORLD_TOKEN: "", EIDO_MEDIA_PORT: "0",
   MCPL_TOKENS: tokenPath, MCPL_TOKENS_EXAMPLE: examplePath, MCPL_STATE: statePath,
@@ -131,7 +131,7 @@ try {
   await artie.say("legacy-name-marker");
   const legacy = await listener.message("legacy-name-marker");
   check("speech carries the admitted credential's display name", legacy.author.name === "Artie (kube)");
-  check("rendered speech retains the id prefix", legacy.content[0].text === "artie-kube: legacy-name-marker");
+  check("rendered speech retains the id prefix", legacy.content[0].text === "⟨artie-kube⟩: «legacy-name-marker»");
 
   await listener.say("@Visitor timestamp-short-marker");
   await listener.say("@Visitor (guest) timestamp-full-marker");
@@ -165,6 +165,26 @@ try {
   await listener.message("history-name-marker");
   const history = await listener.request("channels/open", { channelId: "world:annex", history: { limit: 100 } });
   check("history carries aid1 author names", history.history.find((m: any) => m.content[0].text.includes("history-name-marker"))?.author.name === "Visitor (guest)");
+
+  // hide: nothing a hidden person says reaches or wakes this agent, across a reconnect, until it unhides them
+  const actText = async (args: any) => (await listener.tool("act", args)).content[0].text as string;
+  await actText({ verb: "block", args: { who: "artie-kube" } });
+  await artie.say("@Listener hidden-marker-1"); await visitor.say("visible-marker-1"); await listener.message("visible-marker-1");
+  const readBack = JSON.stringify([await listener.tool("catch_up", { since: 0 }), await listener.tool("look", {}), await listener.tool("world_history", { limit: 50 })]);
+  await listener.tool("activity", { wake_on_name: false });
+  await listener.close(); listener = await new Host("listener-token", "annex").init();
+  await artie.say("@Listener hidden-marker-2"); await visitor.say("visible-marker-2"); await listener.message("visible-marker-2");
+  check("a hidden agent's mention doesn't reach me live, in catch_up, look or world_history, nor after I reconnect (the control: someone else's does)",
+    !listener.find("hidden-marker") && !readBack.includes("hidden-marker") && readBack.includes("visible-marker-1"), readBack.slice(0, 1500));
+  check("…look still lists them, as blocked by me", /artie-kube[^\n]*blocked by you/.test((await listener.tool("look", {})).content[0].text));
+  await visitor.say("a Listener bare-marker-1"); const quiet = await listener.message("bare-marker-1");
+  await listener.tool("activity", { wake_on_name: true });
+  await visitor.say("a Listener bare-marker-2"); const woken = await listener.message("bare-marker-2");
+  check("wake_on_name: false is kept across a reconnect: my bare name is heard and doesn't wake me; on again, it does", !quiet.metadata?.mentioned && woken.metadata?.mentioned === true, { quiet, woken });
+  await actText({ verb: "unblock", args: { who: "artie-kube" } });
+  await artie.say("@Listener unhidden-marker");
+  check("…unhidden, their mention wakes me again", (await listener.message("unhidden-marker")).metadata.mentioned);
+  check("…and the world's log and the hidden person heard nothing of it", !/hide|block|consent/.test(JSON.stringify(await artie.tool("world_history", { limit: 100, kinds: ["request", "say", "change"] }))) && !artie.find("blocked by"));
 
   await visitor.close();
   await listener.say("@Visitor sequence-short-marker");
@@ -228,7 +248,7 @@ try {
     WORLDS_DIR: join(h.SCRATCH, "worlds"), RELAY_STATE_DIR: h.SCRATCH,
   }, h.SCRATCH, { from: h.PORT + 20, tag: "sequencer2" });
   h.track(srv2.proc);
-  const door2 = await startDoor({
+  const door2 = await startMcpl({
     ...process.env, ...authEnv, MCPL_INSTANCE_NONCE: srv2.nonce,
     WORLD_URL: `ws://127.0.0.1:${srv2.port}/ws`, WORLD_TOKEN: "", EIDO_MEDIA_PORT: "0",
     MCPL_TOKENS: tokenPath, MCPL_TOKENS_EXAMPLE: examplePath, MCPL_STATE: statePath,

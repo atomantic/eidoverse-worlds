@@ -2,9 +2,9 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { PNG } from "pngjs";
 import { OPT_DIR } from "./config.ts";
-import { decodeGrid, encodeGrid, setGridLoader, MAX_GRID, shapeParams, shapingOf } from "../shared/terrainshape.js";
-import { terrainParams, makeHeightField } from "../shared/terrainmath.js";
-import { windowLimiter } from "./ratewindow.ts";
+import { decodeGrid, encodeGrid, setGridLoader, MAX_GRID, shapeParams, shapingOf } from "../shared/terrain-shape.js";
+import { terrainParams, makeHeightField } from "../shared/terrain-math.js";
+import { windowLimiter } from "./rate-window.ts";
 import { storeNew, mkdirDurable } from "./durable.ts";
 
 const GRID_REF = /^store\/heightmaps\/[0-9a-f]{16}\.json$/;
@@ -18,7 +18,7 @@ setGridLoader((ref: string) => {
 export type HeightmapMeta = { min: number; max: number; size: number; world?: string };
 const META_KEY = "eidoverse-terrain";
 
-// ---- PNG chunk plumbing (pngjs reads and writes pixels, not text chunks) ----
+// PNG chunk plumbing: pngjs reads and writes pixels, not text chunks.
 const CRC = (() => {
   const t = new Uint32Array(256);
   for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; }
@@ -57,7 +57,6 @@ function readTextChunk(png: Uint8Array, key: string): string | null {
   return null;
 }
 
-/** Decode an uploaded PNG into a grid, and store both. */
 export function ingestHeightmap(body: Uint8Array, hash: string):
     { grid: string; png: string; w: number; h: number; bits: number; meta: HeightmapMeta | null } | { error: string; status: number } {
   if (body.length < 24 || String.fromCharCode(...body.subarray(12, 16)) !== "IHDR")

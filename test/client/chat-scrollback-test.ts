@@ -45,7 +45,7 @@ GlobalRegistrator.register();
 
 const { setLog, setFloored, holdNext, failNext, release, inFlight, requests } = await import("../stubs/chat-history-stub.mjs");
 const { frameStub } = await import("../stubs/chat-frames-stub.mjs");
-const { hear } = await import("../../shared/chatwindow.js");
+const { hear } = await import("../../shared/chat-window.js");
 const { tryUntil } = await import("../gate/wait.ts");
 
 const S = suite("chat-scrollback");
@@ -116,6 +116,27 @@ const day: any[] = [];
   for (let i = 0; i < 177; i++) speak(["cairn", "mythos", "apricot"][i % 3]);
 }
 const all = day.map((e) => e.args.text);
+
+console.log("someone hidden, in scrollback");
+{
+  const { bus } = await import("../stubs/chat-base-stub.mjs") as any;
+  const H = await import("../../client/lib/hidden.js") as any;
+  const { logChat, logEl } = await freshChat();
+  // the history says who spoke by identity: `old-name` is what the hidden person was called when hidden
+  const lines = Array.from({ length: 45 }, (_, i) => ({ ...say(i + 1, i < 41 ? "new-name" : "cairn", i), by: i < 41 ? "u-pest" : "u-cairn" }));
+  setLog(lines);
+  logChat("new-name", "#99", "", { seq: 99, ts: 99 });
+  H.setHidden("u-pest", "hide", true, "old-name"); H.useIdentities((n: string) => (n === "new-name" ? "u-pest" : null)); bus.emit("hidden");
+  const row99 = rowsOf(logEl)[0].classList.contains("filtered");
+  await scrollToTop(logEl);
+  const visible = () => rowsOf(logEl).filter((c) => !c.classList.contains("filtered")).map((c) => c.querySelector(".body")?.textContent);
+  check("a hidden person's lines go from the chat, stay out of its history whatever they are called now, and a page of nothing else doesn't end the walk",
+    row99 && JSON.stringify(visible()) === JSON.stringify(["#42", "#43", "#44", "#45"]) && logEl.textContent!.includes("beginning of this world"), visible());
+  H.setHidden("u-pest", "hide", false, "old-name"); bus.emit("hidden");
+  await scrollToTop(logEl);
+  check("…and unhidden, what they said is there to read again", visible().includes("#99") && visible().includes("#1"), visible().slice(0, 5));
+  H.useIdentities(() => null);
+}
 
 console.log("scrollback over a fair-trimmed window");
 {
@@ -733,7 +754,7 @@ console.log("a trim that takes the end marker alone opens the walk where it stan
 
 console.log("#546 Model A: client-held local transcript survives revisit/floor, pages older local entries, and isolates by (worldId, actorId)");
 {
-  const { createMemoryChatLogStore, createChatLogStore } = await import("../../client/lib/ui/chatlog-store.js");
+  const { createMemoryChatLogStore, createChatLogStore } = await import("../../client/lib/ui/chat-log-store.js");
   const store = createMemoryChatLogStore({ maxPerBucket: 100 });
   const W1 = "sha256:world-one", W2 = "sha256:world-reset", A1 = "u-aaaaaaaaaaaaaaaaaaaa", A2 = "u-bbbbbbbbbbbbbbbbbbbb";
   const t0 = Date.now() - 120_000;
@@ -973,6 +994,28 @@ console.log("#546 Model A: client-held local transcript survives revisit/floor, 
     check("546 purgeLocalSays scrubs redacted seq from both active DOM and local store",
       domAfter.length === 1 && domAfter[0] === "keep-me" && storeAfter.join(",") === "1000",
       { domAfter, storeAfter });
+
+    // C-0b: lang survives live logChat, local store reload, and insertHistorical; untagged stays empty
+    const lStore = createMemoryChatLogStore({ maxPerBucket: 20 });
+    const c1 = await freshChat();
+    c1.setLocalChatStore(lStore);
+    c1.noteHistoryContext({ total: 0, shown: 0, floored: true, worldId: W1, actorId: A1 });
+    await c1.waitForLocalChat();
+    c1.logChat("cairn", "こんにちは", "", { seq: 10, ts: t0 + 10, lang: "ja" });
+    c1.logChat("cairn", "plain line", "", { seq: 11, ts: t0 + 11 });
+    await c1.waitForLocalChat();
+    const liveLangs = [...c1.logEl.querySelectorAll(".body")].map((b: any) => b.lang);
+    const saved = (await lStore.readPage(W1, A1, { limit: 10 })).entries;
+    const c2 = await freshChat();
+    c2.setLocalChatStore(lStore);
+    c2.noteHistoryContext({ total: 0, shown: 0, floored: true, worldId: W1, actorId: A1 });
+    await c2.waitForLocalChat();
+    const histLangs = [...c2.logEl.querySelectorAll(".body")].map((b: any) => b.lang);
+    check("C-0b lang survives live logChat, local store persistence, and historical reload; untagged stays empty",
+      liveLangs.join("|") === "ja|"
+      && saved[0]?.args?.lang === "ja" && !("lang" in (saved[1]?.args ?? {}))
+      && histLangs.join("|") === "ja|",
+      { liveLangs, saved, histLangs });
   }
 }
 

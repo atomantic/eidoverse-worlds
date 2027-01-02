@@ -1,4 +1,6 @@
 import { shown } from './shown.js';
+import { quoted } from './text.js';
+import { nameShown } from './protocol/names.js';
 
 export const CAPTIONS_MAX_LINES = 20;
 export const CAPTION_TEXT_MAX = 240;
@@ -64,12 +66,9 @@ export function normalizeCaptionArgs(a) {
   return { ok: true, args };
 }
 
-/** Why the folded bag refuses these (already normalized, server-stamped)
- *  args, or null. Lives HERE, before append, so a refusal never becomes
- *  history: a superseded leg (a lower generation than the one that wrote
- *  the bag), a duplicate or old `n` in the bag's session, or an `end` for a
- *  session that is not the current one. `gen` is the server's stamp
- *  (server/requestwire.ts); entries that predate it read as generation 0. */
+/** Pre-append refusal reason for normalized, server-stamped caption args, or null.
+ *  Rejects superseded legs (`gen` < bag's `gen`, where legacy entries read as 0), duplicate/out-of-order `n`,
+ *  or `end` for a non-current session. */
 export function captionRefusal(bag, args) {
   const cur = bag && typeof bag === 'object' ? bag : null;
   if (!cur) return args.end ? `"${args.id}" has no captions to end, so it's already quiet` : null;
@@ -141,6 +140,8 @@ export function clock(seconds) {
   return h ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
 }
 
+const lineWords = (c) => `${c.speaker ? `${nameShown(c.speaker)}: ` : ''}${quoted(c.text, CAPTION_TEXT_MAX)}`;
+
 /** The one line look() carries: what is showing, where in it, and the last
  *  thing it said. Never a claim about pixels or sound — only what the
  *  captioner wrote down. */
@@ -148,10 +149,10 @@ export function describeCaptions(data) {
   const n = normalizeCaptions(data);
   if (!n.ok) return 'a screen (malformed captions declaration)';
   const { captions } = n;
-  const showing = captions.title ? `showing ${captions.title}` : 'showing something uncaptioned by title';
+  const showing = captions.title ? `showing ${quoted(captions.title, CAPTIONS_TITLE_MAX)}` : 'showing something uncaptioned by title';
   const last = captions.window[captions.window.length - 1];
   if (!last) return `a screen, ${showing}, nothing captioned yet`;
-  const line = last.speaker ? `${last.speaker}: ${last.text}` : last.text;
+  const line = lineWords(last);
   return `a screen, ${showing}, ${clock(captions.mediaTime ?? last.t1)}, last line: ${line}`;
 }
 
@@ -165,5 +166,5 @@ export function captionsDetail(data, lines = CAPTIONS_MAX_LINES, earlier = []) {
   if (!n.ok) return [];
   const before = (Array.isArray(earlier) ? earlier : []).flatMap((b) => { const m = normalizeCaptions(b); return m.ok && m.captions.session === n.captions.session ? m.captions.window : []; });
   const k = Math.max(0, lines), all = [...before, ...n.captions.window], w = k ? all.slice(-k) : [];   // slice(-0) is slice(0): zero lines is none (#258)
-  return w.map((c) => `[${clock(c.t0)}–${clock(c.t1)}] ${c.speaker ? `${c.speaker}: ` : ''}${c.text}`);
+  return w.map((c) => `[${clock(c.t0)}–${clock(c.t1)}] ${lineWords(c)}`);
 }

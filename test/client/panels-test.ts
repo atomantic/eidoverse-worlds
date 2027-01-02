@@ -12,6 +12,7 @@
 // on a drag, soft limits, disabled and driven rows, resolveDelta(Each), and a
 // rebuild held while a field of the panel has focus.
 
+import { pause } from "../gate/wait.ts";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 GlobalRegistrator.register();
 
@@ -19,8 +20,8 @@ GlobalRegistrator.register();
 (Element.prototype as any).setPointerCapture = function (id: number) { (this as any).__cap = id; };
 (Element.prototype as any).releasePointerCapture = function (id: number) { (this as any).__cap = undefined; };
 
-const P = await import("../../client/lib/edit/fieldpanels.js");
-const { parseEntry, shapeKey, renderDOM, makeSchemaFrame, resolveDelta, getScrubFeel, setScrubFeel, scrubTravel } = await import("../../client/lib/edit/fieldpanels.js");
+const P = await import("../../client/lib/edit/field-panels.js");
+const { parseEntry, shapeKey, renderDOM, makeSchemaFrame, resolveDelta, getScrubFeel, setScrubFeel, scrubTravel } = await import("../../client/lib/edit/field-panels.js");
 
 let pass = 0, fail = 0;
 const check = (name: string, ok: boolean, detail = "") => {
@@ -239,9 +240,21 @@ console.log("\nsoft limit bounds the drag, typing passes both bounds (the door j
   inp.value = "50"; inp.dispatchEvent(new Event("change"));
   check("typing exceeds the soft max", inp.value === "50", inp.value);
   inp.value = "-5"; inp.dispatchEvent(new Event("change"));
-  // typed is written AS TYPED, past either bound (edit/fieldpanels.js sendTyped): the door's own check refuses an out-of-range edit
+  // typed is written AS TYPED, past either bound (edit/field-panels.js sendTyped): the door's own check refuses an out-of-range edit
   // and says why (editor-range-test), so the panel clamps nothing (#260 r3 I256)
   check("…and past the hard min too: typed is as typed (the door refuses and says why)", inp.value === "-5", inp.value);
+}
+
+console.log("\na stored value outside the soft range isn't snapped into it by the first pixel of a drag (cold read: glow strength 0.3 under a 0.8 floor):");
+{
+  const host = document.createElement("div");
+  const calls: any[] = [];
+  renderDOM(host, [{ t: "num", k: "g", value: 0.3, step: 0.05, dp: 2, min: 0, max: 2, softMin: 0.8, softMax: 1.25 }], (...a: any[]) => calls.push(a));
+  const inp = host.querySelector(".sp-num") as HTMLInputElement;
+  inp.dispatchEvent(pe("pointerdown", 0)); inp.dispatchEvent(pe("pointermove", 5));
+  const first = calls.at(-1)?.[1];
+  inp.dispatchEvent(pe("pointermove", 2000)); const far = calls.at(-1)?.[1]; inp.dispatchEvent(pe("pointerup", 2000));
+  check("a drag from 0.3 moves from 0.3 (not 0.8), and still stops at the soft max", typeof first === "number" && first > 0.29 && first < 0.5 && far === 1.25, JSON.stringify({ first, far }));
 }
 
 console.log("\nnav/action separation — a click that travelled fires nothing:");
@@ -354,6 +367,28 @@ console.log("\na held rebuild waits while focus moves to another field of the sa
   b.blur();
   await new Promise((r) => setTimeout(r, 5));
   check("…and focus leaving the panel paints the held state", !b.isConnected && /new/.test(sf.frame.body.textContent ?? ""), `connected ${b.isConnected}`);
+}
+
+console.log("\na rebuild waits for the pointer: the field being dragged is never taken from under it:");
+{
+  const sf = makeSchemaFrame("t-press", { title: "t", x: 10, y: 10, w: 300, h: 200 });
+  const said: any[] = []; const edit = (_k: string, v: any, _i: any, o: any) => said.push(o?.live ? "live" : v);
+  const fields = (extra = false) => [{ t: "range", k: "r", label: "r", value: 1, min: 0, max: 10, step: 1 }, { t: "num", k: "n", label: "n", value: 1, step: 1 }, ...(extra ? [{ t: "info", label: "new", value: "row" }] : [])];
+  sf.set(fields(), edit, "lamp");
+  const find = (sel: string) => sf.frame.body.querySelector(sel) as HTMLInputElement;
+  const at = (type: string, x: number) => find(".sp-f-num .sp-num").dispatchEvent(new (window as any).PointerEvent(type, { bubbles: true, button: 0, pointerId: 1, clientX: x, clientY: 5 }));
+  const bar = find(".sp-range"), num = find(".sp-f-num .sp-num");
+  bar.focus();                       // the bar was used last
+  sf.set(fields(), edit, "lamp"); at("pointerdown", 10); num.focus(); await pause("the panel's own zero-length timers run", 5); at("pointermove", 30); await pause("the panel's own zero-length timers run", 5);
+  sf.set(fields(true), edit, "lamp"); at("pointermove", 60); await pause("the panel's own zero-length timers run", 5);   // …and somebody adds a row meanwhile
+  check("a new row doesn't rebuild the panel under a drag", num.isConnected && said.length === 2, JSON.stringify([num.isConnected, said]));
+  num.dispatchEvent(new (window as any).PointerEvent("pointerup", { bubbles: true, button: 0, pointerId: 1, clientX: 60, clientY: 5 })); await pause("the panel's own zero-length timers run", 5);
+  check("…the lift writes, and then the new row is there", typeof said.at(-1) === "number" && /new/.test(sf.frame.body.textContent ?? ""), JSON.stringify(said));
+  find(".sp-range").focus(); sf.set(fields(), edit, "lamp"); sf.set([...fields(), { t: "info", label: "else", value: "" }], edit, "chair");
+  check("…and a bar left focused doesn't keep one thing's fields on show for the next", /else/.test(sf.frame.body.textContent ?? ""));
+  sf.set(fields(), edit, "lamp"); const old = find(".sp-f-num .sp-num"); at("pointerdown", 10); sf.set(fields(true), edit, "chair");
+  check("another thing's fields never wait", !old.isConnected);
+  document.dispatchEvent(new (window as any).PointerEvent("pointerup", { bubbles: true, pointerId: 1 })); await pause("the panel's own zero-length timers run", 5);
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

@@ -10,11 +10,12 @@
 //       the backoff, so the next stall's reconnect waits the first step again
 //   S6  the tick: the gain is videoGain(video, distance); 0 when muted for me (this page only); a `set` of the volume
 //       follows without a rebuild; 0 past the radius
+//   S7  its width, light and spatial change in place: only another source is dialled
 //
 // Stubbed: RTCPeerConnection, the <video> element's play and requestVideoFrameCallback (the test presents frames), a
 // WebAudio context, net.js's sendJoined (the offers are counted), world.js (the entities), core.js (real three, a camera
-// at the origin), and the inspector, hint and world-bus modules as no-ops. videos.js, shared/video.js, mediaprefs.js and
-// base.js are the shipped modules. Every timer and performance.now run on a virtual clock (vtimers.ts) the test steps.
+// at the origin), and the inspector, hint and world-bus modules as no-ops. videos.js, shared/video.js, media-prefs.js and
+// base.js are the shipped modules. Every timer and performance.now run on a virtual clock (v-timers.ts) the test steps.
 //
 //   bun test/client/videos-test.mjs                 every row
 //   bun test/client/videos-test.mjs --only S3,S6    just those
@@ -29,7 +30,7 @@ import * as THREE from "three";
 import { ENGINE } from "../gate/common.ts";
 import { runMutants, mutantTree, selfRunner } from "../gate/mutants.ts";
 import { suite } from "../gate/suite.ts";
-import { virtualTimers } from "../gate/vtimers.ts";
+import { virtualTimers } from "../gate/v-timers.ts";
 
 const argv = process.argv.slice(2);
 // [name, file, find, replace, rows that must turn red]
@@ -41,7 +42,8 @@ const MUTANTS = [
   ["too-soon waits what the sequencer said", "client/lib/realize/videos.js", "if (kind === 'after') return retry(s, rev, why, Math.min(Math.max(Number(retryAfterMs) || OFFER_GAP_MS, 0), 30_000));", "if (kind === 'after') return retry(s, rev, why);", ["S3-too-soon"]],
   ["a state frame admitting the source again reconnects a waiting screen", "client/lib/realize/videos.js", "for (const s of screens.values()) if (s.waitingSource && back.has(s.video.source)", "for (const s of screens.values()) if (false && s.waitingSource && back.has(s.video.source)", ["S4"]],
   ["a presented frame resets the backoff", "client/lib/realize/videos.js", "lastMedia = mediaTime; s.lastFrame = performance.now(); s.attempt = 0;", "lastMedia = mediaTime; s.lastFrame = performance.now();", ["S5"]],
-  ["a set that keeps the connection still takes the new volume", "client/lib/realize/videos.js", "prev.video.spatial === n.video.spatial) { prev.video = n.video; return; }", "prev.video.spatial === n.video.spatial) { return; }", ["S6"]],
+  ["a set that keeps the connection still takes the new volume", "client/lib/realize/videos.js", "const was = prev.video; prev.video = n.video;", "const was = prev.video;", ["S6", "S7"]],
+  ["only another source is dialled", "client/lib/realize/videos.js", "prev.video.source === n.video.source) {", "prev.video.source === n.video.source && prev.video.width === n.video.width) {", ["S7"]],
   ["mute-for-me silences the screen", "client/lib/realize/videos.js", "if (!root || isMineMuted(s.id)) { s.audio.gain.gain.value = 0; continue; }", "if (!root) { s.audio.gain.gain.value = 0; continue; }", ["S6"]],
   ["control: no edit", "client/lib/realize/videos.js", "export const MAX_SCREENS = 4;", "export const MAX_SCREENS = 4;", []],
 ];
@@ -72,11 +74,11 @@ globalThis.RTCPeerConnection = class {
 const offers = [];   // every video-offer this page sends: { id, req, at }
 mock.module(M("net.js"), () => ({ sendJoined: (m) => { if (m.type === "video-offer") offers.push({ id: m.id, req: m.req, at: performance.now() }); return true; } }));
 const entities = new Map();
-mock.module(M("world.js"), () => ({ entities, bagOf: () => null }));
+mock.module(M("world.js"), () => ({ entities, componentMapOf: () => null }));
 const camera = new THREE.PerspectiveCamera();
 mock.module(M("core.js"), () => ({ THREE, camera }));
 const node = () => ({ connect() {}, disconnect() {} });
-mock.module(M("audio/audioctx.js"), () => ({ audioContext: () => ({
+mock.module(M("audio/audio-ctx.js"), () => ({ audioContext: () => ({
   createMediaStreamSource: () => node(), createGain: () => ({ ...node(), gain: { value: 0 } }),
   createPanner: () => ({ ...node(), positionX: { value: 0 }, positionY: { value: 0 }, positionZ: { value: 0 } }) }) }));
 mock.module(M("realize/sounds.js"), () => ({ worldBusNode: () => node() }));
@@ -87,7 +89,7 @@ const vt = virtualTimers({ name: "videos-test" });
 vt.install();
 const { bus } = await import(M("base.js"));
 const V = await import(M("realize/videos.js"));
-const { toggleMineMuted } = await import(M("mediaprefs.js"));
+const { toggleMineMuted } = await import(M("media-prefs.js"));
 const { videoGain, OFFER_GAP_MS } = await import(path.join(ROOT, "shared", "video.js"));
 const S = suite("videos-test"), { ok } = S;
 
@@ -197,6 +199,17 @@ try {
   ok(near > 0 && Math.abs(near - want) < 1e-9 && muted === 0 && Math.abs(unmuted - near) < 1e-9 && samePc && Math.abs(half / near - 0.5) < 1e-9 && far === 0,
     "S6 the tick: the gain is videoGain(video, distance); 0 while muted for me, back after; a set of the volume (0.8 → 0.4) halves it without a rebuild; 0 past the radius",
     { near, want, muted, unmuted, half, samePc, far });
+  await reset();
+
+  // ---- S7: what an edit of a playing screen costs ----
+  place("h", { ...VIDEO, width: 2 }, 4); await play("h"); await frames(200, { feed: ["h"] });
+  const s7 = screen("h"), pc7 = s7.pc, o7 = offers.length, wide = () => (s7.quad ? new THREE.Box3().setFromObject(s7.quad).getSize(new THREE.Vector3()) : new THREE.Vector3());
+  for (const width of [2.5, 3, 4]) place("h", { ...VIDEO, width }, 4); const size7 = wide();
+  place("h", { ...VIDEO, width: 4, lit: "scene", spatial: false }, 4); await frames(200, { feed: ["h"] });
+  const lit7 = s7.quad?.userData.mat.isMeshStandardMaterial === true && s7.quad.userData.mat.map === s7.tex, kept = screen("h") === s7 && s7.pc === pc7 && !pc7.closed && offers.length === o7;
+  place("h", { ...VIDEO, source: "other" }, 4);
+  ok(kept && Math.abs(size7.x - 4) < 1e-6 && Math.abs(size7.y - 4 * s7.aspect) < 1e-6 && lit7 && pc7.closed && screen("h") !== s7,
+    "S7 a playing screen dragged wider, lit otherwise or heard otherwise goes on playing: no new offer; another source is dialled anew", { kept, size7, lit7, closed: pc7.closed });
   await reset();
 } catch (e) { ok(false, "(run) the suite ran to its end", e?.stack ?? String(e)); }
 vt.stop();

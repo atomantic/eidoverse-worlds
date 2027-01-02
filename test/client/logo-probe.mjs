@@ -19,6 +19,7 @@ import { launchBrowser, ownedWorld, checker } from '../harness/probe-harness.mjs
 import { tryUntil, pause } from '../gate/wait.ts';
 import { beyondGpuNoise } from '../harness/gpu-noise.ts';
 import { mkdirSync } from 'node:fs';
+import { SKY_GUARD } from '../harness/sky-guard.mjs';
 
 const { check, done } = checker();
 let gpuNote = '';
@@ -57,7 +58,7 @@ try {
   // ------------------------------------------------------------ the splash, driven
   {
     const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 } });
-    await ctx.addInitScript(() => { try { localStorage.setItem('ew-cloud-quality', 'off'); } catch {} });
+    await ctx.addInitScript(SKY_GUARD);
     // hold the engine back: the static splash is what paints before any module, and the probe drives boot.js
     await ctx.route(/\/(main|lite)\.js(\?.*)?$/, (r) => r.fulfill({ contentType: 'text/javascript', body: '' }));   // an EMPTY engine, not a failed one (a failed load paints the watchdog's error)
     const pg = await ctx.newPage();
@@ -96,7 +97,7 @@ try {
     const pg = await ctx.newPage();
     await pg.goto(`${world.origin}/?world=logo&name=logo&key=${world.key}&lite=0`, { waitUntil: 'domcontentloaded', timeout: 60000 });
     await pg.evaluate(() => { globalThis.__ewEngineUp = true; });
-    const hud = await pg.evaluate(() => { const s = document.querySelector('#hud svg');
+    const hud = await pg.evaluate(() => { const s = document.querySelector('#menu-button svg');
       return s && { vb: s.getAttribute('viewBox'), w: s.getAttribute('width'), ds: [...s.querySelectorAll('path')].map((p) => p.getAttribute('d')), ids: s.querySelectorAll('[id]').length }; });
     check('∃ button: the hand-set 24 px master (viewBox 0 0 24 24, its three outlines, no ids)',
       hud && hud.vb === '0 0 24 24' && hud.w === '24' && JSON.stringify(hud.ds) === JSON.stringify(HUD24) && hud.ids === 0, JSON.stringify(hud));
@@ -110,7 +111,7 @@ try {
       // the button as the page styles it, beside both favicons at 1× and 2× (dark tab strip, light tab strip)
       await pg.evaluate((list) => {
         document.getElementById('splash').style.display = 'none';
-        const h = document.getElementById('hud'); Object.assign(h.style, { position: 'fixed', left: '16px', top: '16px' });
+        const h = document.getElementById('menu-button'); Object.assign(h.style, { position: 'fixed', left: '16px', top: '16px' });
         const d = document.createElement('div');
         Object.assign(d.style, { position: 'fixed', left: '80px', top: '12px', display: 'flex', gap: '10px', alignItems: 'center', zIndex: 1e6 });
         // each strip shows the variant its colour scheme would pick (the icon's own @media, resolved by hand here:
@@ -133,7 +134,7 @@ try {
   // ------------------------------------------------------------ the real boot
   {
     const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 } });
-    await ctx.addInitScript(() => { try { localStorage.setItem('ew-cloud-quality', 'off'); } catch {} });
+    await ctx.addInitScript(SKY_GUARD);
     // every transform the peg is given, in order, as boot paints it
     await ctx.addInitScript(() => {
       globalThis.__pegSeen = [];

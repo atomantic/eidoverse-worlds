@@ -8,9 +8,9 @@ import { plugin } from 'bun';
 import { stubResolve } from '../harness/stub.ts';
 const here = (f: string) => fileURLToPath(new URL(f, import.meta.url));
 plugin({ name: 'build-gate-stubs', setup(b) {
-  for (const m of ['core', 'base', 'assets', '(render/)?lightgizmo', 'world', 'colliders', 'terrain', 'net', '(player/)?controller', '(ui/)?ui', '(ui/)?windows', 'socketedit', '(edit/)?inspect', '(xr/)?xrask', 'select-outline'])
+  for (const m of ['core', 'base', 'assets', '(render/)?light-gizmo', 'world', 'colliders', 'terrain', 'net', '(player/)?controller', '(ui/)?ui', '(ui/)?windows', 'socket-edit', '(edit/)?inspect', '(xr/)?xr-ask', 'select-outline'])
     stubResolve(b, new RegExp(`^(\\.\\.?/)+${m}\\.js$`), () => ({ path: here('../stubs/build-gate-stub.mjs') }));
-  // the building realizer (three.js materials and the GPU) behind structure_ui.js is not under test
+  // the building realizer (three.js materials and the GPU) behind structure-ui.js is not under test
   stubResolve(b, /^\.\.?\/realize\/structure\.js$/, () => ({ path: here('../stubs/build-gate-stub.mjs') }));
 } });
 
@@ -70,6 +70,11 @@ const h1 = stub.hints.length;
 build.setBuildMode(true, { quiet: true });
 check('a quiet caller (holdGhost/armSocketPlacement) is gated too', build.isBuilding() === false);
 check('...but quietly, as asked', stub.hints.length === h1, JSON.stringify(stub.hints.slice(h1)));
+
+// a click only puts a held thing down in edit mode, so someone who can't enter it is told so and holds nothing
+const hHold = stub.hints.length;
+await build.holdGhost('@light', 'light');
+check('picking a thing to place without build rights holds nothing, and says why', !build.hasGhost() && stub.hints.slice(hHold).some((t: string) => /builder permissions/.test(t)), JSON.stringify({ held: build.hasGhost(), said: stub.hints.slice(hHold) }));
 
 // KeyB routes through toggleBuildMode: for basic, opens read-only mode (NOT full builder mode)
 build.toggleBuildMode();
@@ -337,6 +342,18 @@ check('demotion losing inspect (keeping build) also closes active builder mode',
     okBasic === true && basicSel.ids[0] === 'vase' && okHidden === false && okSpec === false
       && okBuilder === true && builderMode === 'see' && removed === 0,
     JSON.stringify({ okBasic, basicSel, okHidden, okSpec, okBuilder, builderMode, removed }));
+}
+
+// the box a selected thing with no outline wears (drawOutlines): not one hidden in my view, and at its place while its model loads
+{
+  const { toggleMineHidden } = await import('../../client/lib/edit/my-view.js');
+  const Sel = await import('../../client/lib/edit/selection.js');
+  stub.entities.clear();
+  for (const [id, x] of [['seen', 1], ['eyed', 2], ['coming', 3]] as const) { const o = new stub.THREE.Group(); o.userData.entityId = id; o.userData.loading = id === 'coming'; o.position.set(x, 0, 0); stub.entities.set(id, o); }
+  asRole('builder'); build.setBuildMode(true); toggleMineHidden('eyed'); Sel.set(['seen', 'eyed', 'coming']);
+  const marks = build.selectionMarks(), at = (marks.find((m: any) => m.id === 'coming')?.box as any)?.at;
+  check('a selected thing hidden in my view wears no box, and one still loading wears a small one where it stands, not at the origin', marks.map((m: any) => m.id).join() === 'seen,coming' && JSON.stringify(at) === '[3,0,0]', JSON.stringify([marks.map((m: any) => m.id), at]));
+  toggleMineHidden('eyed'); build.setBuildMode(false);
 }
 
 console.log(`\n${pass} passed, ${fail} failed\n`);

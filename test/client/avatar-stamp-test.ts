@@ -13,7 +13,7 @@ const S = suite('avatar-stamp');
 const check = (n: string, ok: unknown, d?: unknown) => S.check(n, ok, d);
 const STAMP_STUB = fileURLToPath(new URL('../stubs/avatar-stamp-stub.mjs', import.meta.url));
 plugin({ name: 'avatar-stamp-stubs', setup(b) {
-  for (const m of ['core', 'base', 'assets', 'render/loadwork', 'render/render', 'debug/perfscope', '(ui/)?ui', 'writes', 'build', 'groundpanel', 'skypanel'])
+  for (const m of ['core', 'base', 'assets', 'render/load-work', 'render/render', 'debug/perf-scope', '(ui/)?ui', 'build', 'ground-panel', 'sky-panel'])
     stubResolve(b, new RegExp(`^(\\.\\.?/)+${m}\\.js$`), () => ({ path: STAMP_STUB }));
 } });
 const { GlobalRegistrator } = await import('@happy-dom/global-registrator');
@@ -22,7 +22,7 @@ const stub: any = await import('../stubs/avatar-stamp-stub.mjs');
 const { contributeThumbnail } = await import('../../client/lib/avatar/avatar-thumbnail.js');
 const catalog: any = await import('../../client/lib/edit/catalog.js');   // its avatar section: the cards and their rank pills
 catalog.initPalette();   // the World sections, made as main.js makes them
-const { TIER_COLORS } = await import('../../shared/perfrank.js');
+const { TIER_COLORS } = await import('../../shared/perf-rank.js');
 
 // the server: every request recorded; /thumb answers as the current server does, or (old) as a pre-stamp one
 const sentC: { method: string; url: URL; auth: string | null; body: unknown }[] = [];
@@ -43,7 +43,7 @@ stub.bus.on('avatar-perf', ({ name }: { name: string }) => confirmed.push(name))
 const STATS = { tris: 70_000, draws: 40, mats: 12, alpha: 2, bones: 120, texMB: 30.5 };
 const worn = { scene: { stats: { ...STATS, extra: 9 } } };
 // the portrait half is marked done, so a wear does the stamp and no render
-const wear = (name: string, path: string) => { localStorage.setItem(`ew-thumb2-${name}`, '1'); return contributeThumbnail(name, worn, 'k3y', { path }); };
+const wear = (name: string, path: string) => { localStorage.setItem(`ew-thumb3-${name}`, '1'); return contributeThumbnail(name, worn, 'k3y', { path }); };
 const stamps = (name: string) => sentC.filter((r) => r.url.pathname === '/thumb' && r.url.searchParams.get('name') === name);
 
 await wear('bee', 'eidoverse/assets/vrms/bee.vrm?v=1700');

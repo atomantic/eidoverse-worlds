@@ -1,5 +1,5 @@
 // collider-off-bodies-test — a thing whose collision is off for bodies (collider {enabled: false}, or blocks without
-// "bodies": simlayer.js solidOff, the authority's reading) gives the walker nothing to meet, on the realize paths below
+// "bodies": sim-layer.js solidOff, the authority's reading) gives the walker nothing to meet, on the realize paths below
 // (not a retiring carrier's step-off: see the dismount case) (review of PR #260).
 //
 //   BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 bun test/client/collider-off-bodies-test.ts
@@ -31,7 +31,7 @@ const STUB = fileURLToPath(new URL('../stubs/collider-off-stub.mjs', import.meta
 plugin({
   name: 'collider-off-stub',
   setup(b) {
-    for (const f of ['^\\.\\./(core|assets|(render/)?lightrig|(render/)?lightgizmo|world|(render/)?materials|defs)\\.js$', '^\\./(core|world|player/remotes)\\.js$']) {
+    for (const f of ['^\\.\\./(core|assets|(render/)?light-rig|(render/)?light-gizmo|world|(render/)?materials|defs)\\.js$', '^\\./(core|world|player/remotes)\\.js$']) {
       stubResolve(b, new RegExp(f), () => ({ path: STUB }));
     }
   },
@@ -48,7 +48,7 @@ const C: any = await import('../../client/lib/colliders.js');
 const M: any = await import('../../client/lib/realize/models.js');
 const ST: any = await import('../../client/lib/realize/structure.js');
 const S: any = await import('../../client/lib/state.js');
-const { scratchWorld } = await import('../harness/scratchworld.ts');
+const { scratchWorld } = await import('../harness/scratch-world.ts');
 const { until, tryUntil } = await import('../gate/wait.ts');
 
 const MESH = { shape: 'box', size: [2, 2, 2] };
@@ -69,6 +69,8 @@ W.seed({
   houseon: { pos: [-20, 0, 10], structure: HOUSE, mesh: MESH },
   househulls: { pos: [0, 0, 20], structure: HOUSE, mesh: MESH, collider: { blocks: ['hulls'] } },
   househidden: { pos: [10, 0, 20], structure: HOUSE, mesh: MESH, hidden: true },
+  sofa: { pos: [0, 0, 0], mesh: MESH, parent: { to: 'houseon', offset: [1, 0, 0] } },
+  sofahidden: { pos: [0, 0, 0], mesh: MESH, parent: { to: 'househidden', offset: [1, 0, 0] } },
   houseexact: { pos: [-10, 0, 20], structure: HOUSE, mesh: MESH, collider: { shape: 'mesh' } },
   cart: { pos: [0, 0, -20], mesh: MESH },
   housedis: { pos: [30, 0, -20], structure: HOUSE },
@@ -131,7 +133,7 @@ check('a mesh change on a collision-off mesh (reshaped in place) leaves it with 
 console.log('\nsteps off a carrier (models.js execDismount)');
 const riders = () => [stub.entities.get('rideoff'), stub.entities.get('rideon')];
 await until('the riders realized and mounted', () => { settled(); return riders().every((o: any) => o?.userData?.mountedTo); });
-check('mounted: neither rider has a collider while it rides', !has('rideoff') && !has('rideon'));
+check('mounted: collision-off rider has no collider; collision-on rider keeps its own', !has('rideoff') && has('rideon'));
 live('delete', { id: 'rideoff', component: 'parent' });
 live('delete', { id: 'rideon', component: 'parent' });
 await until('the riders dismounted', () => riders().every((o: any) => o && !o.userData?.mountedTo));
@@ -156,6 +158,17 @@ check('collision off: no floor or wall box, only the grass mask', boxes('houseof
   JSON.stringify(C.structureBoxIds('houseoff')));
 check('collider {blocks: ["hulls"]}: no floor or wall box, only the grass mask', boxes('househulls').length === 0 && C.structureBoxIds('househulls').some((k: string) => k.endsWith('#mask')),
   JSON.stringify(C.structureBoxIds('househulls')));
+// what a building was placed as isn't drawn, and the furniture (and any light gizmo) on it is
+{ await until('the furniture in its house', () => { settled(); return stub.entities.get('sofa')?.userData?.mountedTo === 'houseon' && stub.entities.get('sofahidden')?.userData?.mountedTo === 'househidden'; });
+  const anchor = stub.entities.get('houseon');
+  const gizmo = { userData: { isGizmo: true }, visible: true, parent: anchor };
+  anchor.children.push(gizmo);
+  live('set', { id: 'houseon', component: 'collider', value: { enabled: true } });   // re-triggers hideAnchor via entity event
+  const seen = (o: any): boolean => { for (; o; o = o.parent) if (o.visible === false) return false; return true; };
+  const own = anchor?.children.find((c: any) => c.userData?.meshPart), drawn = [seen(own), seen(stub.entities.get('sofa')), seen(stub.entities.get('sofahidden'))];
+  check('a thing attached to a building is drawn, the building\'s own box isn\'t, and in a hidden building neither is', !!own && !drawn[0] && drawn[1] && !drawn[2], JSON.stringify(drawn));
+  check('hideAnchor preserves isGizmo children on a structure root', gizmo.visible === true && !gizmo.userData.underBuilding, JSON.stringify({ visible: gizmo.visible, underBuilding: gizmo.userData.underBuilding }));
+  anchor.children.pop(); }
 // the same wall, 40 m east: houseoff stands at [20, 0, 10], houseon at [-20, 0, 10]
 const atOff = onWall ? step(onWall[0] + 40, onWall[1]) : null;
 check('collision off: a walker where its wall stands stays where it stepped', !!atOff && !moved(atOff, onWall![0] + 40, onWall![1]), JSON.stringify(atOff));
@@ -168,7 +181,7 @@ live('delete', { id: 'houseoff', component: 'structure' });
 check('a collision-off building\'s structure removed: its anchor comes back with no collider', !has('houseoff') && C.structureBoxIds('houseoff').length === 0);
 live('delete', { id: 'houseon', component: 'structure' });
 check('control: a collision-on building\'s structure removed: its anchor comes back drawn and solid',
-  has('houseon') && stub.entities.get('houseon')?.visible === true, JSON.stringify([has('houseon'), stub.entities.get('houseon')?.visible]));
+  has('houseon') && stub.entities.get('houseon')?.visible === true && stub.entities.get('houseon').children.find((c: any) => c.userData?.meshPart)?.visible === true, JSON.stringify([has('houseon'), stub.entities.get('houseon')?.visible]));
 live('delete', { id: 'househidden', component: 'structure' });
 check('a hidden building\'s structure removed: its anchor comes back still hidden', stub.entities.get('househidden')?.visible === false,
   JSON.stringify(stub.entities.get('househidden')?.visible ?? 'no object'));
@@ -213,18 +226,19 @@ O.tickOpenables();
 const intoSwung = step(40, -40.5), intoOld = step(40.5, -40);
 check('opened (a quarter turn about its hinge): a walker where the leaf swung to is pushed out', moved(intoSwung, 40, -40.5), JSON.stringify(intoSwung));
 check('…and where the shut leaf stood is clear', !moved(intoOld, 40.5, -40), JSON.stringify(intoOld));
-// the same empty carrying the same box as an object of its own has no collider, as before: another object riding it isn't its shape
+// the same empty carrying the same box as an object of its own has no collider (another object riding it isn't its shape),
+// while the riding object keeps its own collider (#689)
 for (const [id, components, part] of [['rack', { transform: T0([50, 0, -40]) }, false], ['rack-box', { transform: T0([0.5, 0, 0]), mesh: { shape: 'box', size: [1, 2, 0.1] }, parent: { to: 'rack' } }, false],
   ['gate', { transform: T0([60, 0, -40]) }, false], ['gate-leaf', { transform: T0([0.5, 0, 0]), model: 'eidoverse/assets/models/crate.glb', parent: { to: 'gate' } }, true]] as const)
   if (!W.call('create', { id, components, ...(part ? { part: true } : {}) }).ok) throw new Error(`create ${id}`);
 S.applyView(structuredClone(W.view()));
 await until('the rack and the gate realized, their children mounted', () => { settled(); return stub.entities.get('rack-box')?.userData?.mountedTo === 'rack' && stub.entities.get('gate-leaf')?.userData?.mountedTo === 'gate'; });
-check('control: an empty carrying an object of its own has no collider, nor does the object it carries', !has('rack') && !has('rack-box'));
+check('control: an empty carrying an object of its own has no collider, while the object it carries keeps its own', !has('rack') && has('rack-box'));
 await until('the gate\'s leaf model promoted', () => { settled(); return stub.entities.get('gate-leaf')?.userData?.lib && M.promoteTailPending() === 0; });
 check('a part whose model loads after it mounted: its object collides once the model is in', has('gate') && moved(step(60.5, -40), 60.5, -40), JSON.stringify([has('gate'), step(60.5, -40)]));
 live('set', { id: 'door-leaf', component: 'object-root', value: {} });
 await until('the leaf is no longer a part', () => { settled(); return stub.entities.get('door-leaf')?.userData?.part !== true; });
-check('a root put on a part makes it an object of its own riding the door: the door (an empty now with no parts) has no collider, and the leaf rides it as the rack\'s box does', !has('door') && !has('door-leaf') && stub.entities.get('door-leaf')?.userData?.mountedTo === 'door',
+check('a root put on a part makes it an object of its own riding the door: the door (an empty now with no parts) has no collider, and the leaf owns its own collider', !has('door') && has('door-leaf') && stub.entities.get('door-leaf')?.userData?.mountedTo === 'door',
   JSON.stringify([has('door'), has('door-leaf')]));
 live('delete', { id: 'door-leaf', component: 'object-root' });
 await until('the leaf is a part again, and the door collides as it', () => { settled(); return stub.entities.get('door-leaf')?.userData?.part === true && has('door'); });

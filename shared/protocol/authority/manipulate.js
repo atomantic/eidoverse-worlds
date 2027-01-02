@@ -1,9 +1,9 @@
 import { MOVER, bodyBox } from "../../mover.js";
 import { grabOf, homeOf, wantsHome, fitsSocket, socketRadius, pickGrip } from "../../grab.js";
-import { COMPONENTS, unitTransform } from "../componentspec.js";
-import { ENGINES, carried, lostPlace, offChain } from "../simlayer.js";
-import { planLaunch } from "../launchplan.js";
-import { REACH, SHOVE } from "../physconst.js";
+import { COMPONENTS, unitTransform } from "../component-spec.js";
+import { ENGINES, carried, lostPlace, offChain } from "../sim-layer.js";
+import { planLaunch } from "../launch-plan.js";
+import { REACH, SHOVE } from "../phys-const.js";
 import { reachTo, massOf, shoveCap, sweptCovers } from "../../shove.js";
 import { r3, noNeg0 } from "../round.js";
 import { shapeError, isBoxShape } from "../shapes.js";
@@ -14,18 +14,18 @@ import { ancestors, descendants, qYaw, worldT } from "./math.js";
 import { groundOf, groundReady, objectAabb, objectObbs } from "./spatial.js";
 import { allSockets, socketPoint } from "./sockets.js";
 import { RESERVED } from "./rights.js";
-import { actIndexOf } from "./undo.js";
-import { heldEvent } from "./scriptrun.js";
+import { requestIndexOf } from "./undo.js";
+import { heldEvent } from "./script-run.js";
 import { occupiedRefuse, occupantOn } from "./occupants.js";
 import { body, dist, facingOf, gripPoint, gripOf, heldQ, lawOf, solidAt } from "./physics.js";
-const actOf = (...a) => UP.actOf(...a);
+const requestOf = (...a) => UP.requestOf(...a);
 const admit = (...a) => UP.admit(...a);
 const changeEntry = (...a) => UP.changeEntry(...a);
 const guess = (...a) => UP.guess(...a);
 const lastTouch = (...a) => UP.lastTouch(...a);
 
 function recentRests(w, now, keep = () => true) {
-  const X = actIndexOf(w); const E = w.entries; const out = [];
+  const X = requestIndexOf(w); const E = w.entries; const out = [];
   for (let k = X.rests.length - 1; k >= 0 && out.length < 8; k--) { const seq = X.rests[k]; const e = E[seq]; const when = e.ts ?? 0;
     if (!(now - when < 60000)) break;
     // PHYSICS §1: a launch's rest covers every body its flight set moving; each transform in it is one body's rest
@@ -201,7 +201,7 @@ function releasePos(me, pos) {
   return pos.map(noNeg0);
 }
 function launch(w, actor, a, verb, g = null) {
-  const me = body(w, actor); const h = gripOf(w, actor, a.id); occupiedRefuse(w, w.state(), a.id, actor, verb === "drop" ? "dropped" : "thrown");
+  const me = body(w, actor, { raw: true }); const h = gripOf(w, actor, a.id); occupiedRefuse(w, w.state(), a.id, actor, verb === "drop" ? "dropped" : "thrown");
   const spec = flyingWorld(w.state());
   shaped(w.state().entities[a.id], a.id, spec);
   if (!Array.isArray(a.v) || a.v.length !== 3 || a.v.some((n) => !Number.isFinite(n))) refuse("shape", "throw needs v: [x, y, z] in m/s", "e.g. v: [0, 3, 4] tosses it up and forward (+z)");
@@ -221,7 +221,7 @@ function launch(w, actor, a, verb, g = null) {
     admit(w, st, { actor, cap: { kind: "handle", ids: [a.id], comps: ["transform", "parent"] } }, [...(st.entities[a.id].c.parent ? [delOp(a.id, "parent")] : []), setOp(a.id, "transform", { pos: relPos.map(r3), q: t.q, scale: t.scale })]); }
   const L = planLaunch({ id: a.id, p: relPos, q: h.pose.q, v: a.v, ...(a.w !== undefined ? { w: a.w } : {}) }, g, ENGINES[spec.engine].maxSpeed, verb); const { v, notes } = L;
   h.pose.pos = relPos;
-  const act = w.append(actOf(w, actor, verb, a, { handled: h.handled }));
+  const act = w.append(requestOf(w, actor, verb, a, { handled: h.handled }));
   const seq = w.append({ kind: "physics", actor, cause: act, verb: "launch", body: { id: a.id, p: L.p, yaw: qYaw(h.pose.q), ...(ENGINES[spec.engine].rotates ? { q: L.q } : {}), v, ...(a.w !== undefined ? { w: L.w } : {}), handled: h.handled } });
   const occupants = []; { const st = w.state(); const t = worldT(st, a.id);
     const at = scratch(st, [...(st.entities[a.id].c.parent ? [delOp(a.id, "parent")] : []), setOp(a.id, "transform", { pos: h.pose.pos.slice(), q: h.pose.q ?? t.q, scale: t.scale })]);

@@ -1,4 +1,4 @@
-// particles-host-test — the ACTUAL browser host (client/lib/realize/emitters.js) with a stand-in GPU half (particlefx.js
+// particles-host-test — the ACTUAL browser host (client/lib/realize/emitters.js) with a stand-in GPU half (particle-fx.js
 // buildEmitter) and real THREE transforms. Ported from upstream #256's host test to this protocol's shapes (an instance
 // names an effect document; a thing carries one `particles`). What it pins:
 //
@@ -49,16 +49,16 @@ mock.module(`${base}world.js`, () => ({ entities, findPart: () => null }));
 mock.module(`${base}assets.js`, () => ({ primeFiles: async () => {} }));
 mock.module(`${base}net.js`, () => ({ sendRequest: async (verb: string, args: any) => { asked.push(`${verb}:${args?.name}`); return verb === 'effect' && args?.name === `sha256:${HEX}` ? { ok: true, effect: DOC } : verb === 'effect' && args?.name === `sha256:${LATER_HEX}` ? { ok: true, effect: LATER } : verb === 'effect' && SUBS[String(args?.name).slice(7)] ? { ok: true, effect: SUBS[String(args.name).slice(7)] } : { ok: false }; } }));
 // the GPU half: one mesh per emitter, counted, with a dispose the host must call
-const { makeSim } = await import('../../shared/particlesim.js');
+const { makeSim } = await import('../../shared/particle-sim.js');
 const built: { name: string; seed: number; em: any; fx?: any }[] = [];
 let disposed = 0;
-mock.module(`${base}realize/particlefx.js`, () => ({
+mock.module(`${base}realize/particle-fx.js`, () => ({
   buildEmitter: (em: any, { seed, name }: { seed: number; name: string }) => {
     const mesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial()); mesh.name = name;
     let on = true;
     const sim = makeSim(em, { seed });   // the real sim, so linkSubEmitters drives what the host resolved
     // update as particlefx's: an idle one (a driven target between bursts) returns before it frames or steps
-    const fx = { mesh, sim, update() { if (!sim.active && !sim.emitting && sim.liveCount() === 0) return; sim.setFrame(mesh.matrixWorld.elements); sim.step(1 / 60); }, setEmitting(v: boolean) { on = v; sim.setEmitting(v); }, get emitting() { return on; }, dispose() { disposed++; } };
+    const fx = { mesh, sim, retune(next: any) { sim.retune(next); }, update() { if (!sim.active && !sim.emitting && sim.liveCount() === 0) return; sim.setFrame(mesh.matrixWorld.elements); sim.step(1 / 60); }, setEmitting(v: boolean) { on = v; sim.setEmitting(v); }, get emitting() { return on; }, dispose() { disposed++; } };
     built.push({ name, seed, em, fx });
     return fx;
   },
@@ -115,6 +115,16 @@ await comp('hearth', { effect: `sha256:${HEX}`, at: [0, 0.25, 0], seed: 42, play
 check('playing off stops spawning without a rebuild', built.length === before && groups(hearth)[0] === hostGroup
   && e0.fx.emitting === false && e1.fx.emitting === false);
 
+// a dragged number goes on in the running effect; another effect, seed or sprite is another one
+{ const lit = new THREE.Group(); scene.add(lit); entities.set('lit', lit); await comp('lit', { effect: 'fire' });
+  const n = built.length, fx = built.at(-1)!.fx, g = groups(lit)[0];
+  for (const params of [{ size: 0.9 }, { size: 0.9, count: 600 }, { size: 0.9, count: 20, area: [1, 2, 1], speed: 3 }]) await comp('lit', { effect: 'fire', scale: 2, params });
+  check('other numbers (size, count up and down, area, speed, scale) are taken by the fire that burns', built.length === n && groups(lit)[0] === g && g.scale.x === 2 && fx.sim.amount === 20 && fx.sim.capacity >= 600, `${built.length - n} built`);
+  await comp('lit', { effect: 'fire', params: { texture: 'eidoverse/assets/particle_textures/circle_01.png' } }); const sprite = built.length;
+  await comp('lit', { effect: 'embers' });
+  check('...a sprite or another effect makes a new one', sprite === n + 1 && built.length === n + 2 && groups(lit).length === 1, `${sprite - n} ${built.length - n}`);
+  await comp('lit', null); }
+
 // ---- 3. the thing's lifecycle takes its emitter -----------------------------
 console.log('\nlifecycle — removal, demotion, promotion, a late joiner\n');
 emit('entity', { id: 'hearth', kind: 'demote' });
@@ -134,6 +144,8 @@ check('an emitter waits for its thing instead of burning at the world origin', !
 const lantern = new THREE.Group(); entities.set('lantern', lantern);
 emit('entity', { id: 'lantern', kind: 'spawn' }); await settle();
 check('...and attaches when it arrives', groups(lantern).length === 1);
+{ const drawn: any[] = []; groups(lantern)[0].traverse((o: any) => { if (o.isMesh) drawn.push(o); });
+  check('...and nothing it draws is offered as a shadow caster (casters.js)', drawn.length > 0 && drawn.every((o) => o.userData.emitterOf != null), drawn.length); }
 
 // ---- 4. a target is driven as the author WROTE it, through the host's fetch and store ----------------------------
 console.log('\nan unknown trigger leaves its target silent, through the host\n');

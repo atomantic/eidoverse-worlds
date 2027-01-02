@@ -1,10 +1,10 @@
-// micgate.js's gain envelope on an AudioParam that keeps time. mic-room-hears-test.mjs's stub applies every automation
+// mic-gate.js's gain envelope on an AudioParam that keeps time. mic-room-hears-test.mjs's stub applies every automation
 // at once and its cancel is a log entry, so it can check what was asked of the gain, not what the gain then does. Here
 // the param is a model of the Web Audio one (setValueAtTime, linearRampToValueAtTime, setTargetAtTime,
 // cancelScheduledValues, the value setter as a set at currentTime), read at any time on a clock the test holds, and the
 // wall clock (performance.now) is held beside it, so a press, a release and a mute land exactly where a row says.
 //
-// Real: micgate.js, base.js. Stubbed: audioctx.js (the context below) and the two clocks.
+// Real: mic-gate.js, base.js. Stubbed: audio-ctx.js (the context below) and the two clocks.
 // Run: BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 bun test/client/mic-gate-envelope-test.mjs
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { mock } from "bun:test";
@@ -52,8 +52,8 @@ const makeCtx = ({ delay = true, dest = true, state = 'running' } = {}) => ({
   ...(dest ? { createMediaStreamDestination: () => ({ ...node(), stream: streamOf() }) } : {}),
 });
 let ctx = makeCtx();
-mock.module(lib('audio/audioctx.js'), () => ({ audioContext: () => ctx }));
-const mg = await import(lib('audio/micgate.js'));
+mock.module(lib('audio/audio-ctx.js'), () => ({ audioContext: () => ctx }));
+const mg = await import(lib('audio/mic-gate.js'));
 const { check, done } = suite("mic-gate-envelope");
 
 // time passes on both clocks, or on the wall clock alone (a suspended or stalled context)
@@ -74,11 +74,11 @@ check('setup: a new gate starts shut and has a lookahead', g() === 0 && mg.gateL
 press(); adv(100);
 check('held 100 ms: the gain is open', g() > 0.999, f(g()));
 release();
-check('a release: the tail is going out, 55 ms of it', mg.gateSending() === true && Math.abs(mg.gateTailLeft() - 55) < 1e-6, `${mg.gateSending()} ${mg.gateTailLeft()}`);
-adv(49);
-check('...49 ms on, the gain is still open (the end of the word)', g() > 0.999 && mg.gateSending() === true, f(g()));
+check('a release: the tail is going out, 85 ms of it', mg.gateSending() === true && Math.abs(mg.gateTailLeft() - 85) < 1e-6, `${mg.gateSending()} ${mg.gateTailLeft()}`);
+adv(79);
+check('...79 ms on, the gain is still open (the end of the word)', g() > 0.999 && mg.gateSending() === true, f(g()));
 adv(6.01);
-check('...and shut 55 ms after the release, with the tail over', g() === 0 && mg.gateSending() === false && mg.gateTailLeft() === 0, `${f(g())} ${mg.gateSending()}`);
+check('...and shut 85 ms after the release, with the tail over', g() === 0 && mg.gateSending() === false && mg.gateTailLeft() === 0, `${f(g())} ${mg.gateSending()}`);
 
 // ── 1. finding 2: a quick tap, then a re-press or a mute inside the tail: the gain is where it really is ────────────
 fresh(); press(); adv(1); release(); adv(3);
@@ -97,15 +97,15 @@ fresh(); press(); adv(1); release(); adv(3);
 fresh(); press(); W += 1; release();   // 1 ms apart on the wall clock, the same audio time
 adv(25);
 check('a press and a release in one render quantum: the attack still runs through the tail (open 25 ms on, not held shut)', g() > 0.9, f(g()));
-adv(24.9);
+adv(54.9);
 { const justBefore = g(); adv(0.2);
   check('...and where the cut starts the gain does not jump', Math.abs(g() - justBefore) < 0.1, `before=${f(justBefore)} at the cut=${f(g())}`); }
 
 // ── 3. finding 7: a plain close inside the tail (push-to-talk turned off) leaves the cut a cut ───────────────────────
 fresh(); press(); adv(100); release(); adv(10);
 close();
-adv(46);
-check('push-to-talk turned off 10 ms into the tail: still shut 55 ms after the release (not a voice-activation fade)',
+adv(76);
+check('push-to-talk turned off 10 ms into the tail: still shut 85 ms after the release (not a voice-activation fade)',
   g() === 0 && mg.gateSending() === false, `gain=${f(g())} sending=${mg.gateSending()}`);
 adv(20); close(); press(); adv(100);
 check('...and the gate opens again afterwards', g() > 0.999, f(g()));
@@ -118,13 +118,13 @@ for (const fn of listeners) fn();
 { const sending = mg.gateSending();
   adv(5.01);
   check('a statechange inside a tail that reads "running" (the suspend and resume arrived together): the tail is cut, and nothing goes out dark',
-    sending === false && g() === 0 && peak(40) === 0, `sending=${sending} gain=${f(g())} peak over the old hold=${f(peak(40))}`); }
+    sending === false && g() === 0 && peak(80) === 0, `sending=${sending} gain=${f(g())} peak over the old hold=${f(peak(80))}`); }
 
 // ── 5. finding 25: a gain that refuses one automation call is stepped shut, and what it accepted does not outlive that ─
 fresh(); press(); adv(100);
 gain.refuse = 'ramp';          // the hold's set is accepted, the ramp refused
 release();
-adv(60);
+adv(90);
 check('a release whose ramp is refused after its hold was accepted: the gain is shut and stays shut (the accepted hold is cancelled)',
   g() === 0 && peak(200) === 0 && mg.gateSending() === false, `gain=${f(g())} peak=${f(peak(200))}`);
 
@@ -135,7 +135,7 @@ adv(5.01);
 check('...shut 5 ms after the release', g() === 0, f(g()));
 
 // ── 8. #383's review, 13: the device let go of inside its cut, a new one attached and the gain opened: no jump up ────
-// micstate.js releaseMicrophone() cuts and then detaches, and detachSource() sets the gain to 0 at once; the envelope must
+// mic-state.js releaseMicrophone() cuts and then detaches, and detachSource() sets the gain to 0 at once; the envelope must
 // say so, or an open inside what would have been the cut's 5 ms starts from the ramp it never ran
 fresh(); press(); adv(100);
 mute(); mg.detachSource(); mg.attachSource(streamOf()); adv(2);

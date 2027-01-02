@@ -1,20 +1,20 @@
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { WORLDS_DIR } from "./config.ts";
+import { FRAME_SKIP_BUFFERED, WORLDS_DIR } from "./config.ts";
 import type { FrameRecorder } from "./frames.ts";
-import { WorldLog, isWorldSaved, resetWorld } from "./worldlog.ts";
+import { WorldLog, isWorldSaved, resetWorld } from "./world-log.ts";
 import { WorldScripts, type ScriptHost } from "./scripts.ts";
-import { gateReach, reachHitsOf } from "./reachgate.ts";
+import { gateReach, poseNow, reachHitsOf, type ReachTold } from "./reach-gate.ts";
 import { LIMITS, WORLD_NAME_RE } from "./limits.ts";
-import { admitMessage, newBucket, type MsgBucket } from "./msgrate.ts";
-import { accessTrace, lookup } from "./worldindex.ts";
-import { collidedVisitorText, caseCollidedOperatorText } from "./collided.ts";
+import { admitMessage, newBucket, type MsgBucket } from "./msg-rate.ts";
+import { accessTrace, lookup } from "./world-index.ts";
+import { roleConflictVisitorText, caseConflictOperatorText } from "./role-conflict.ts";
 import { SpeechGate } from "./speech-gate.ts";
 import { Sight } from "./sight.ts";
-import { setSfuSpeechGate } from "./sfuadapter.ts";
+import { setSfuSpeechGate } from "./sfu-adapter.ts";
 import type { BodyBounds } from "../shared/contact.js";
-import { commitRelayedPose, type RangeTrack } from "./rangetrack.ts";
-export { worldDirConflict } from "./livehost.ts";
+import { activeDragger, commitRelayedPose, type RangeTrack } from "./range-track.ts";
+export { worldDirConflict } from "./live-host.ts";
 
 let settle: (pose: unknown) => Record<string, unknown> | null = () => {
   throw new Error("settledPose not wired — server.ts wires it at boot");
@@ -30,10 +30,12 @@ export type Client = {
   ws: { send(data: string): void; close?(code?: number, reason?: string): void; getBufferedAmount?(): number; readyState?: number };
   world: World | null;
   lastPose: ({ p?: [number, number, number] } & Record<string, unknown>) | null | undefined;
+  /** until when a gesture or a clip of its own plays on it, ms: it is sent once, and the poses after it don't say so */
+  playingUntil?: number;
   drags?: Map<number, { by: number; at: number }>;
   avatar: string;
   spectator: boolean;
-  declares?: string;   // a status the participant declared at join (PROTOCOL §6a: its own word, e.g. "agent" or "ai"); absent = undeclared. Never inferred
+  declares?: string;   // a status the participant declared at join (PROTOCOL §6a: its own word, e.g. "ai"); absent = undeclared. Never inferred
   sid?: string | null;
   sub?: string;
   superseded?: boolean;
@@ -51,12 +53,13 @@ export type Client = {
   capture?: import("./screenshots.ts").CaptureCapability;
   account?: string | null;
   addr?: string | null;
+  sameMachine?: boolean;
   anonymous?: boolean;
   actorId?: string;
   replica?: boolean;
   bcRing?: unknown[];
-  msgs: import("./msgrate.ts").MsgBucket;
-  joins?: import("./msgrate.ts").MsgBucket;
+  msgs: import("./msg-rate.ts").MsgBucket;
+  joins?: import("./msg-rate.ts").MsgBucket;
   heldRejoin?: string;
   heldRejoinTimer?: ReturnType<typeof setTimeout>;
   guestVisit?: boolean;
@@ -66,18 +69,29 @@ export type Client = {
   /** Last log seq delivered to this connection (#67): used to emit `after` when withheld says were skipped. */
   sentSeq?: number;
   /** Listener-side narrow-only hearing cap in metres (#67), presence-only, never logged. */
-  earmuffsRadius?: number | null;
+  maxHearingRadius?: number | null;
+  /** who this participant hides, and those and the ones they muted, whose voice isn't sent to them (`unheard`); in memory, never told to anyone */
+  hides?: Set<string>; unheard?: Set<string>;
+  /** its address's bucket (an IPv6 /64 is one), hashed: what a guest's reports are counted by */
+  addrBucket?: string | null;
+  /** the open-report count last told to this connection; null once it may no longer read them */
+  reportsTold?: number | null;
   speechStateKey?: string;
   /** Does this connection inspect (server/sight.ts)? Set at each snapshot; a change sends it a fresh cut. */
   sightAll?: boolean;
   contacts?: Record<string, any>;
   bounds?: BodyBounds | null;
   reachLimbs?: Set<string> | null;
+  /** What this leg was last told about each limb it reaches with (reach-gate.ts). */
+  reachTold?: Map<string, ReachTold>;
+  /** The tries its limbs were at when it turned touch off (limb → ReachTold.aim): a hand out since before that is no yes. */
+  stopped?: Map<string, string>;
+  reachPoints?: number[];   // when it was last answered about a bare point (reach-gate.ts)
   /** Server-derived connection liveness (#530): wall-clock ms of last inbound WS frame, probe timestamp, and stalled state. */
   lastHeardAt?: number;
   stallProbedAt?: number;
   stalled?: boolean;
-  /** Upstream MCPL door↔host liveness (#530): reported by a door via `host-stalled`, OR'd with `stalled` for broadcast/snapshot. */
+  /** Upstream MCPL server↔host liveness (#530): reported via `host-stalled`, OR'd with `stalled` for broadcast/snapshot. */
   hostStalled?: boolean;
   hostStalledAt?: number;
   /** Server-held kinematic position for relay body-range checks (#344). */
@@ -188,6 +202,11 @@ export class World {
     }
     return cleared;
   }
+  /** Somebody turned touch off: the hands they hold out now stop being a yes (reach-gate.ts heldOut). Their page may go on
+   *  sending them until it hears. */
+  saidStop(actor: string): void {
+    for (const c of this.clients) if (c.actorId === actor && c.reachTold?.size) c.stopped = new Map([...c.reachTold].map(([limb, told]) => [limb, told.aim]));
+  }
   regateReaches(): void {
     this.gcBarriers();
     for (const c of this.clients) {
@@ -242,7 +261,7 @@ export class World {
       rightsChanged: () => { onRightsChanged(this); this.speechGate.onWorldRightsChanged(); },
       speechChanged: () => this.speechGate.onWorldSpeechChanged(),
       debug: (kind: string, detail: Record<string, unknown>) => this.debug(kind, detail),
-      present: () => [...this.clients].filter((c) => !c.spectator && c.actorId && (c.surface ?? "world") === "world").map((c) => ({ id: c.actorId!, at: Array.isArray(c.lastPose?.p) ? c.lastPose!.p! : null, ...(Number.isFinite(c.lastPose?.yaw) ? { yaw: c.lastPose!.yaw as number } : {}) })),
+      present: () => { const now = Date.now(); return [...this.clients].filter((c) => !c.spectator && c.actorId && (c.surface ?? "world") === "world").map((c) => ({ id: c.actorId!, at: Array.isArray(c.lastPose?.p) ? c.lastPose!.p! : null, ...(Number.isFinite(c.lastPose?.yaw) ? { yaw: c.lastPose!.yaw as number } : {}), ...(this.isAdmin(c) ? { fly: true } : {}), ...(activeDragger(c, now) ? { carried: true } : {}) })); },
       toActor: (actor: string, msg: unknown) => { const d = JSON.stringify(msg); let n = 0;
         for (const c of this.clients) if (c.actorId === actor && !c.spectator && (c.surface ?? "world") === "world") { try { c.ws.send(d); n++; } catch { } }
         return n > 0; },
@@ -253,12 +272,13 @@ export class World {
       bodyProfileOf: (actor: string) => {
         for (const c of this.clients) {
           if (!c.spectator && (c.surface ?? "world") === "world" && c.actorId === actor) {
-            return { contacts: c.contacts ?? null, bounds: c.bounds ?? null, pose: c.lastPose ?? null };
+            return { contacts: c.contacts ?? null, bounds: c.bounds ?? null, pose: poseNow(c) };
           }
         }
         return null;
       },
       clearIncomingReaches: (target: string, from: string | null, limb: string | null) => this.clearIncomingReaches(target, from, limb),
+      saidStop: (actor: string) => this.saidStop(actor),
       regateReaches: () => this.regateReaches(),
       resync: (why: string) => { for (const c of this.clients) try { c.ws.close?.(1012, why); } catch { } },
     };
@@ -269,11 +289,11 @@ export class World {
     this.speechGate = new SpeechGate(this);
     if (!isWorldSaved(name)) throw new Error(`world "${name}" holds no log here (a world saved by the old protocol is translated once, in place: bun tools/world.ts translate <its name>)`);
     { const e = lookup(name);
-      if (e.kind === "collided") throw new Error(collidedVisitorText(name, e.ids));
-      if (e.kind === "case-collided") throw new Error(caseCollidedOperatorText(name, e.siblings)); }   // §7 / case-collision: not served, nothing deleted
+      if (e.kind === "role-conflict") throw new Error(roleConflictVisitorText(name, e.ids));
+      if (e.kind === "case-conflict") throw new Error(caseConflictOperatorText(name, e.siblings)); }   // §7 / case-conflict: not served, nothing deleted
     this.log = this.openLog();
     this.openSeq = this.log.snapSeq + 1;
-    setSfuSpeechGate(this.name, (l, s) => this.speechGate.canHearVoice(l, s));
+    setSfuSpeechGate(this.name, (l, s) => this.speechGate.canHearVoice(l, s), (l, s, h) => this.speechGate.voiceRankOf(l, s, h));
     this.scripts = new WorldScripts(this.log);
     this.scripts.sync();
     console.log(`[world:${name}] loaded — ${Object.keys(this.state.entities).length} things, seq ${this.log.seq}, `
@@ -282,6 +302,7 @@ export class World {
   private openLog(): WorldLog {
     const log = new WorldLog(this.name);
     log.attach(this.logHost(log));
+    log.live.presence.hides = (who: string, from: string) => { for (const c of this.clients) if (c.actorId === who && c.hides?.has(from)) return true; return false; };
     return log;
   }
 
@@ -289,10 +310,13 @@ export class World {
   get recentSays() { return this.log.recentSays; }
   get poses() { return this.log.poses; }
 
-  broadcast(msg: unknown, except?: Client) {
+  /** To everyone, or everyone but `sender`, whose doing the message then says it is (`byActor`: shared/hidden.js drops on it).
+   *  `to`: only these. `skipSlow`: a passing sample, which a socket with a backlog does without (the next one says it all again). */
+  broadcast(msg: any, sender?: Client, { skipSlow = false, to = null as ((c: Client) => boolean) | null } = {}) {
+    if (sender?.actorId) msg = { ...msg, byActor: sender.actorId };
     const data = JSON.stringify(msg);
     // a frame that names things (holds, drag, drive) goes to each connection as its sight allows (server/sight.ts)
-    for (const c of this.clients) { if (c === except) continue; const m = this.sight.frameFor(c, msg);
+    for (const c of this.clients) { if (c === sender || (to && !to(c)) || (skipSlow && (c.ws.getBufferedAmount?.() ?? 0) > FRAME_SKIP_BUFFERED)) continue; const m = this.sight.frameFor(c, msg);
       if (m === msg) c.ws.send(data); else if (m) c.ws.send(JSON.stringify(m)); }
   }
   readHistory(opts: { before?: number; after?: number; limit?: number; verbs?: Set<string> | null; floor?: number | null; actor?: string | null }) {
@@ -300,11 +324,12 @@ export class World {
   }
   rememberPose(id: string, pose: unknown) { this.log.rememberPose(id, pose, settle); }
 
-  /** Erase the world back to zero (server/worldlog.ts resetWorld: archived beside it, founded again by the same owners);
+  /** Erase the world back to zero (server/world-log.ts resetWorld: archived beside it, founded again by the same owners);
    *  the fresh log replaces this one in place, so the people present rejoin the new world on their reload. Returns
    *  the archive directory. */
   resetWorld(): string {
     let arch: string;
+    this.log.savePoses();   // the archive takes the places as they are now
     try { arch = resetWorld(this.log); } catch (e: any) { if (e?.logMoved) this.log.retire(WorldLog.HALF_RESET); throw e; }
     let opened = false;
     try {

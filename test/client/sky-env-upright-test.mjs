@@ -1,4 +1,4 @@
-// sky-env-upright-test — scene.environment is the right way up. sky_baked.js copies ("blits") each bake into the
+// sky-env-upright-test — scene.environment is the right way up. sky-baked.js copies ("blits") each bake into the
 // persistent equirect target that is scene.environment; three reads that target with equirectUV (v = 1 at the zenith)
 // in PMREM and every lit material. The render lab's chrome sphere (11-23) showed the sky and a second sun in its lower
 // half: the blit wrote the bake upside down, on both backends.
@@ -6,9 +6,9 @@
 // y = 1 − 2v (TextureNode.setupUV flips v on GLSL, whose framebuffers are bottom-up; WGSL needs no flip). A copy is a
 // copy only if each target texel, drawn at clip y, samples its source at that same v = (1 − y) / 2. The pixels
 // themselves are the live check's (render-lab probe: readback of both targets + the chrome sphere).
-// The REAL sky_baked.js; the renderer is a fake that records each draw's scene and camera.
+// The REAL sky-baked.js; the renderer is a fake that records each draw's scene and camera.
 //   BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 bun test/client/sky-env-upright-test.mjs
-// Mutation (must go red): drop the uv flip on blitGeo in sky_baked.js ensureEnvRig (U1, U2).
+// Mutation (must go red): drop the uv flip on blitGeo in sky-baked.js ensureEnvRig (U1, U2).
 import { fileURLToPath } from "node:url";
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { mock } from 'bun:test';
@@ -31,10 +31,10 @@ const renderer = {
 const bus = { on() { return () => {}; }, emit() {} };
 mock.module(lib('core.js'), () => ({ THREE, TSL, scene, renderer, camera: new THREE.PerspectiveCamera() }));
 mock.module(lib('base.js'), () => ({ bus, tee() {}, teeNow() {}, report() {}, CONFIG: { params: new URLSearchParams('') } }));
-mock.module(lib('render/warmqueue.js'), () => ({ warm: async (_n, fn) => fn(), P_AMBIENT: 0 }));
-mock.module(lib('render/framebudget.js'), () => ({ ask: () => true, spent() {}, turn() {}, busy: () => false }));
+mock.module(lib('render/warm-queue.js'), () => ({ warm: async (_n, fn) => fn(), asIf: (_o, _as, f) => f(), P_AMBIENT: 0 }));
+mock.module(lib('render/frame-budget.js'), () => ({ ask: () => true, spent() {}, turn() {}, busy: () => false }));
 
-const SB = await import(lib('sky/sky_baked.js'));
+const SB = await import(lib('sky/sky-baked.js'));
 
 // a mesh's vertices as (clip y, uv v) pairs, through the camera it was drawn with
 const clipUV = (mesh, cam) => {
@@ -73,10 +73,10 @@ SB.adoptEnvironment();
 const blit = draws.filter((d) => d.target === env.renderTarget).pop();
 check('U1a adoptEnvironment draws into the persistent env target and puts it back', !!blit && scene.environment === env);
 const blitMesh = blit?.sc.children[0];
-const colorNode = blitMesh?.material?.colorNode;
+const reads = []; blitMesh?.material?.colorNode?.traverse((n) => { if (n.isTextureNode && !reads.includes(n)) reads.push(n); });   // inside what holds the brightness down
 // the test reads the geometry's uv: the material must sample through it (no uv node of its own)
-check('U1b the blit samples its source through the blit geometry\'s own uv', colorNode?.isTextureNode && colorNode.uvNode == null,
-  colorNode?.uvNode?.constructor?.name);
+check('U1b the blit samples its source through the blit geometry\'s own uv', reads.length === 1 && reads[0].uvNode == null,
+  reads.map((n) => n.uvNode?.constructor?.name));
 const verts = blitMesh ? clipUV(blitMesh, blit.cam) : [];
 check('U1 every env texel, drawn at clip y, samples its source at v = (1 − y)/2: the copy is upright',
   verts.length > 0 && verts.every((q) => close(q.v, (1 - q.y) / 2)), verts.map((q) => `y ${q.y.toFixed(2)} → v ${q.v.toFixed(2)}`));
@@ -92,5 +92,13 @@ const seen = (e) => bakeLatAt(clipYRead(srcVAtClipY(clipYRead(equirectV(e)))));
 const elevs = [90, 43.8, 10, 0, -30, -90];
 check('U2 looking up the environment at elevation e finds the bake\'s sky at e (zenith, sun at 43.8°, horizon, ground)',
   verts.length > 0 && elevs.every((e) => close(seen(e), e, 1e-3)), elevs.map((e) => `${e}° → ${seen(e).toFixed(1)}°`));
+
+// U3: in a headset three draws from the eyes while xr.enabled is on, and a draw that throws must not leave the renderer on the map
+{ const xr = renderer.xr, draw = renderer.render, screen = { name: 'what was bound' }, seen = [];
+  renderer.render = () => { seen.push({ into: bound === env.renderTarget, eyes: xr.enabled }); throw new Error('a lost context'); };
+  Object.assign(xr, { isPresenting: true, enabled: true }); bound = screen;
+  for (const paint of [() => SB.paintEnvironment([0, 0, 0], [0, 0, 0], [0, 0, 0]), () => { scene.environment = bakeTarget.texture; SB.adoptEnvironment(); }]) { try { paint(); } catch { /* thrown on purpose */ } }
+  check('U3 the gradient and the copy of a bake are drawn flat in a headset, not from its eyes, and one that throws leaves the target and the eyes as they were', seen.length === 2 && seen.every((d) => d.into && !d.eyes) && bound === screen && xr.enabled === true, { seen, bound: bound?.name, eyes: xr.enabled });
+  renderer.render = draw; Object.assign(xr, { isPresenting: false, enabled: false }); bound = null; }
 
 S.done();

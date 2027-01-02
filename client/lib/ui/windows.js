@@ -1,5 +1,6 @@
 import { bus } from '../base.js';
 import { commandIs } from '../../../shared/input.js';
+import { focusedControl } from './keys-focus.js';
 
 const LS = (id) => `ew-frame-${id}`;
 
@@ -22,13 +23,13 @@ const _resizables = [];
 const _BAND = 4, _REACH = 6;
 const _CORNER = 15;
 /** A frame element's resize floors, {minW, minH}, or null when it is not resizable or the layout is locked — VR's
- *  panel resize (domquad.js) asks here, so a headset resizes exactly the frames the mouse can. */
+ *  panel resize (dom-quad.js) asks here, so a headset resizes exactly the frames the mouse can. */
 export function frameResizeInfo(root) {
   if (locked) return null;
   const f = _resizables.find((r) => r.root === root);
   return f ? { minW: f.minW, minH: f.minH } : null;
 }
-/** Would the edge-resize hit-tester claim this point? (for ui-menu.js's
+/** Would the edge-resize hit-tester claim this point? (for main-menu.js's
  *  arrange-exit guard — the grab band extends _REACH px OUTSIDE frames) */
 export function resizeZoneAt(x, y) {
   const fake = { clientX: x, clientY: y };
@@ -96,7 +97,7 @@ function _hit(e) {
 }
 let _resizing = false;
 document.addEventListener('pointermove', (e) => {
-  if (_resizing) return;
+  if (_resizing || document.pointerLockElement) return;   // mouselook has no pointer to be over an edge
   const h = _hit(e);
   document.body.style.cursor = (h && !_contentClaims(e)) ? _CURSORS[h.z] : '';
 }, true);
@@ -205,6 +206,11 @@ function fitsDefaults() {
   return innerWidth - 16 >= Math.max(widest, sideBySide, centredRow) && innerHeight - 16 >= tallest + bar;
 }
 
+// Chat opens by itself, even where the other panels don't fit, except on a touch screen: there it covers the walking stick
+// and jump. In the lite client chat is the whole page, so it is always up, and what 3D saved doesn't apply.
+const isLite = () => globalThis.__ewLite === true;
+const startsHidden = (id) => (id === 'chat' ? !isLite() && !!globalThis.matchMedia?.('(pointer: coarse)').matches : !fitsDefaults());
+
 /**
  * @param id       stable key for the saved layout
  * @param opts     { title, x, y, w, h, minW, minH, resizable, closable, hidden, onResize, className }
@@ -224,6 +230,7 @@ export function makeFrame(id, opts = {}) {
   const root = document.createElement('div');
   root.className = `frame panel ${className}`;
   root.dataset.frame = id;
+  root.setAttribute('role', 'region'); root.setAttribute('aria-label', title);   // a screen reader's landmark
 
   const head = document.createElement('div');
   head.className = 'fr-head';
@@ -249,7 +256,7 @@ export function makeFrame(id, opts = {}) {
     y: saved?.y ?? resolveAnchor(opts.y, h, innerHeight),
     w: saved?.w ?? w,
     h: saved?.h ?? h,
-    hidden: /\bedit\b/.test(className) ? true : saved?.hidden ?? (hidden || (id !== 'chat' && !fitsDefaults())),
+    hidden: /\bedit\b/.test(className) ? true : id === 'chat' && isLite() ? false : saved?.hidden ?? (hidden || startsHidden(id)),
     autoHidden: saved?.autoHidden ?? false,
     underDock: saved?.underDock ?? false,
     placed: saved?.placed === true,
@@ -315,7 +322,7 @@ export function makeFrame(id, opts = {}) {
     hide() { state.hidden = true; state.autoHidden = false; paint(); save(); return api; },
     toggle() { state.hidden ? api.show() : api.hide(); return api; },
     get visible() { return !state.hidden; },
-    setTitle(t) { ttl.textContent = t; return api; },
+    setTitle(t) { ttl.textContent = t; root.setAttribute('aria-label', t); return api; },
     badge(html) {
       let b = head.querySelector('.fr-badge');
       const dk = document.querySelector(`#dock button[data-toggles="${id}"]`);
@@ -335,7 +342,7 @@ export function makeFrame(id, opts = {}) {
         x: resolveAnchor(opts.x, w, innerWidth),
         y: resolveAnchor(opts.y, h, innerHeight),
         w, h,
-        hidden: hidden || (id !== 'chat' && !fitsDefaults()),
+        hidden: hidden || startsHidden(id),
       });
       commitRest();
       fitted = true; fit();
@@ -368,6 +375,7 @@ export function makeFrame(id, opts = {}) {
     if (edge && r.left < edge) root.style.left = `${Math.round(Math.min(edge + 8, Math.max(8, innerWidth - r.width - 8)))}px`;
   }
   function save() {
+    if (id === 'chat' && isLite()) return;
     localStorage.setItem(LS(id), JSON.stringify({ ...state, x: rest.x, y: rest.y, w: rest.w, h: rest.h, vw: rest.vw, vh: rest.vh }));
   }
   let vrSize = null;
@@ -418,16 +426,17 @@ export function makeFrame(id, opts = {}) {
       snapPosition(id, state, root.offsetHeight);
       paint();
     };
+    const ends = ['pointerup', 'pointercancel', 'lostpointercapture'];   // a touch the browser takes over never says pointerup
     const up = () => {
       head.removeEventListener('pointermove', move);
-      head.removeEventListener('pointerup', up);
+      for (const ev of ends) head.removeEventListener(ev, up);
       root.classList.remove('lifting');
       const d = document.querySelector('#dock')?.getBoundingClientRect(), hh = root.offsetHeight;
       state.underDock = !!(d && d.width && d.left < state.x + state.w && state.x < d.right && d.top < state.y + hh && state.y < d.bottom);
       markMoved('xy'); save();
     };
     head.addEventListener('pointermove', move);
-    head.addEventListener('pointerup', up);
+    for (const ev of ends) head.addEventListener(ev, up);
   });
   root.addEventListener('pointermove', (e) => {
     if (locked || _resizing) { root.style.cursor = ''; return; }
@@ -497,7 +506,7 @@ export function makeFrame(id, opts = {}) {
         }
         if (!placed) {
           let below = 0;
-          for (const sel of ['#hudstatus', '#lantern-pill', '#micbtn', '#earbtn']) {
+          for (const sel of ['#hudstatus', '#command-bar-pill', '#micbtn', '#earbtn']) {
             const el = document.querySelector(sel); const g = el?.getBoundingClientRect();
             if (!g || !g.width || getComputedStyle(el).visibility === 'hidden' || g.top > innerHeight / 3) continue;
             if (g.left < state.x + state.w && state.x < g.right && g.top < state.y + hh && state.y < g.bottom) below = Math.max(below, g.bottom);
@@ -619,7 +628,7 @@ const escClaims = [];
 export function claimEscape(fn) { escClaims.push(fn); }
 addEventListener('keydown', (e) => {
   if (e.key !== 'Tab' || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
-  if (escapeIsClaimed()) return;
+  if (escapeIsClaimed() || focusedControl()) return;   // from a control reached by keyboard, Tab goes to the next one
   e.preventDefault();
   const did = panelsToggle();
   bus.emit('esc-quiet', did);
@@ -636,7 +645,7 @@ export const escapeHid = () => panelStash?.length ?? 0;
 /** A transient pop, an overlay or HUD layout mode is open ('pop' | 'overlay' | 'layout' | null): Tab leaves the panels
  *  alone then. Escape doesn't ask this: whoever closes something on Escape declines default (controller.js). */
 function popOpen() {
-  if (document.querySelector('.pf-pop, .dd-pop, .sp-ctx, .chat-gearpop:not([hidden]), #emenu:not([hidden]), #stpop:not([hidden])')) return 'pop';
+  if (document.querySelector('.pf-pop, .dd-pop, .sp-ctx, .chat-gearpop:not([hidden]), #main-menu:not([hidden]), #stpop:not([hidden])')) return 'pop';
   if (document.querySelector('.scrim.open')) return 'overlay';
   if (document.body.classList.contains('arranging')) return 'layout';
   return null;
@@ -706,7 +715,7 @@ addEventListener('keydown', (e) => {
     return;
   }
   if (commandIs(e, 'key:hidehud') && !e.defaultPrevented && !e.ctrlKey && !e.metaKey && !e.altKey) {
-    if (document.querySelector('#door.open, #splash:not(.gone)')) return;
+    if (document.querySelector('#join-screen.open, #splash:not(.gone)')) return;
     const a = document.activeElement;
     const inField = !!a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.tagName === 'SELECT' || a.isContentEditable);
     if (!inField || hudHidden() || /^F\d+$/.test(e.key)) {

@@ -11,7 +11,7 @@ A storey counts when all of these hold:
 
 - its building is solid for bodies and switched on (see **Collision off** and **Switched off** below);
 - it rests above its building's base;
-- its floor is more than the walk grid's step (`NAV_STEP`, 0.8 m) above the terrain under the point;
+- its floor is more than `NAV_FLOOR` (0.8 m) above the terrain under the point;
 - `yHint` (the feet's height) is no more than a route step (`ROUTE_STEP_METRES`, 0.5 m) below the floor, and less than
   the storey's height (the grid's `wallH`, the router's floor-to-floor) above it;
 - it has a tile under the point and, on a cell a diagonal cuts, a floor on the half the point falls in (the other half
@@ -22,7 +22,7 @@ What follows from that:
 - **At or below the base.** A level resting on the base or below it (a ground floor at the base, a basement) is the
   terrain's. A body there walks on the terrain, in and out of the building, as the router's terrain walk expects. A
   ground floor declared above the base is a raised floor like any other.
-- **Within a step of the terrain.** A floor within `NAV_STEP` of the terrain (a low porch) is the terrain's: a body steps
+- **Near the terrain.** A floor within `NAV_FLOOR` of the terrain (a low porch) is the terrain's: a body steps
   on and off it as it walks, and a floor route can't step down off its edge, so standing on it would trap a body that
   walked onto it. This is decided under the point, so a deck over rising ground is the terrain's, for standing, where
   the ground comes within a step of it. A floor walk on the deck still crosses that part at the deck's height
@@ -36,12 +36,12 @@ What follows from that:
 - **Placement.** Each building is placed where it is now (`eff`), as `walkStructures` places it, and one that can't be
   read costs only itself.
 - **Collision off.** A building whose collision is off for bodies (`collider.enabled` false, `blocks` without
-  `bodies`, or a collider on a layer the default mask doesn't scan: `solidOff` in shared/protocol/simlayer.js) has no
+  `bodies`, or a collider on a layer the default mask doesn't scan: `solidOff` in shared/protocol/sim-layer.js) has no
   floor here and no wall for `walkStructures`, as the browser fits it no box (`client/lib/realize/structure.js`
   `solid`).
 - **Switched off.** A building switched off (componentspec `disabled`), itself or anything it hangs under, has no floor
   here and no wall either: the browser draws it no group and fits it no box (`client/lib/realize/structure.js` `realize`,
-  `offIn` in `client/lib/realize/models_field.js`). The headless client's `switchedOff` walks the same chain. Its named places go
+  `offIn` in `client/lib/realize/models-field.js`). The headless client's `switchedOff` walks the same chain. Its named places go
   with it: `look` and `move` skip a switched-off thing's places, and nothing switched off holds another up
   (`mcpl/agent-places.ts`).
 - **One helper.** `storeyUnder`, `floorsAt`, `walkStructures` and `look`'s "where you are" take their structures from

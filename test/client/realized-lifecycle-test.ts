@@ -21,7 +21,7 @@ plugin({
   name: 'lod-client-stub',
   setup(b) {
     for (const f of ['^\\.\\./core\\.js$', '^\\.\\./assets\\.js$', '^\\.\\./colliders\\.js$',
-      '^(\\.\\.?/)+(render/)?lightrig\\.js$', '^(\\.\\.?/)+(render/)?lightgizmo\\.js$', '^\\.\\./world\\.js$', '^(\\.\\.?/)+(render/)?materials\\.js$']) {
+      '^(\\.\\.?/)+(render/)?light-rig\\.js$', '^(\\.\\.?/)+(render/)?light-gizmo\\.js$', '^\\.\\./world\\.js$', '^(\\.\\.?/)+(render/)?materials\\.js$']) {
       stubResolve(b, new RegExp(f), () => ({ path: STUB }));
     }
   },
@@ -36,9 +36,9 @@ const store = new Map<string, string>();
 const stub: any = await import('../stubs/lod-client-stub.mjs');
 const M: any = await import('../../client/lib/realize/models.js');
 const S: any = await import('../../client/lib/state.js');
-const H: any = await import('../../client/lib/arrivalhold.js');
-const { groundStep } = await import('../../client/lib/player/groundstep.js');
-const { scratchWorld } = await import('../harness/scratchworld.ts');
+const H: any = await import('../../client/lib/arrival-hold.js');
+const { groundStep } = await import('../../shared/ground-step.js');
+const { scratchWorld } = await import('../harness/scratch-world.ts');
 const { emptyView } = await import('../../shared/protocol/view.js');
 const { qFromYaw } = await import('../../shared/rot.js');
 const { bus } = await import('../../client/lib/base.js');
@@ -440,7 +440,7 @@ console.log('\nrealized lifecycle — four registries, one id, every seam\n');
   await settle(); drain();
   check('a root crate at 0.25 is fit root-local at its promote tail', fitIsLocal('top12'), JSON.stringify(stub.colliders.get('top12')?.opts));
   door('set', { id: 'top12', component: 'parent', value: { to: 'base12' } }); await settle(); drain();
-  check('mounted on its carrier first (it rides, and owns no collider of its own)', stub.entities.get('top12')?.userData?.mountedTo === 'base12' && !stub.colliders.has('top12'), JSON.stringify(stub.entities.get('top12')?.userData?.mountedTo));
+  check('mounted on its carrier first (it rides, and keeps its own collider)', stub.entities.get('top12')?.userData?.mountedTo === 'base12' && stub.colliders.has('top12'), JSON.stringify(stub.entities.get('top12')?.userData?.mountedTo));
   door('delete', { id: 'top12', component: 'parent' }); await settle(); drain();
   const o = stub.entities.get('top12');
   check('taken off its carrier it stands in the scene again', !!o && o.parent === stub.scene, JSON.stringify({ parent: o?.parent?.userData }));
@@ -456,7 +456,7 @@ console.log('\nrealized lifecycle — four registries, one id, every seam\n');
   const fits12 = stub.colliderLog.slice(mark12).filter((e: any) => e[0] === 'fit' && e[1] === 'top12');
   check('…and its carrier-local pos is never fit as a world pose on the way (the retire skip)', fits12.length === 0, JSON.stringify(stub.colliderLog.slice(mark12)));
   check('…and a re-modelled carrier\'s cargo stays where it stood in the world (its pos is carrier-local)', after12.every((v: number, i: number) => Math.abs(v - before12[i]) < 1e-6), JSON.stringify({ before12, after12 }));
-  check('…riding the rebuilt carrier at once, with no collider of its own', stub.entities.get('top12')?.userData?.mountedTo === 'base12' && !stub.colliders.has('top12'), JSON.stringify({ m: stub.entities.get('top12')?.userData?.mountedTo, c: stub.colliders.get('top12')?.opts }));
+  check('…riding the rebuilt carrier at once, keeping its own collider', stub.entities.get('top12')?.userData?.mountedTo === 'base12' && stub.colliders.has('top12'), JSON.stringify({ m: stub.entities.get('top12')?.userData?.mountedTo, c: stub.colliders.get('top12')?.opts }));
   await settle(); drain();
   check('…and the rebuilt carrier does re-mount it', stub.entities.get('top12')?.parent === stub.entities.get('base12'), JSON.stringify(stub.entities.get('top12')?.parent?.userData));
   // one batch (a catch-up) folds the cargo's parent away and deletes its carrier: 'gone' runs first, so retire() steps it off

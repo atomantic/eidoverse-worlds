@@ -5,18 +5,18 @@
 import "../harness/fixture-ids.ts";
 import fs from "node:fs";
 import { ENGINE } from "../gate/common.ts";
-import { openWorld } from "../harness/filehost.ts";
-import { simFold } from "../harness/labmodels.js";
-import { ENG, labWorld } from "../harness/labworld.ts";
-import { scratchWorld } from "../harness/scratchworld.ts";
+import { openWorld } from "../harness/file-host.ts";
+import { simFold } from "../harness/lab-models.js";
+import { ENG, labWorld } from "../harness/lab-world.ts";
+import { scratchWorld } from "../harness/scratch-world.ts";
 import { readLog, fold, digest } from "../../shared/protocol/fold.js";
-import { worldHistoryRows, mergeHistory } from "../../client/lib/edit/historyrows.js";
+import { worldHistoryRows, mergeHistory } from "../../client/lib/edit/history-rows.js";
 import { suite } from "../gate/suite.ts";
 
 const SU = suite("authority-unit", { quiet: true, cap: Infinity });
 const { ok, done } = SU;
 
-// ---- 1. history-rows (client/lib/edit/historyrows.js + authority history pagination) ----
+// ---- 1. history-rows (client/lib/edit/history-rows.js + authority history pagination) ----
 {
   const nameOf = (id: string) => ({ "u-a": "Ann", "u-b": "Bob" } as any)[id] ?? id;
   const entries = [
@@ -53,6 +53,15 @@ const { ok, done } = SU;
     "HR8 Older… reaches the motion acts, and a refresh landing after it keeps them (and the deeper cursor), no row duplicated or fused (losses are checked for the motion rows only)", [late.entries.length, late.next, st.next]);
   const fresh = mergeHistory({ entries: [], next: null, paged: false }, r3.entries, r3.next ?? null, false);
   ok(fresh.entries.length === 20 && fresh.next === r3.next, "HR9 without an Older… read, a refresh is the newest page alone", fresh.entries.length);
+  // world history pagination with verbs: ['request'] and before: next (beyond 30 entries)
+  for (let k = 0; k < 12; k++) W.call("set", { id, component: "label", value: `wh ${k}` });
+  const wh1 = W.call("history", { limit: 30, verbs: ["request"] });
+  const whRows1 = worldHistoryRows(wh1.entries, nameOf);
+  const wh2 = W.call("history", { limit: 30, verbs: ["request"], before: wh1.next });
+  const whRows2 = worldHistoryRows(wh2.entries, nameOf);
+  const whMerged = mergeHistory(mergeHistory({ entries: [], next: null, paged: false }, whRows1, wh1.next ?? null, false), whRows2, wh2.next ?? null, true);
+  ok(wh1.ok && whRows1.length === 30 && wh1.next != null && wh2.ok && whRows2.length > 0 && whRows2.every((r: any) => r.seq < wh1.next) && whMerged.entries.length === whRows1.length + whRows2.length,
+    "HR10 world history pages past 30 with verbs:['request'] and before:next", { n1: whRows1.length, next1: wh1.next, n2: whRows2.length, merged: whMerged.entries.length });
   W.close?.();
 }
 
@@ -87,6 +96,12 @@ const { ok, done } = SU;
   { const W = "ghost-hand"; mk(W); take(W, "a", 0); take(W, "b", 3); call(W, "vic", "move", { to: [0, 0, 0] });
     const r = call(W, "vic", "put", { id: "b" });
     ok(r.ok && pos(W, "b")[1] === 0, "H2 …and the same with no `at` (straight down from the hand)", { r: code(r), b: pos(W, "b") }); }
+  { const W = "lake"; mk(W, false);   // 6 m of water, no physics: the thing is set down, not dropped
+    call(W, "rowan", "set", { id: "@world", component: "terrain", value: { amplitude: 0, size: 80, features: [{ type: "flatten", x: 20, z: 0, radius: 6, height: -6, edge: 0.01 }] } });
+    call(W, "rowan", "set", { id: "@world", component: "water", value: { level: 0 } });
+    call(W, "rowan", "create", { id: "f", model: "crate", components: { grabbable: { who: "basic" }, transform: { pos: [20.6, -0.6, 0] } } });
+    call(W, "vic", "move", { to: [20, -1, 0], teleport: true }); const g = call(W, "vic", "grab", { id: "f" }), far = call(W, "vic", "put", { id: "f", at: [20, 0] }), r = call(W, "vic", "put", { id: "f" });
+    ok(g.ok && code(far) === "out-of-reach" && r.ok && pos(W, "f")[1] < -5.9, "H2b a swimmer lets go with no place named: it goes straight down to the bed; a place it names is still reach-checked", { g: code(g), far: code(far), r: code(r), f: pos(W, "f") }); }
   { const W = "sliver"; mk(W); take(W, "b", 3); call(W, "vic", "move", { to: [1.2, 0, -0.8] }); call(W, "vic", "move", { to: [0.6, 0, -0.7] });
     const r = call(W, "vic", "put", { id: "b", at: [0.48, 0] }); clock.advance(6000);
     const w = openWorld(root, W); const p = simFold(w.entries, w.now())?.sim?.bodies?.b?.p ?? pos(W, "b");

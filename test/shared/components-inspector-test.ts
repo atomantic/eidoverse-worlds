@@ -12,16 +12,16 @@
 // read as the view (shared/protocol/view.js); a translated light is a thing with a light component.
 import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { inspectSchema, fieldAt, editOps, partLabel, libLabel } from '../../shared/editschema.js';
+import { inspectSchema, fieldAt, editOps, partLabel, libLabel } from '../../shared/edit-schema.js';
 import { componentsOf } from '../../shared/components.js';
 import { translate } from '../../tools/import-v1/translate-v1.js';
 import { viewState } from '../../shared/protocol/view.js';
 import { enc } from '../../shared/protocol/names.js';
 import { emptyState, applyInPlace, opsOf } from '../../shared/protocol/fold.js';
 import { v1FoldBuild } from '../../tools/import-v1/build.ts';
-import { scratchWorld, flat } from '../harness/scratchworld.ts';
+import { scratchWorld, flat } from '../harness/scratch-world.ts';
 import { registerDraft, trustedOf } from '../../shared/drafts.js';
-import { materialize, COMPONENTS } from '../../shared/protocol/componentspec.js';
+import { materialize } from '../../shared/protocol/component-spec.js';
 import { pathList } from "../gate/common.ts";
 import { suite } from "../gate/suite.ts";
 
@@ -166,9 +166,9 @@ check('add.Spin with a whole motion present → refused, says why', v({ 'add.Spi
   // add.Light on a model makes a Light CHILD, a metre up
   const L = through({ 'add.Light': null }, open);
   { const o: any = L.r.ops[0]; const cc = o?.args?.components ?? {};
-    check('add.Light on a model → ONE create: a child light a metre up, under c1, with its fields spelled out (write-new-on-edit)', L.r.ops.length === 1 && o.verb === 'create' && o.args.id === '$light' && cc.parent?.to === 'c1' && JSON.stringify(cc.transform?.pos) === '[0,1,0]' && JSON.stringify(cc.light) === JSON.stringify((({ color, intensity, range }) => ({ color, intensity, range }))(COMPONENTS.light.defaults)), JSON.stringify(L.r.ops)); }
+    check('add.Light on a model → ONE create: a child light a metre up, under c1, with its fields spelled out (write-new-on-edit)', L.r.ops.length === 1 && o.verb === 'create' && o.args.id === '$light' && cc.parent?.to === 'c1' && JSON.stringify(cc.transform?.pos) === '[0,1,0]' && JSON.stringify(cc.light) === JSON.stringify((({ color, intensity, range }) => ({ color, intensity, range }))(materialize('light', {}).value)), JSON.stringify(L.r.ops)); }
   { const kid: any = Object.values(L.W.view().entities).find((e: any) => e?.parent?.to === 'c1' && e.light != null);   // the created child, in the door's view (the door fills the rest of light)
-    check('…through the door the child is lit with exactly those values, under c1 (c1 itself unlit)', L.res.ok && L.after?.light === undefined && !!kid && kid.parent.to === 'c1' && JSON.stringify(kid.pos) === '[0,1,0]' && Object.entries((({ color, intensity, range }) => ({ color, intensity, range }))(COMPONENTS.light.defaults)).every(([k, v]) => kid.light[k] === v), JSON.stringify([L.res.refused, kid])); }
+    check('…through the door the child is lit with exactly those values, under c1 (c1 itself unlit)', L.res.ok && L.after?.light === undefined && !!kid && kid.parent.to === 'c1' && JSON.stringify(kid.pos) === '[0,1,0]' && Object.entries((({ color, intensity, range }) => ({ color, intensity, range }))(materialize('light', {}).value)).every(([k, v]) => kid.light[k] === v), JSON.stringify([L.res.refused, kid])); }
 }
 check('Add Component lists blocked entries with a reason; Light and Collider are no longer among them', (() => { const s = inspectSchema(crate, 'c1'); const st = s.sections.add.find((a: any) => a.name === 'Structure'); const ok = (n: string) => s.sections.add.some((a: any) => a.name === n && !a.blocked); return !!st?.blocked && ok('Particles') && ok('Light') && ok('Collider'); })());
 check('Add Component does not offer Guard as addable (merged into Lock)', (() => { const g = inspectSchema(crate, 'c1').sections.add.find((a: any) => a.name === 'Guard'); return !g || (!!g.blocked && /lock/i.test(g.blocked)); })(),

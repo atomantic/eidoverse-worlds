@@ -4,10 +4,11 @@
 //     if (true) { // MUTANT: every busy verdict retries
 // still passed the policy's own test, which checked the WIRING with regexes.
 //
-// This suite imports client/lib/xr/xr_entry_effects.js — the same module xr.js imports — and runs it
+// This suite imports client/lib/xr/xr-entry-effects.js — the same module xr.js imports — and runs it
 // with fake timers. Breaking the scheduling breaks this.
-import { makeEntryEffects, handleEntryFailure } from '../../client/lib/xr/xr_entry_effects.js';
-import { decideEntryFailure, retryIsCurrent, BUSY_RETRY_MS } from '../../client/lib/xr/xr_entry_policy.js';
+import { makeEntryEffects, handleEntryFailure } from '../../client/lib/xr/xr-entry-effects.js';
+import { decideEntryFailure, retryIsCurrent, BUSY_RETRY_MS } from '../../client/lib/xr/xr-entry-policy.js';
+import { makeSessionAsk, ANSWER_MS } from '../../client/lib/xr/xr-entry-wait.js';
 import { readFileSync } from 'node:fs';
 import { suite } from "../gate/suite.ts";
 
@@ -33,7 +34,7 @@ const weird = () => Object.assign(new Error('something else entirely'), { name: 
 // the REAL policy drives the effects, so the two are bound end to end
 const onBusy = (isRetry) => decideEntryFailure(busy(), { isRetry, gpu: false });
 
-// ── 0. the policy's own verdicts (xr_entry_policy.js), the rows §1–4 don't already prove through the effects. Mutations
+// ── 0. the policy's own verdicts (xr-entry-policy.js), the rows §1–4 don't already prove through the effects. Mutations
 // that turn a row red: busy detection drops the message test · absent detection dropped (either arm) · the gpu branch
 // moved AFTER the absent branch · retryIsCurrent `===` → `!==` or ignoring null
 console.log('\n— 0. the policy, on its own —');
@@ -230,11 +231,42 @@ console.log('\n— 5. THE SEAM, executed: decide → act → what the caller mus
       `first pending=${r.eff.hasPending} retry pending=${r2.eff.hasPending}`); }
 }
 
+console.log('\n— 5b. a browser that never answers the request, or answers late —');
+{
+  const turn = () => new Promise((r) => setImmediate(r));
+  const mk = () => {
+    const w = { asks: 0, questions: 0, closed: 0, unwanted: [], waits: [], done: undefined };
+    w.ask = makeSessionAsk({
+      request: () => { w.asks++; return new Promise((ok, no) => { w.answer = ok; w.refuse = no; }); },
+      stillWaiting: () => { w.questions++; return new Promise((r) => { w.say = r; }); },
+      stopAsking: () => { w.closed++; }, unwanted: (s) => w.unwanted.push(s),
+      setTimer: (fn, ms) => { w.waits.push(ms); w.late = fn; return fn; }, clearTimer: () => {},
+    });
+    w.go = () => { w.done = undefined; w.ask({}).then((s) => { w.done = s; }, (e) => { w.done = e.message; }); return turn(); };
+    return w;
+  };
+  { const w = mk(); await w.go(); w.late(); await turn();
+    check('no answer in 15 s: the person is asked, once', ANSWER_MS === 15000 && w.waits[0] === ANSWER_MS && w.questions === 1 && w.done === undefined, JSON.stringify(w));
+    w.say(true); await turn(); w.late(); await turn();
+    check('keep waiting: asked again after another 15 s, on the same request (the browser refuses a second)', w.questions === 2 && w.asks === 1, JSON.stringify(w));
+    w.answer('S'); await turn();
+    check('an answer with the question still up takes the question down and goes in', w.done === 'S' && w.closed === 1 && !w.unwanted.length, JSON.stringify(w)); }
+  { const w = mk(); await w.go(); w.late(); await turn(); w.say(false); await turn();
+    check('carry on without VR: the entry is over', w.done === null, String(w.done));
+    await w.go(); w.answer('S'); await turn();
+    check('…asked for again while the request is still out: it is that request that goes in', w.done === 'S' && w.asks === 1 && !w.unwanted.length, JSON.stringify(w)); }
+  { const w = mk(); await w.go(); w.late(); await turn(); w.say(false); await turn(); w.answer('S'); await turn();
+    check('a session granted after they carried on is handed back to be ended, never left live and never entered', w.unwanted[0] === 'S' && w.done === null, JSON.stringify(w));
+    await w.go(); check('…and the next click asks afresh', w.asks === 2);
+    w.refuse(new Error('no')); await turn(); check('a refusal is still the browser\'s own error', w.done === 'no', String(w.done)); }
+}
+
 console.log('\n— 6. The product itself uses this owner, so this tests the wiring that the reviewer broke —');
 {
   const xr = readFileSync(new URL('../../client/lib/xr/xr.js', import.meta.url), 'utf8');
   check('xr.js imports the effect owner and the seam',
-    /import \{ makeEntryEffects, handleEntryFailure \} from '\.\/xr_entry_effects\.js'/.test(xr));
+    /import \{ makeEntryEffects, handleEntryFailure \} from '\.\/xr-entry-effects\.js'/.test(xr));
+  check('xr.js asks for its session through the wait (5b), nowhere else', /const got = await askSession\(/.test(xr) && (xr.match(/requestSession\(/g) ?? []).length === 1);
   check('xr.js constructs it with real timers', /makeEntryEffects\(\{[\s\S]*?setTimeout/.test(xr));
   check('the entry catch delegates through the tested seam',
     /handleEntryFailure\(\{ effects: entryEffects, decide: decideEntryFailure,/.test(xr));

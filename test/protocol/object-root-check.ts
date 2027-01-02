@@ -3,9 +3,9 @@
 // at a part resolves up to its object (R1); the object's shape reads down through its parts (R2); tree operations walk
 // down from the root (publish, duplicate, delete); and a cup made on a tray has its own root, so it stays its own object.
 //   BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 bun test/protocol/object-root-check.ts
-// Through the real authority (scratch world, test/harness/scratchworld.ts). No server, no browser.
+// Through the real authority (scratch world, test/harness/scratch-world.ts). No server, no browser.
 import { suite } from "../gate/suite.ts";
-import { scratchWorld } from "../harness/scratchworld.ts";
+import { scratchWorld } from "../harness/scratch-world.ts";
 import { objectIn, clickPick } from "../../shared/protocol/objects.js";
 
 const { check, done } = suite("object-root");
@@ -89,7 +89,7 @@ check("control: lint says nothing of the door's plain leaf, or the cup", !lint.s
 
 console.log("\nset origin here (objects.js originPlan): the object keeps its id and everything stays where it is");
 const OPm: any = await import("../../shared/requests.js");
-const { editOps } = await import("../../shared/editschema.js");
+const { editOps } = await import("../../shared/edit-schema.js");
 const kidsOf = (id: string) => Object.keys(st().entities).filter((k) => st().entities[k].c.parent?.to === id).map((k) => [k, st().entities[k].c]);
 const wpos = (id: string) => { const m = W.call("measure", { id }); return m.ok ? m.bounds : null; };
 mk("gate", { transform: { pos: [-15, 0, 5], q: [0, Math.sin(0.3), 0, Math.cos(0.3)], scale: [2, 1, 1] }, label: "gate", mesh: { shape: "box", size: [1, 2, 0.1] }, openable: {}, pivot: { pos: [0.2, 0, 0] } });
@@ -160,9 +160,10 @@ const SHAPE_OK: [string, string, string][] = [
   ["shared/protocol/authority/catalogue.js", "", "where a model's measurement is defined"],
   ["shared/protocol/authority/spatial.js", "", "the index (one record per entity) and the object helpers built on it"],
   ["shared/protocol/authority/physics.js", "const q = ix.rec.get(id).q", "a step's broad phase walks what the index filed"],
+  ["shared/protocol/authority/footing.js", "unread = e.c.model", "asks only whether a model is measured here at all"],
   ["shared/protocol/authority/occupants.js", "ownAabb(st, k)", "it unions every member of a family, parts included"],
-  ["shared/protocol/authority/followups.js", "ix.rec.get(p)", "lint reads each part of the object it judges"],
-  ["shared/protocol/authority/followups.js", "const go = ix.rec.get(o)", "an overlap is found per filed entity, and named by its object"],
+  ["shared/protocol/authority/follow-ups.js", "ix.rec.get(p)", "lint reads each part of the object it judges"],
+  ["shared/protocol/authority/follow-ups.js", "const go = ix.rec.get(o)", "an overlap is found per filed entity, and named by its object"],
   ["shared/protocol/authority/writes.js", "ixb.rec.get(g)", "a delete reads each deleted entity's surfaces, parts among them"],
   ["shared/protocol/authority/writes.js", "const q = ix.rec.get(id).q", "the place search walks what the index filed"],
   ["shared/protocol/authority/drive.js", "geoOf(st, k)", "a hull sweeps what the index filed"],
@@ -174,6 +175,7 @@ check("SH1 every read of one entity's own geometry in the authority is the index
 const NAME_OK: [string, string, string][] = [
   ["mcpl/tools.ts", "return `[${ag.handle(e.id)}]${c.label", "a hierarchy row is one entity, and a part has its own row"],
   ["mcpl/tools.ts", "const hit = (e: any) =>", "the hierarchy's search matches each entity's row"],
+  ["shared/describe.js", "hits = things.filter((t) => searchForm(`${rec(t.id)?.label", "look's search matches a thing's own label, or its model as drawnModel gives it (drawnWords)"],
   ["shared/protocol/sandbox.js", "slug(isEido(comps.model)", "a new id's slug, from the components being created"],
 ];
 const nameFiles = [...filesIn("shared", /\.js$/), ...filesIn("client/lib", /\.js$/), ...filesIn("mcpl", /\.ts$/)];
@@ -281,7 +283,7 @@ const rang = W.call("use", { id: "bell", action: "ring" });
 check("OP1 a bell whose ring plays its own sound, hung: its origin can't move (it says why) and a pivot is kept, so ring still plays", hb2.ok && !!c("bell")?.pivot && !!c("bell")?.sound && rang.ok && c("bell")?.sound?.playing === true
   && /'ring' reaction uses its sound/.test(JSON.stringify(hb2.notes ?? [])), JSON.stringify([hb2.refused, hb2.notes?.find((n: any) => n.hinge), rang.refused]));
 // a static thing's collision shape in the physics engine
-const { engineViewM } = await import("../../shared/protocol/simlayer.js");
+const { engineViewM } = await import("../../shared/protocol/sim-layer.js");
 mk("crate-s", { transform: T([16, 0, 10]), mesh: { shape: "box", size: [1, 1, 1] }, physics: { kind: "static" } });
 const engAt = () => Object.entries(engineViewM(st(), {}).entities).filter(([k]) => objectIn(st(), k) === "crate-s").map(([, v]: any) => v.pos);
 const e0 = engAt(); W.send(OPm.setOrigin("crate-s", c("crate-s"), kidsOf("crate-s"), [0.5, 0, 0]).request);
@@ -477,7 +479,7 @@ const mk0 = (id: string, components: any) => { const r = W0.call("create", { id,
 mk0("beam", { transform: T([0, 2.5, 0]), mesh: { shape: "box", size: [2, 0.2, 0.2] } });
 mk0("seat", { transform: T([5, 0, 5]), mesh: { shape: "box", size: [0.6, 0.05, 0.3] } });
 const h0 = W0.call("place", { id: "seat", hang: "beam", height: 0.5 });
-check("there, what is made has no root, and a hang writes a pivot at the hinge and makes no part, as before", h0.ok && Array.isArray(c0("seat")?.pivot?.pos) && !!c0("seat")?.mesh && !Object.values(st0().entities).some((e: any) => e.c["object-root"] !== undefined) && Object.keys(st0().entities).length === 3,
+check("there, what is made has no root, and a hang writes a pivot at the hinge and makes no part, as before", h0.ok && Array.isArray(c0("seat")?.pivot?.pos) && !!c0("seat")?.mesh && !Object.values(st0().entities).some((e: any) => e.c["object-root"] !== undefined) && Object.keys(st0().entities).length === 4,   // @world, the founded key light, beam, seat
   JSON.stringify([h0.refused, c0("seat")?.pivot]));
 const p0 = W0.call("set", { id: "beam", component: "object-root", value: {} });
 const { OBJECT_ROOTS } = await import("../../shared/protocol/features.js");
@@ -594,12 +596,12 @@ const PROBE = "acme:boats@1";
 let unk: any = null; try { scratchWorld("objroot-unk2", { requires: [PROBE] }); } catch (e: any) { unk = JSON.parse(String(e.message).replace(/^[^{]*/, "")); }
 check("founding a world with a feature this engine lacks: the sentence first, the feature after", unk?.code === "unsupported-feature" && unk.reason?.split("\n")[0] === NEWER_ENGINE && unk.reason.includes(PROBE), JSON.stringify(unk));
 KNOWN_FEATURES.add(PROBE); let Wb: any; try { Wb = scratchWorld("objroot-unread", { requires: [PROBE] }); } finally { KNOWN_FEATURES.delete(PROBE); }
-const AU: any = await import("../../shared/protocol/authority.js"), FH: any = await import("../harness/filehost.ts");
+const AU: any = await import("../../shared/protocol/authority.js"), FH: any = await import("../harness/file-host.ts");
 const rd = AU.request(FH.openWorld(Wb.root, Wb.name), Wb.owner, "set", { id: "@world", component: "label", value: "x" });
 check("a world this engine can't read: the sentence first, what it couldn't read after", !rd.ok && rd.refused?.code === "unreadable" && rd.refused.reason.split("\n")[0] === NEWER_ENGINE && /unsupported-feature/.test(rd.refused.reason), JSON.stringify(rd.refused));
 
 console.log("\nin a world running physics (last: it stamps shapes on everything made after)");
-const { DEFAULT_ENGINE } = await import("../../shared/protocol/simlayer.js");
+const { DEFAULT_ENGINE } = await import("../../shared/protocol/sim-layer.js");
 const pe = W.call("set", { id: "@world", component: "physics-engine", value: { engine: DEFAULT_ENGINE } });
 mk("table-e", { transform: T([-12, 0, -16]), mesh: { shape: "box", size: [1, 0.8, 1] } });
 mk("cup-e", { transform: T([0, 0.8, 0]), mesh: { shape: "box", size: [0.1, 0.1, 0.1] }, physics: { kind: "dynamic" }, parent: { to: "table-e" } });

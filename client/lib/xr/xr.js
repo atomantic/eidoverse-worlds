@@ -1,46 +1,48 @@
-import { confirmCenter } from '../edit/confirmcenter.js';
-import { outOfMyView } from '../edit/myview.js';
+import { floorUnderLyingBody } from '../get-up.js';
+import { confirmCenter, closeCenter } from '../edit/confirm-center.js';
+import { outOfMyView } from '../edit/my-view.js';
 import { installRenderListTolerance, THREE, renderer, camera, scene, XR_BOOT, PREF_HEADSET_SEEN, xrPixelRatio, DESKTOP_FOV } from '../core.js';
-import { decideEntryFailure } from './xr_entry_policy.js';
-import { withXREyes } from './xrpass.js';
-import { installDualWarm } from './xrwarm.js';
-import { makeEntryEffects, handleEntryFailure } from './xr_entry_effects.js';
-import { installEntryClock } from './xr_frame_clock.js';
+import { decideEntryFailure } from './xr-entry-policy.js';
+import { withXREyes } from './xr-pass.js';
+import { installDualWarm } from './xr-warm.js';
+import { makeEntryEffects, handleEntryFailure } from './xr-entry-effects.js';
+import { makeSessionAsk } from './xr-entry-wait.js';
+import { installEntryClock } from './xr-frame-clock.js';
 import { chooseXRLayer, layerOverride, standaloneUA } from './xr-layer-choice.js';
 import { armPoseWatch } from './xr-pose-watch.js';
 import { CONFIG, report, bus, tee } from '../base.js';
-import { frameDebug } from '../render/frameloop.js';
-import { resetFingers, xrBodyDebug } from './xrbody.js';
+import { frameDebug } from '../render/frame-loop.js';
+import { resetFingers, xrBodyDebug } from './xr-body.js';
 import { stroke, fillPath } from '../ui/icons.js';
-import { xrPanelsEnter, xrPanelsExit, xrPanelsPick, xrPanelsAt, xrPanelsPress, xrPanelsDrag, xrPanelsReleasePress, showXRPanel, xrPanelHas, xrPanelOpen, xrPanelsGrab, xrPanelRelease, xrPanelsShown, xrPanelsHideToggle, xrPanelsHidden } from './xrpanels.js';
-import { TEXT_SEL, domQuadsScroll, domQuadResizeBegin, domQuadResizeMove, domQuadResizeEnd, domQuadsRevealOnly, domQuadMesh } from './domquad.js';
+import { xrPanelsEnter, xrPanelsExit, xrPanelsPick, xrPanelsAt, xrPanelsPress, xrPanelsDrag, xrPanelsReleasePress, showXRPanel, xrPanelHas, xrPanelOpen, xrPanelsGrab, xrPanelRelease, xrPanelsShown, xrPanelsHideToggle, xrPanelsHidden } from './xr-panels.js';
+import { TEXT_SEL, domQuadsScroll, domQuadResizeBegin, domQuadResizeMove, domQuadResizeEnd, domQuadsRevealOnly, domQuadMesh } from './dom-quad.js';
 import { myState, camYaw, setCamYaw, setXrProbe } from '../player/controller.js';
 import { xrIntent, setXrSession } from '../player/input.js';
-import { ringActionEntries } from '../ui/actionbar.js';
-import { entities, bagOf, socketsOn, objectOfId } from '../world.js';
-import { xrHand as grabHand, bindPresenting as bindGrabPresenting } from '../thingphysics.js';
+import { ringActionEntries } from '../ui/action-bar.js';
+import { entities, componentMapOf, socketsOn, objectOfId } from '../world.js';
+import { xrHand as grabHand, bindPresenting as bindGrabPresenting } from '../hand-actions.js';
 import { flashHint, toast } from '../ui/ui.js';
-import { vrMicPreflight } from './vrmic.js';
+import { vrMicPreflight } from './vr-mic.js';
 import { makePointerLine, makeSurfaceDot, placeSurfaceDot, hideSurfaceDot, setSurfaceDotKind } from './pointer.js';
-import { markXrAbsent, registerXrGlyph, micGlyph, earGlyph, xrGlyph, micLive, earOn, flipEar } from '../audio/mictoggle.js';
-import { setPttHeld } from '../audio/micstate.js';
-import { pttMode } from '../audio/voiceconsent.js';
-import './xrmicicon.js';
-import { repaintSlots, followMicIndicator } from './xrringpaint.js';
-import { svgImage } from './svgimage.js';
+import { markXrAbsent, registerXrGlyph, micGlyph, earGlyph, xrGlyph, micLive, earOn, flipEar } from '../audio/mic-toggle.js';
+import { setPttHeld } from '../audio/mic-state.js';
+import { pttMode } from '../audio/voice-consent.js';
+import './xr-mic-icon.js';
+import { repaintSlots, followMicIndicator } from './xr-ring-paint.js';
+import { svgImage } from './svg-image.js';
 import { markActive } from '../ui/presence.js';
-import { platePick, aimPlate, platePress } from '../avatar/platecard.js';
+import { platePick, aimPlate, platePress } from '../avatar/plate-card.js';
 import { makeDwell } from '../ui/dwell.js';
-import { showXRTip, hideXRTip, dropXRTip, tipTextFor } from './xrtip.js';
-import { pointerVisible, dotVisible, looksAtWorld, interactable, smoothPose, stickStep, angleTo, rayMatrixTo } from './xrpointer.js';
-import { dockPins } from '../ui/ui-dock.js';
-import { xrScales, toRigLocal } from '../../../shared/bodyscale.js';
+import { showXRTip, hideXRTip, dropXRTip, tipTextFor } from './xr-tip.js';
+import { pointerVisible, dotVisible, looksAtWorld, interactable, smoothPose, stickStep, angleTo, rayMatrixTo } from './xr-pointer.js';
+import { dockPins } from '../ui/dock.js';
+import { xrScales, toRigLocal } from '../../../shared/body-scale.js';
 import { perf } from '../render/perf.js';
 import { textureAnisotropy } from '../render/anisotropy.js';
 import { renderCensusTake, renderCensusTick, renderCensusPeek, renderCensusReset, setXRCurtain, drawStats } from '../render/render.js';
-import { warm, P_AMBIENT } from '../render/warmqueue.js';
+import { warm, P_AMBIENT } from '../render/warm-queue.js';
 import { xrPrefs, xrResScale } from './xr-prefs.js';
-import { CURL_PROBE, curlProbeTake, sampleFingerCurl, bindCurlSource } from './xr-fingercurl.js';
+import { CURL_PROBE, curlProbeTake, sampleFingerCurl, bindCurlSource } from './xr-finger-curl.js';
 import { scaleState, puppetScale, avatarEyeY, loadSavedScale, sampleDeviceScale, bindScaleHost } from './xr-scale.js';
 
 let getSelf = () => null;
@@ -69,7 +71,11 @@ export function withHeadShown(fn) {
   if (!choppedHead) return fn();
   const b = choppedHead.bone, kept = b.scale.clone();
   b.scale.copy(choppedHead.scale);
-  try { return fn(); } finally { b.scale.copy(kept); }
+  // the skeleton too: three works out a skeleton's matrices once an animation frame, so a pass that is not the frame's first would
+  // draw the head as the first one had it, and the eyes after a mirror would find it back in front of them
+  const pose = () => { const top = fpVrm.scene; top.updateMatrixWorld(true); top.traverse((o) => { if (o.isSkinnedMesh) o.skeleton.update(); }); };
+  pose();
+  try { return fn(); } finally { b.scale.copy(kept); pose(); }
 }
 let selfDrawn = 0, selfDrawnLast = 0, drawHookVrm = null;
 function hookSelfDraws() {
@@ -83,7 +89,7 @@ const rig = new THREE.Group();
 export const xrRig = () => rig;
 export const xrHands = () => hands;
 bindCurlSource(sourceFor);
-rig.name = 'xr-rig';
+rig.name = 'xr-rig'; rig.userData.overlay = true;   // rays, panels, the mic: nothing in it is in the world (your hands are your avatar's)
 let presenting = false;
 const VRPROBE = CONFIG.params.has('vrprobe');
 let vrprobeTimer = null, vrprobeLast = null, vrprobeT0 = 0;
@@ -237,7 +243,7 @@ function rayHitEntity(handRay, far = 24) {
   while (n && !n.userData.entityId) n = n.parent;
   const normal = hit?.face ? hit.face.normal.clone().transformDirection(hit.object.matrixWorld) : null;
   const id = n ? objectOfId(n.userData.entityId) : null;   // a part's object (shared/protocol/objects.js)
-  return n ? { id, dist: hit.distance, point: hit.point, normal, interactable: interactable(bagOf(id), socketsOn(id).length) } : null;
+  return n ? { id, dist: hit.distance, point: hit.point, normal, interactable: interactable(componentMapOf(id), socketsOn(id).length) } : null;
 }
 
 
@@ -247,7 +253,7 @@ const dwells = { left: makeDwell(), right: makeDwell() };
 const entSeen = { left: null, right: null };
 const bentRay = { left: { matrixWorld: new THREE.Matrix4() }, right: { matrixWorld: new THREE.Matrix4() } };
 const _sp = new THREE.Vector3(), _so = new THREE.Vector3(), _sd = new THREE.Vector3();
-const stickAlive = (h) => !!h.obj?.parent && h.obj.visible && (h.obj.material?.opacity ?? 1) >= 0.1 && !h.obj.userData?.occluded
+const stickAlive = (h) => !!h.obj?.parent && h.obj.visible && (h.obj.userData?.cardVis ?? h.obj.material?.opacity ?? 1) >= 0.1 && !h.obj.userData?.occluded
   && (typeof h.key === 'string' || h.key?.isConnected !== false);
 function rayTargets(ray, eye) {
   const panel = xrPanelsAt(ray);
@@ -487,6 +493,28 @@ const entryEffects = makeEntryEffects({
   enter: (o) => enterVR(o), markAbsent: (v) => markXrAbsent(v),
 });
 let entryNo = 0;
+const askSession = makeSessionAsk({
+  request: (init) => navigator.xr.requestSession('immersive-vr', init),
+  stillWaiting: async () => {
+    tee(`[xr] enter #${sessionNo}: no answer from the browser or headset yet — asking whether to keep waiting`);
+    xrVeilShow(false);
+    const yes = await confirmCenter({
+      title: "Your headset isn't answering",
+      body: "Check that it's awake, and that SteamVR (or your headset's own app) is running and not showing an error. If it answers while you wait, you'll go straight in. If it stays stuck, restart that app and reload this page.",
+      ok: 'Keep waiting', cancel: 'Carry on without VR',
+    });
+    tee(`[xr] enter #${sessionNo}: ${yes ? 'still waiting' : 'the question was closed'}`);
+    if (yes) xrVeilShow(true, 'waiting for your headset');
+    return yes;
+  },
+  stopAsking: closeCenter,
+  unwanted: (s) => {
+    tee('[xr] the headset answered after the wait was given up — ending that session');
+    s.end().catch(() => {});
+    toast('your headset is answering now — click the visor to enter VR', 'info', 12000);
+  },
+  setTimer: (fn, ms) => setTimeout(fn, ms), clearTimer: (t) => clearTimeout(t),
+});
 const cancelBusyRetry = (why) => entryEffects.cancel(why);
 async function enterVR({ retryOf = null } = {}) {
   if (entering) { tee(`[xr] enter refused: a session request is already in flight`); return; }
@@ -506,8 +534,9 @@ async function enterVR({ retryOf = null } = {}) {
     const optionalFeatures = ['local-floor', 'bounded-floor', 'hand-tracking'];
     try {
       installRenderListTolerance();
-      session = await navigator.xr.requestSession('immersive-vr',
-        gpu ? { requiredFeatures: ['webgpu'], optionalFeatures } : { optionalFeatures });
+      const got = await askSession(gpu ? { requiredFeatures: ['webgpu'], optionalFeatures } : { optionalFeatures });
+      if (!got) return;   // the person carried on without VR
+      session = got;
     } catch (e) {
       const next = handleEntryFailure({ effects: entryEffects, decide: decideEntryFailure,
                                         error: e, intent: myEntry, retryOf, gpu });
@@ -532,7 +561,7 @@ async function enterVR({ retryOf = null } = {}) {
     scaleState.samples.length = 0; scaleState.locked = false; scaleState.firstAt = 0; scaleState.k = 1; scaleState.source = 'fallback'; loadSavedScale();
     bus.emit('xr:loop');
     const tReq = performance.now();
-    // the window.rAF shim (xr_frame_clock.js): installed before setSession so its restore runs ahead of three's 'end';
+    // the window.rAF shim (xr-frame-clock.js): installed before setSession so its restore runs ahead of three's 'end';
     // `saved` is the page's first capture, re-passed every entry (test/client/xr-session-lifecycle-test.mjs)
     sessionEnded = false;
     frameClock = installEntryClock({
@@ -652,10 +681,12 @@ async function enterVR({ retryOf = null } = {}) {
  *  the head/arm solve, or grips and camera lag the body a frame. */
 export function syncRigToBody() {
   if (!presenting) return;
-  const u = xrScales(getSelf()?.userScale ?? 1, scaleState.k).rig;
+  const av = getSelf(), u = xrScales(av?.userScale ?? 1, scaleState.k).rig;
   if (rig.scale.x !== u) rig.scale.setScalar(u);
+  // a lying body's root is about a hip's height below the floor it lies on: your own floor stops at that floor
+  const y = av?._limp ? Math.max(myState.pos.y, floorUnderLyingBody(av)) : myState.pos.y;
   const c = Math.cos(rig.rotation.y), sn = Math.sin(rig.rotation.y);
-  rig.position.set(myState.pos.x - u * (c * recentre.x + sn * recentre.z), myState.pos.y + u * recentre.y, myState.pos.z - u * (-sn * recentre.x + c * recentre.z));
+  rig.position.set(myState.pos.x - u * (c * recentre.x + sn * recentre.z), y + u * recentre.y, myState.pos.z - u * (-sn * recentre.x + c * recentre.z));
   rig.updateMatrixWorld(true);
   renderer.xr.updateCamera(camera);
 }
@@ -950,7 +981,8 @@ export function updateXR(dtSec = 1 / 72) {
     domQuadsRevealOnly(reveal);
   }
 
-  if (fpVrm !== getSelf()?.vrm) selfFirstPerson(true);
+  // limp, the body lies apart from your eyes: draw its head
+  { const av = getSelf(); if (av?._limp) { if (choppedHead) selfFirstPerson(false); } else if (fpVrm !== av?.vrm) selfFirstPerson(true); }
   hookSelfDraws(); selfDrawnLast = selfDrawn; selfDrawn = 0;
 
   syncRigToBody();
@@ -1035,22 +1067,22 @@ export async function initXR() {
 
   slots[0] ??= makeHand(0); slots[1] ??= makeHand(1);
   hands.left ??= slots[0]; hands.right ??= slots[1];
-  warm('xr hands', async () => {
+  warm('xr hands', async (alive) => {
     const dots = [hands.left?.dot, hands.right?.dot].filter(Boolean);
     for (const d of dots) { d.visible = true; setSurfaceDotKind(d, 'click'); d.userData.parts.rim.visible = d.userData.parts.core.visible = true; }
     const meshes = []; rig.traverse((o) => { if (o.isMesh) meshes.push(o); });
-    try { for (const m of meshes) { m.frustumCulled = false; try { await renderer.compileAsync(m, camera, scene); } catch { } } }
+    try { for (const m of meshes) { m.frustumCulled = false; try { await renderer.compileAsync(m, camera, scene); } catch { } alive(); } }
     finally { for (const d of dots) { setSurfaceDotKind(d, 'dot'); if (d.parent === rig) d.visible = false; } }
   }, { p: P_AMBIENT });
 
   { let tries = 0; const iv = setInterval(() => { warmXRPipelines(); if (xrWarmed || ++tries > 240) clearInterval(iv); }, 500); }
   registerXrGlyph({
-    // core.js picks the backend that can present (WebGL until Chrome's WebGPU-XR ships unflagged)
+    // core.js picks the backend that presents (WebGL, unless the address asks for WebGPU)
     onclick: () => {
       if (presenting) { leaveVR('visor'); return; }
       // just after a leave, a controller trigger IS a click wherever the pointer sits: refuse re-entry for 1.5 s
       if (performance.now() - lastLeaveAt < 1500) { tee('[xr] visor: enter ignored (left VR less than 1.5 s ago)'); return; }
-      // ASK FOR THE MIC ON THE FLAT PAGE FIRST, where the browser can show it; a fresh click then enters (vrmic.js)
+      // ASK FOR THE MIC ON THE FLAT PAGE FIRST, where the browser can show it; a fresh click then enters (vr-mic.js)
       void vrMicPreflight(visorEnter);
     },
     live: () => presenting,
@@ -1058,14 +1090,14 @@ export async function initXR() {
   function visorEnter() {
     if (XR_BOOT) { enterVR(); return; }
     if (!renderer.backend?.isWebGPUBackend) { tee('[xr] visor: enter in place (WebGL, no reload)'); enterVR(); return; }
-    tee('[xr] visor: WebGPU backend — asking before the reload onto WebGL');
+    tee('[xr] visor: WebGPU backend — asking before the reload');
     confirmCenter({
       title: 'Restart the page for VR?',
-      body: "This browser can't show VR from its WebGPU renderer yet, so entering VR reloads the page on WebGL 2. Unsaved typing in panels is lost.",
+      body: 'Entering VR reloads this page. Unsaved typing in panels is lost.',
       ok: 'Restart in VR', cancel: 'Not now',
     }).then((yes) => {
       if (!yes) { tee('[xr] visor: reload declined'); return; }
-      toast('restarting on WebGL 2 for VR', 'info', 4000);
+      toast('restarting for VR', 'info', 4000);
       tee('[xr] visor: reload (vr-webgl)');
       const u = new URL(location.href); u.searchParams.set('xr', '1'); u.searchParams.set('why', 'vr-webgl');
       setTimeout(() => { location.href = u; }, 300);

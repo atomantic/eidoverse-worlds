@@ -1,5 +1,5 @@
-import { mediaTier } from './mediasrc.js';
-import { graphemes, graphemeList, quoted } from './text.js';
+import { mediaTier } from './media-src.js';
+import { graphemes, graphemeList, quoted, fileWords } from './text.js';
 
 export const SOUND_DIR = 'eidoverse/assets/';
 export const SOUND_STORE = 'store/audio/';
@@ -61,7 +61,7 @@ export function gainAt(d, near = SOUND_DEFAULTS.near, radius = SOUND_DEFAULTS.ra
 }
 
 /** Validate an authored bag. `ok:false` carries WHY; `ok:true` the normalized sound, notes for anything coerced, and
- *  `tier` (shared/mediasrc.js: who may fetch an https src). `clip`: as normalizePicture's. */
+ *  `tier` (shared/media-src.js: who may fetch an https src). `clip`: as normalizePicture's. */
 export function normalizeSound(data, { clip = false } = {}) {
   if (!data || typeof data !== 'object' || Array.isArray(data)) {
     return { ok: false, why: 'sound data must be an object {src, playing?, loop?, volume?, pitch?, near?, radius?, spatial?, t0?, description?}' };
@@ -117,5 +117,5 @@ export function describeSound(data, now = null) {
   else if (data.loop === false) state = Number.isFinite(data.t0) && Number.isFinite(now) ? `last played ${Math.max(0, Math.round((now - data.t0) / 1000))} s ago (one-shot)` : 'a one-shot';
   else state = `playing (loops; heard within ${+radius.toFixed(1)} m)`;
   const tail = ok ? '' : ' (not heard: invalid declaration)';
-  return said ? `a sound, ${state}: ${quoted(said, SOUND_DESCRIPTION_MAX)}${tail}` : `a sound, ${state} (${file ?? 'no file'})${tail}`;
+  return said ? `a sound, ${state}: ${quoted(said, SOUND_DESCRIPTION_MAX)}${tail}` : `a sound, ${state} (${fileWords(file ?? 'no file')})${tail}`;
 }

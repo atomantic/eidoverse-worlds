@@ -9,7 +9,7 @@
 // no network, no real OPFS/worker — each fault is injected, not awaited.
 
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
-import { tryUntil, pause } from "../gate/wait.ts";
+import { until, tryUntil, pause } from "../gate/wait.ts";
 import { suite } from "../gate/suite.ts";
 GlobalRegistrator.register();
 
@@ -45,7 +45,7 @@ console.log("\n— model/config pairing: wrong combinations refuse, and say why 
   const realStorage = (navigator as unknown as Record<string, unknown>).storage;
   Object.defineProperty(navigator, "storage", { value: { getDirectory: async () => ({}) }, configurable: true });
   await import("../../client/lib/audio/engines.js");
-  const ve = await import("../../client/lib/audio/voiceengines.js");
+  const ve = await import("../../client/lib/audio/voice-engines.js");
   const onnx = new File([new Uint8Array(64)], "voice.onnx");
   const pairCfg = new File(["{}"], "voice.onnx.json");
   const stray = new File([new Uint8Array(64)], "readme.txt");
@@ -73,7 +73,7 @@ console.log("\n— OPFS refusal: storage failure is a truthful error, not a read
     value: { getDirectory: async () => { throw new DOMException("Quota exceeded", "QuotaExceededError"); } },
     configurable: true,
   });
-  const ve = await import("../../client/lib/audio/voiceengines.js");
+  const ve = await import("../../client/lib/audio/voice-engines.js");
   const onnx = new File([new Uint8Array(64)], "voice.onnx");
   const cfg = new File([JSON.stringify({ audio: { sample_rate: 22050 } })], "voice.onnx.json");
   let err: unknown = null, result: unknown = null;
@@ -87,7 +87,7 @@ console.log("\n— OPFS refusal: storage failure is a truthful error, not a read
 
 console.log("\n— remembered voices: every permission state, and forget —");
 {
-  const store = await import("../../client/lib/audio/voicestore.js");
+  const store = await import("../../client/lib/audio/voice-store.js");
   const handle = (q: string, r = q) => ({
     queryPermission: async () => q,
     requestPermission: async () => r,
@@ -137,7 +137,7 @@ console.log("\n— phonemizer worker: death rejects pending; recovery works —"
     terminate() {}
   }
   (globalThis as Record<string, unknown>).Worker = FakeWorker;
-  const phon = await import("../../client/lib/audio/piperphon.js");
+  const phon = await import("../../client/lib/audio/piper-phon.js");
   // absolute URLs: happy-dom's location is about:blank, which cannot resolve
   // relative wasm paths — and URL resolution is not what this block tests.
   const wasmPaths = { piperWasm: "http://localhost/vendor/piper/piper_phonemize.wasm",
@@ -184,7 +184,7 @@ console.log("\n— endpoint voice: socket death settles synthesis; queue never w
     close() { this.readyState = 3; this.onclose?.(); }
   }
   (globalThis as Record<string, unknown>).WebSocket = FakeWs;
-  const bv = await import("../../client/lib/audio/browservoice.js");
+  const bv = await import("../../client/lib/audio/browser-voice.js");
   const tts = await import("../../client/lib/audio/tts.js");
   const ok = await bv.setEndpointVoice("ws://fake:1/synth", "fake-endpoint");
   check("endpoint connects and registers as the engine", ok === true);
@@ -203,9 +203,35 @@ console.log("\n— endpoint voice: socket death settles synthesis; queue never w
   check("speak() after endpoint death returns promptly", after !== "HUNG", String(after));
 }
 
+console.log("\n— a voice program on this computer, while the browser asks whether the page may reach it —");
+{
+  const { openVoiceSocket } = await import("../../client/lib/audio/voice-program.js") as any;
+  const chip = () => document.getElementById("stchip-voice-program")?.textContent ?? null, says = () => document.getElementById("stpop")?.textContent ?? "";
+  const state = { state: "prompt" };
+  Object.defineProperty(navigator, "permissions", { configurable: true, value: { query: async ({ name }: { name: string }) => { if (name !== "loopback-network") throw new TypeError(name); return state; } } });
+  const realTimeout = globalThis.setTimeout, waits: number[] = [], socks: any[] = [];
+  (globalThis as any).WebSocket = class { readyState = 0; chipThen = chip(); constructor(readonly url: string) { socks.push(this); } close() { this.readyState = 3; } };
+  (globalThis as any).setTimeout = (fn: () => void, ms = 0, ...a: any[]) => { if (ms < 4000) return realTimeout(fn, ms, ...a); waits.push(ms); return realTimeout(() => {}, 0); };
+  try {
+    const slow = openVoiceSocket("ws://127.0.0.1:8927"); await until("the socket is asked for", () => socks.length === 1);
+    const asked = { waits: [...waits], before: socks[0].chipThen, says: says() };
+    state.state = "granted"; socks[0].onopen(); const opened = await slow === socks[0], after = chip();
+    check("while the browser asks, the page says why before it asks, waits a minute, and a slow yes still works",
+      asked.waits.join() === "60000" && /browser is asking/.test(asked.before ?? "") && /program on this computer/.test(asked.says) && opened && after === null, JSON.stringify({ asked, opened, after }));
+    state.state = "prompt"; const later = openVoiceSocket("ws://127.0.0.1:8927"); await until("the socket that waits too long is asked for", () => socks.length === 2);
+    state.state = "granted"; socks[1].onerror(); await tryUntil("it is tried again", () => socks.length === 3, { ms: 500 }); socks[2]?.onopen();
+    check("a yes so slow that the program had dropped the waiting connection still ends in a voice", await later === socks[2] && !!socks[2], JSON.stringify({ tries: socks.length - 1 }));
+    socks.length = 1;
+    state.state = "prompt"; const no = openVoiceSocket("ws://localhost:8927"); await until("the second socket is asked for", () => socks.length === 2);
+    state.state = "denied"; socks[1].onerror(); const refused = await no, told = says();
+    state.state = "granted"; const next = openVoiceSocket("ws://127.0.0.1:8927"); await until("the third socket is asked for", () => socks.length === 3); socks[2].onerror(); await next;
+    check("after a no, it says where to change that; once allowed, a missing program is given up on after 4 s", refused === null && /settings for this site/.test(told) && waits.at(-1) === 4000 && chip() === null, JSON.stringify({ refused, told, waits, chip: chip() }));
+  } finally { globalThis.setTimeout = realTimeout; delete (navigator as any).permissions; }
+}
+
 console.log("\n— panel honesty: the row's state matches the provider's —");
 {
-  const row = await import("../../client/lib/audio/ttsrow.js");
+  const row = await import("../../client/lib/audio/tts-row.js");
   const host = document.createElement("div");
   document.body.appendChild(host);
   try {
@@ -214,7 +240,7 @@ console.log("\n— panel honesty: the row's state matches the provider's —");
     check("panel renders headlessly", host.children.length > 0, `${host.children.length} nodes`);
     // With the endpoint socket dead and no file voice, no row may claim ready:
     // the section must not display a live/ready state for an unavailable provider.
-    const vsrc = await import("../../client/lib/audio/voicesource.js");
+    const vsrc = await import("../../client/lib/audio/voice-source.js");
     const avail = !!vsrc.synthProvider()?.available?.();
     const claimsLive = /\blive\b|\bready\b/i.test(text());
     check("panel does not claim ready while provider unavailable",

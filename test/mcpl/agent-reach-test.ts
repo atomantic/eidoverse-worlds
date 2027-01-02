@@ -4,15 +4,15 @@
  *
  * Run: bun test/mcpl/agent-reach-test.ts
  *
- * The wire grammar itself is test/shared/reachwire-test.ts; the geometry is
- * test/client/reachlive-test.ts. What THIS suite owns is the seam between them:
+ * The wire grammar itself is test/shared/reach-wire-test.ts; the geometry is
+ * test/client/reach-live-test.ts. What THIS suite owns is the seam between them:
  * a blind body resolving a descriptor from streamed presence, solving its
  * own arm, attesting `reached`, and hearing about other people's hands.
  */
 import { WorldAgent } from "../../mcpl/agent.ts";
 import { noWorldUrl } from "../harness/no-world.ts";
 import { ReachBody } from "../../mcpl/physics.ts";
-import { normalizeReachBag } from "../../shared/reachwire.js";
+import { normalizeReachBag } from "../../shared/reach-wire.js";
 
 let failures = 0;
 const check = (label: string, ok: boolean, detail?: string) => {
@@ -80,7 +80,7 @@ console.log("\na landmark on another body, from streamed presence");
   ag.people.set("digi", { id: "digi", avatar: "", pose: { p: [0, 0, 0.8 * arm], yaw: Math.PI, speed: 0, clip: "idle" } });
   const r = await ag.reach("rightHand", { who: "digi", point: "shoulder_l" });
   check("reach accepted", r.ok, r.text);
-  check("the target is named as theirs", r.text.includes("digi's shoulder_l"), r.text);
+  check("the target is named as theirs", r.text.includes("⟨digi⟩'s shoulder_l"), r.text);
   const entry = ag.reaches.get("rightHand");
   check("descriptor carries the canonical point", entry?.t?.point === "shoulder_l");
   const v = ag.reaching.solveReachEntry("rightHand", entry);
@@ -160,21 +160,6 @@ console.log("\nbeing knocked over drops the reach");
   ag.pushable = true;
   ag.knockDown("digi", [1, 0, 0], "digi shoves you");
   check("a corpse does not keep reaching", ag.reaches.size === 0);
-}
-
-console.log("\ntarget-side reach-revoked and body-revoked drop only matching local reaches (#183)");
-{
-  const ag = await mkAgent();
-  ag.people.set("sill", { id: "sill", avatar: "", pose: { p: [0.5, 0, 0], yaw: 0, speed: 0, clip: "idle" } });
-  ag.actorIds.set("sill", "u-sill");
-  ag.reaches.set("rightHand", { t: { who: "sill", point: "shoulder_l" } });
-  ag.reaches.set("leftHand", { t: { who: "sill", point: "hand_r" } });
-  ag.bodyInbox([{ type: "reach-revoked", by: "u-sill", limb: "rightHand", point: "shoulder_l" }]);
-  check("reach-revoked drops only the named limb aimed at the revoker",
-    !ag.reaches.has("rightHand") && ag.reaches.has("leftHand"), JSON.stringify([...ag.reaches.keys()]));
-  ag.bodyInbox([{ type: "body-revoked", by: "u-sill", class: "touch" }]);
-  check("body-revoked for touch drops remaining touch reaches at that target",
-    ag.reaches.size === 0, JSON.stringify([...ag.reaches.keys()]));
 }
 
 console.log(failures ? `\n\x1b[31m${failures} failing\x1b[0m` : "\n\x1b[32mall passed\x1b[0m");

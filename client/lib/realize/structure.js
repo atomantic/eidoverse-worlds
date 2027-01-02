@@ -7,11 +7,11 @@ import { fitStructureBoxes, removeStructureBoxes, removeCollider, fitCollider } 
 import { entities } from '../world.js';
 import { planStructure, makeShader } from '../../../shared/structure.js';
 import { colliderOf } from '../../../shared/components.js';
-import { solidOff } from '../../../shared/protocol/simlayer.js';
+import { solidOff } from '../../../shared/protocol/sim-layer.js';
 import { defsRegistry } from '../defs.js';
-import { applyHidden } from './models.js';
-import { collisionOwnedElsewhere, hiddenIn, offIn } from './models_field.js';
-import { transformOf } from './structuretf.js';
+import { applyHidden, ownedByRoot } from './models.js';
+import { collisionOwnedElsewhere, hiddenIn, offIn } from './models-field.js';
+import { transformOf } from './structure-tf.js';
 import { worldPose, ancestors } from '../../../shared/hierarchy.js';
 import { scale3 } from '../../../shared/scale3.js';
 
@@ -196,21 +196,25 @@ function buildGroup(plan) {
   return { group, geoms };
 }
 
+/** The model a building was placed as isn't drawn (its walls are) and doesn't collide; what hangs on the building (a door
+ *  in its doorway, a picture on its wall) stands under the same node and is drawn. */
 function hideAnchor(id) {
   const anchor = entities.get(id);
   if (!anchor) return;
-  anchor.visible = false;
+  if (anchor.isMesh) anchor.visible = false;
+  else for (const c of anchor.children) if (c.userData?.entityId == null && !c.userData?.emptyMarker && !c.userData?.isGizmo && c.visible) { c.visible = false; c.userData.underBuilding = true; }
   removeCollider(id);
 }
+function showAnchor(anchor) { for (const c of anchor.children) if (c.userData?.underBuilding) { c.visible = true; delete c.userData.underBuilding; } }
 
 function retire(id) {
   const t = tracked.get(id);
   if (!t) return;
   const anchor = entities.get(id);
   if (anchor) {
-    applyHidden(id);
+    applyHidden(id); showAnchor(anchor);
     const ent = state.st.entities[id];
-    if (!collisionOwnedElsewhere(ent, anchor.userData?.mountedTo)) {
+    if (!collisionOwnedElsewhere(ent, ownedByRoot(id, anchor))) {
       try { fitCollider(id, anchor, { collide: colliderOf(ent), localFrame: true, scale: anchor.scale?.x || 1 }); }
       catch (e) { report(`structure anchor restore ${id}`, e); }
     }

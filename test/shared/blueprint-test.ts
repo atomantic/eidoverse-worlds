@@ -3,7 +3,7 @@
 //   BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 bun test/shared/blueprint-test.ts
 //
 // 6. the door's publish (@world blueprints:<hash>) and create {from: <hash>, at} on a scratch world
-//    (test/harness/scratchworld.ts): the record, the copy's tree, its local poses, one act, the door's undo
+//    (test/harness/scratch-world.ts): the record, the copy's tree, its local poses, one act, the door's undo
 // 7. the agent's blueprints / create {from} / look() over the library, its door the scratch door
 //
 // (Sections 1–3, the v1 record API's pure functions, went with it: no runtime caller; 4, 5, 8 went with protocol v1.)
@@ -13,7 +13,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { inspectSchema, fieldAt } from "../../shared/editschema.js";
+import { inspectSchema, fieldAt } from "../../shared/edit-schema.js";
 import { suite } from "../gate/suite.ts";
 // config.ts makes WORLDS_DIR at import: keep the bench out of the repo's worlds/
 const SCRATCH = mkdtempSync(join(tmpdir(), 'ew-blueprint-'));
@@ -28,7 +28,7 @@ const partOf = (E: any, copy: string, key: string) => Object.keys(E).find((x) =>
 const LAMP = 'eidoverse/assets/models/lamp.glb';
 // ---- 6. the door's publish and create {from} ------------------------------------------
 console.log('\n6. publish → @world blueprints:<hash>; create {from: hash, at} → the copy (the real door, a scratch world)');
-const { scratchWorld } = await import('../harness/scratchworld.ts');
+const { scratchWorld } = await import('../harness/scratch-world.ts');
 const { worldPose } = await import('../../shared/hierarchy.js');
 const { qFromYaw, qNorm } = await import('../../shared/rot.js');
 const near = (a: number[], b: number[], e = 2e-3) => a.length === b.length && a.every((v, i) => Math.abs(v - b[i]) <= e);
@@ -54,8 +54,8 @@ let HV = '';   // the record's hash, "sha256:<hex>"
   const hex = HV.replace(/^sha256:/, '');
   check('publish {from, name}: one act, the record\'s hash in its notes, the blueprints entry @world blueprints:<hex> = {name, parts}', r.ok && /^sha256:[0-9a-f]{64}$/.test(HV) && J(libOf(W)[hex]) === J({ name: 'Lamp', parts: 2 }), J([r.refused, r.notes, libOf(W)]));
   const rec = W.getBlob(HV);
-  check('the record: the thing and what is attached, root at the origin (its place is the copy\'s), parts keyed, the publisher named',
-    rec.name === 'Lamp' && rec.root === 'lamp' && rec.by === 'bld' && J(rec.parts.map((p: any) => p.key)) === J(['lamp', 'bulb'])
+  check('the record: the thing and what is attached, root at the origin (its place is the copy\'s), parts keyed, zero person IDs inside the hashed blob',
+    rec.name === 'Lamp' && rec.root === 'lamp' && !('by' in rec) && J(rec.parts.map((p: any) => p.key)) === J(['lamp', 'bulb'])
     && J(rec.parts[0].components.transform.pos) === J([0, 0, 0]) && !rec.parts[0].components.parent && rec.parts[1].components.parent?.to === 'lamp'
     && near(rec.parts[1].components.transform.pos, [0, 1.2, 0], 0) && rec.parts[0].components.label === 'a lamp' && rec.parts[1].components.light.intensity === 4, J(rec));
   check('…the world is untouched by publishing (the lamp stays where it stands)', near(W.rec('lamp').pos, [7, 0, 7], 0) && W.rec('bulb').parent?.to === 'lamp');
@@ -94,6 +94,15 @@ let HV = '';   // the record's hash, "sha256:<hex>"
   W.call('create', { id: 'lamp-3', from: HV, at: { pos: [2, 0, 0] } }, 'bld');
   W.call('set', { id: partOf(W.view().entities, 'lamp-2', 'bulb'), component: 'light', value: { color: 0xffffff, intensity: 2, range: 3 } }, 'bld');
   check('an edit to one copy\'s part changes that copy only, and the record stays as published', E()[partOf(E(), 'lamp-2', 'bulb')].light.intensity === 2 && E()[partOf(E(), 'lamp-3', 'bulb')].light.intensity === 4 && W.getBlob(HV).parts[1].components.light.intensity === 4);
+  // a script's scope may list "self" beside other things: the thing it is on, whichever copy that is
+  const src = W.call('upload', { text: 'world.on("use", () => world.set("self", "label", "on"));\n' }).src;
+  W.call('set', { id: 'lamp', component: 'script:glow', value: { src, scope: { ids: ['self', 'bulb'], comps: ['label'] }, on: ['use'] } });
+  const pub = W.call('publish', { from: 'lamp', name: 'Glowing lamp' }), H = pub.notes?.find((n: any) => n.record)?.record;
+  const made = [W.call('create', { id: 'lamp-4', from: H }), W.call('create', { id: 'lamp-5', from: 'lamp' })];
+  const told = W.call('lint');
+  const scopes = ['lamp-4', 'lamp-5'].map((id) => W.view().entities[id]?.['script:glow']?.scope.ids);
+  check('a script that lists "self" with another part publishes, and a copy and a duplicate of its thing each keep "self" and name their own part, with no link said to be lost or to name nothing', pub.ok && made.every((r) => r.ok && !/"(unbound|keptLinks)"/.test(J(r))) && told.ok && !/"dangling"/.test(J(told))
+    && scopes.every((x, i) => x?.length === 2 && x[0] === 'self' && x[1] !== 'bulb' && W.view().entities[x[1]]?.parent?.to === `lamp-${4 + i}`), J({ refused: pub.refused, made, told, scopes }));
 }
 {
   // a deeper design: a scaled base with a box collider, a tilted half-scale arm, a locked shade with a spin, and a glow
@@ -121,7 +130,7 @@ let HV = '';   // the record's hash, "sha256:<hex>"
   check('the shade is locked (lock is a bool again: recut C11), spins, and carries no rotation order (the order is the viewer\'s)',
     shade?.lock === true && shade?.motion?.type === 'spin' && !Object.keys(shade ?? {}).some((k) => /rot-?order|726f744f72646572/i.test(k)), J(shade));
   // the viewer's order stays on the viewer: the editor reads the copy in whatever order this viewer chose, and placing
-  // the copy wrote none (PROTOCOL §9.1; client/lib/edit/viewprefs.js keeps it)
+  // the copy wrote none (PROTOCOL §9.1; client/lib/edit/view-prefs.js keeps it)
   check('…and a viewer reading the copy in ZXY reads it in ZXY, from its own settings', fieldAt(inspectSchema(shade, id('shade')!, { rotOrder: 'ZXY' }), 'rot.order')?.value === 'ZXY'
     && fieldAt(inspectSchema(shade, id('shade')!), 'rot.order')?.value === 'XYZ');
   check('the glow is an Empty whose light burns at noon; the base collides as a box', glow.model === undefined && glow?.light?.daytime === 'full' && glow.light.color === 0xff8800 && E.desk2?.collider?.shape === 'box', J([glow, E.desk2.comp]));
@@ -167,9 +176,9 @@ console.log('\n7. the text tier — blueprints, create {from}, look() (mcpl), th
   check('create {from}: an unknown hash is an error that points at blueprints', (r as any).isError && /blueprints tool lists them/.test(txt(r)));
   const look = ag.look();
   const line = (id: string) => look.split('\n').find((l: string) => l.includes(`[${id}]`)) ?? '';
-  check('look(): a placed copy says which blueprint it is', /a copy of "Lamp"/.test(line('lampa')) && !/components: .*blueprint/.test(line('lampa')), line('lampa'));
+  check('look(): a placed copy says which blueprint it is', /a copy of «Lamp»/.test(line('lampa')) && !/components: .*blueprint/.test(line('lampa')), line('lampa'));
   const bh = ag.handle(partOf(W.view().entities, 'lampa', 'bulb'));   // look reads a part by its handle (R 10-17)
-  check('look(): a part says whose part it is', /part "bulb" of lampa/.test(line(bh)), line(bh));
+  check('look(): a part says whose part it is', /part «bulb» of lampa/.test(line(bh)), line(bh));
 }
 
 rmSync(SCRATCH, { recursive: true, force: true });

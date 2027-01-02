@@ -1,7 +1,7 @@
 import { MOVER, bodyBox, bodyScale, floorStep, sweep } from "../../mover.js";
-import { COMPONENTS } from "../componentspec.js";
-import { livePoses, digestOf, restEta, ENGINES, carried, TICK_MS, engineName, stampOf } from "../simlayer.js";
-import { HAND_Y } from "../physconst.js";
+import { COMPONENTS } from "../component-spec.js";
+import { livePoses, digestOf, restEta, ENGINES, carried, TICK_MS, engineName, stampOf } from "../sim-layer.js";
+import { HAND_Y } from "../phys-const.js";
 import { r3, noNeg0 } from "../round.js";
 import { heldQNow } from "../../rot.js";
 import { UP } from "./ctx.js";
@@ -9,8 +9,9 @@ import { Refusal, refuse, said } from "./refuse.js";
 import { readback, delOp, holdsCustody, isE, opsQuiet, scratch, setOp } from "./storage.js";
 import { descendants, localFrom, worldT } from "./math.js";
 import { groundOf, groundReady, hitsIx, near, spatial, spend, supportBelow, supportUnder, objectAabb } from "./spatial.js";
-import { zonesOf, waterVolumes, worldLevelAt } from "../../zone.js";
-const actEntry = (...a) => UP.actEntry(...a);
+import { footing, levelAt } from "./footing.js";
+import { occupantOf } from "./occupants.js";
+const requestEntry = (...a) => UP.requestEntry(...a);
 const admit = (...a) => UP.admit(...a);
 const boundsOf = (...a) => UP.boundsOf(...a);
 const changeEntry = (...a) => UP.changeEntry(...a);
@@ -55,10 +56,10 @@ function settleSim(w) {
       if (B && outsideWorld(B, r.p)) {
         const old = st.entities[r.id].c; const hm = old.home;
         const viaHome = hm && Array.isArray(hm.pos) && hm.pos.length === 3 && Array.isArray(hm.q) && hm.q.length === 4 ? returnPlan(w, st2, r.id, { home: hm }) : null;
-        if (viaHome?.plan) { changeEntry(w, viaHome.plan, w.append(actEntry(w, "system", "return-lost", { id: r.id, rest, home: true }))); continue; }
+        if (viaHome?.plan) { changeEntry(w, viaHome.plan, w.append(requestEntry(w, "system", "return-lost", { id: r.id, rest, home: true }))); continue; }
         const back = [setOp(r.id, "transform", old.transform), ...(old.parent ? [setOp(r.id, "parent", old.parent)] : [])];
         const p2 = admit(w, st2, { actor: "system", cap: { kind: "system", ids: [r.id], comps: ["transform", "parent"] } }, back);
-        changeEntry(w, p2, w.append(actEntry(w, "system", "return-lost", { id: r.id, rest })));
+        changeEntry(w, p2, w.append(requestEntry(w, "system", "return-lost", { id: r.id, rest })));
         continue;
       }
       const fam = new Set([r.id, ...descendants(st2, r.id)]); const bx = objectAabb(st2, r.id);
@@ -70,7 +71,7 @@ function settleSim(w) {
       if (!shearFree(worldT(st2, sup.id).scale, lt.q)) continue;
       const attach = [setOp(r.id, "parent", { to: sup.id }), setOp(r.id, "transform", lt)];
       const p3 = admit(w, st2, { actor: "system", cap: { kind: "system", ids: [r.id], comps: ["transform", "parent"] } }, attach);
-      changeEntry(w, p3, w.append(actEntry(w, "system", "settle", { id: r.id, onto: sup.id, rest })));
+      changeEntry(w, p3, w.append(requestEntry(w, "system", "settle", { id: r.id, onto: sup.id, rest })));
     }
   }
 }
@@ -113,7 +114,7 @@ function restampEngine(w) {
   const next = { engine: today, ...(spec.tickMs !== undefined ? { tickMs: spec.tickMs } : {}) };
   let plan; try { plan = admit(w, st, { actor: "system", cap: { kind: "system", ids: ["@world"], comps: ["physics-engine"] } }, [setOp("@world", "physics-engine", next)]); }
   catch (x) { if (!(x instanceof Refusal)) throw x; return; }
-  changeEntry(w, plan, w.append(actEntry(w, "system", "restamp-engine", { id: "@world", component: "physics-engine", from: spec.engine, to: next.engine,
+  changeEntry(w, plan, w.append(requestEntry(w, "system", "restamp-engine", { id: "@world", component: "physics-engine", from: spec.engine, to: next.engine,
     ...(ended.length ? { ended } : {}), ...(unknownFlights ? { endedUnknown: unknownFlights } : {}),
     why: ended.length || unknownFlights ? `engine ${spec.engine} → ${next.engine}: restamped by the server; ${ended.length + unknownFlights} flight(s) it can't compute ended by the cut, where the log has them`
       : `engine ${spec.engine} → ${next.engine}: restamped by the server; bodies at rest` })));
@@ -138,10 +139,11 @@ function buildEpoch(ctx, v, a) {
   ctx.refs.add("@world");
   return [...ops, setOp("@world", "physics-engine", spec)];
 }
-function body(w, actor) {
+function body(w, actor, { raw = false } = {}) {
   const b = w.presence.bodies[actor];
   if (!b) refuse("not-here", "your body isn't in the world yet", "move {to: [x, y, z]} puts it somewhere (bodies are presence: never logged)");
-  return b;
+  if (raw || occupantOf(w, w.state(), actor)) return b;
+  return footing(w, w.state(), actor, b);
 }
 function facingOf(w, actor) { for (const p of w.present?.() ?? []) if (p && p.id === actor && Number.isFinite(p.yaw)) return p.yaw; return null; }
 /** A held thing's world rotation now: as it was taken, turned about up by how far its holder has turned since. */
@@ -161,12 +163,6 @@ function solidAt(w, st, p, except = new Set(), cands = null, box = bodyBox(p)) {
   return null;
 }
 const openNow = (st, id) => { const o = st.entities[id]?.c.openable; return !!o && typeof o === "object" && o.open === true && !o.part; };
-const ZONES = new WeakMap();
-function levelAt(st, lv, p) {
-  if (lv == null) return null;
-  let z = ZONES.get(st.entities); if (!z) { const zs = zonesOf(st); ZONES.set(st.entities, (z = { zs, volumes: waterVolumes(zs) })); }
-  return worldLevelAt(p, z.zs, lv, { volumes: z.volumes });
-}
 function bodyAt(st, p) {
   const g = supportBelow(st, p[0], p[2], p[1]).y; return { y: Math.max(p[1], g), ground: g };
 }
@@ -180,9 +176,9 @@ function sizeOf(a, prev) {
   return Object.keys(out).length ? out : undefined;
 }
 const lawOf = (size) => ({ height: size?.height, scale: bodyScale(size?.scale) });
-function groundSteps(st, from, pts, size) {
+function groundSteps(st, from, pts, size, now = null) {
   const G = groundOf(st); if (!G.terrain && G.level == null) return null;
-  const { height, scale: s } = lawOf(size), L = (p) => levelAt(st, G.level, p), reachW = (lv) => (lv != null ? lv + MOVER.swim.climb * s : -Infinity);
+  const { height, scale: s } = lawOf(size), L = (p) => levelAt(st, G.level, p, now), reachW = (lv) => (lv != null ? lv + MOVER.swim.climb * s : -Infinity);
   const step = (o) => floorStep({ ...o, height, scale: s });
   const b0 = bodyAt(st, from), lv = L(from); const r0 = step({ y: b0.y, ground0: b0.ground, level0: lv, f: b0.ground, level1: lv });
   let cur = { y: b0.y, ground: b0.ground, lv }, lastSwim = r0.stance?.swimming ? cur : null;
@@ -192,21 +188,30 @@ function groundSteps(st, from, pts, size) {
     if (k < pts.length - 1 && Math.hypot(p[0] - judged[0], p[2] - judged[2]) < MOVER.track.sweep - 1e-9) {
       out.push({ p, box: bodyBox([p[0], Math.max(p[1], cur.y), p[2]], s, swimNow ? cur.lv : null) }); continue; }
     judged = p; const lv1 = L(p);
-    const reach = Math.max(cur.y + MOVER.body.step * s, lastSwim ? reachW(lastSwim.lv) : -Infinity);
+    const reach = Math.max(cur.y + MOVER.body.clear * s, lastSwim ? reachW(lastSwim.lv) : -Infinity);
     const f = supportBelow(st, p[0], p[2], reach).y;
     let r = step({ y: cur.y, ground0: cur.ground, level0: cur.lv, f, level1: lv1 });
     if (r.blocked && lastSwim) { const r2 = step({ y: lastSwim.y, ground0: lastSwim.ground, level0: lastSwim.lv, f, level1: lv1 }); if (!r2.blocked) r = r2; }
+    // a rise a body can climb onto is a climb, however it got its feet up there (a person's jump, a walk's own climb)
+    if (r.blocked && !r.swim && f - cur.y <= MOVER.body.height * s) r = { y: f, stance: null, swim: false, blocked: null };
     if (r.blocked) return { blocked: { at: p, top: r.blocked.top, from: cur.y, swim: !!lastSwim && r.swim, lv: lastSwim?.lv ?? lv1 }, out };
     out.push({ p, box: bodyBox([p[0], Math.max(p[1], r.y), p[2]], s, r.swim ? lv1 : null) });
     cur = { y: r.y, ground: f, lv: lv1 }; swimNow = r.swim; if (r.stance?.swimming) lastSwim = cur;
   }
   return { blocked: null, out };
 }
-function pathBlocked(w, st, from, to, size) {
-  const pts = sweep(from, to); const law = groundSteps(st, from, pts, size), s = lawOf(size).scale;
+/** What stops a move, or null. A climb, onto something no higher than a body or down off it, goes over at the upper height. */
+function pathBlocked(w, st, from, to, size, now = w?.now?.() ?? null) {
+  const block = straightBlocked(w, st, from, to, size, now), up = to[1] - from[1];
+  if (!block || block.ground || Math.abs(up) < 1e-3 || Math.abs(up) > MOVER.body.height * lawOf(size).scale) return block;
+  const over = up > 0 ? [from[0], to[1], from[2]] : [to[0], from[1], to[2]];
+  return straightBlocked(w, st, from, over, size, now) || straightBlocked(w, st, over, to, size, now) ? block : null;
+}
+function straightBlocked(w, st, from, to, size, now = w?.now?.() ?? null) {
+  const pts = sweep(from, to); const law = groundSteps(st, from, pts, size, now), s = lawOf(size).scale;
   if (law?.blocked) { const L = law.blocked;
     return { ground: true, reason: L.swim ? `the bank at [${L.at.map(r3).join(", ")}] stands ${r3(L.top - L.lv)} m above the water: higher than a swimmer can haul out (${r3(MOVER.swim.climb * s)} m)`
-      : `the ground at [${L.at.map(r3).join(", ")}] rises ${r3(L.top - L.from)} m from where you stand: a ledge higher than a step (${r3(MOVER.body.step * s)} m)` }; }
+      : `the ground at [${L.at.map(r3).join(", ")}] rises ${r3(L.top - L.from)} m from where you stand: higher than a body climbs (${r3(MOVER.body.height * s)} m)` }; }
   const boxes = law ? law.out.map((x) => x.box) : [bodyBox(from, s), ...pts.map((p) => bodyBox(p, s))];
   const already = new Set(); const b0 = boxes[0];
   for (const id of near(st, b0.min, b0.max)) if (hitsIx(st, b0, id, 0.01)) already.add(id);
@@ -215,8 +220,8 @@ function pathBlocked(w, st, from, to, size) {
   for (let k = 0; k < pts.length; k++) { const hit = solidAt(w, st, pts[k], already, swept, boxes[k + 1]); if (hit) return hit; }
   return null;
 }
-function arrivalBox(st, p, size) {
-  const { height, scale } = lawOf(size), G = groundOf(st), lv = levelAt(st, G.level, p); if (lv == null) return bodyBox(p, scale);
+function arrivalBox(st, p, size, now = null) {
+  const { height, scale } = lawOf(size), G = groundOf(st), lv = levelAt(st, G.level, p, now); if (lv == null) return bodyBox(p, scale);
   const b = bodyAt(st, p); const r = floorStep({ y: b.y, ground0: b.ground, level0: lv, f: b.ground, level1: lv, height, scale });
   return bodyBox(p, scale, r.swim ? lv : null);
 }

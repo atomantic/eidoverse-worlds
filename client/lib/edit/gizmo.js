@@ -1,20 +1,20 @@
 import { THREE, scene, camera, canvas } from '../core.js';
 import { bus } from '../base.js';
-import { entities, bagOf, onEditHold, childrenOf } from '../world.js';
+import { entities, componentMapOf, onEditHold, childrenOf } from '../world.js';
 import { net } from '../net.js';
 import { OBJECT_ROOTS } from '../../../shared/protocol/features.js';
-import { registerSystem } from '../render/frameloop.js';
-import { sceneSelected } from '../scenegraph.js';
+import { registerSystem } from '../render/frame-loop.js';
+import { sceneSelected } from '../scene-graph.js';
 import { getTool, getSpace, getOwnOrigins, isBuilding, setPointerVeto, setEscapeHook, onDragCancel } from './build.js';
 import * as Edits from './writes.js';
-import { engage, release } from './keyhints.js';
+import { engage, release } from './key-hints.js';
 import { flashHint, html } from '../ui/ui.js';
 import { boxOf } from '../realize/models.js';
 import { foldRecord } from './inspect.js';
-import { editOps, poseEdits } from '../../../shared/editschema.js';
+import { editOps, poseEdits } from '../../../shared/edit-schema.js';
 import * as OP from '../../../shared/requests.js';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
-import { gripEditing } from './gripedit.js';
+import { gripEditing } from './grip-edit.js';
 import * as MM from './multi-move.js';
 import * as Sel from './selection.js';
 
@@ -33,11 +33,11 @@ const proxy = new THREE.Object3D(); proxy.name = 'edit-gizmo-pivot';
 let groupSeat = false;
 let pivotFrame = null;
 const poseOf = (o) => ({ p: o.position.clone(), q: o.quaternion.clone(), s: o.scale.clone() });
-const pivotOf = (id) => { const p = bagOf(id)?.pivot?.pos; return Array.isArray(p) && p.length === 3 && p.every(Number.isFinite) ? p : null; };
+const pivotOf = (id) => { const p = componentMapOf(id)?.pivot?.pos; return Array.isArray(p) && p.length === 3 && p.every(Number.isFinite) ? p : null; };
 function seatProxy() {
   const obj = attachedId && entities.get(attachedId); if (!obj) return;
   obj.updateWorldMatrix(true, false);
-  const about = groupSeat ? MM.turnAbout(seatIds(attachedId), 'world', false) : null;
+  const about = groupSeat ? MM.groupCentre(seatIds(attachedId), false) : null;
   proxy.position.copy(about ?? new THREE.Vector3(...(pivotOf(attachedId) ?? [0, 0, 0])).applyMatrix4(obj.matrixWorld));
   seatFlipped = MM.axesTurn(obj, proxy.quaternion).flipped; proxy.scale.set(1, 1, 1);
   proxy.updateMatrixWorld(true);
@@ -67,12 +67,14 @@ const editable = MM.takes;
 const target = (tool) => { const id = sceneSelected(); return id && MM.leadOf(id, tool); };
 let seatMemo = null, seatFlipped = false;
 function seatIds(id) {
-  const key = `${Sel.mark()} ${id}`;
-  if (seatMemo?.key !== key) seatMemo = { key, ids: [id, ...MM.followersOf(id, (x) => editable(x, 'rotate')).ids] };
+  const mode = MODE[getTool()], key = `${Sel.mark()} ${id} ${mode}`;
+  if (seatMemo?.key !== key) seatMemo = { key, ids: [id, ...MM.followersOf(id, (x) => editable(x, mode)).ids] };
   return seatMemo.ids;
 }
-function groupTurn(id) {
-  if (getSpace('rotate') !== 'world' || getOwnOrigins()) return false;
+/** Do the handles sit at the group's shared centre: a turn in world axes, or a resize. */
+function aboutCentre(id) {
+  const t = getTool();
+  if (!(t === 'scale' || (t === 'rotate' && getSpace('rotate') === 'world')) || getOwnOrigins()) return false;
   const n = seatIds(id).length;
   return n > 1 && n <= MM.MAX_GROUP;
 }
@@ -83,7 +85,7 @@ function sync() {
   const want = isBuilding() && !gripEditing() && id && MODE[getTool()] && editable(id, MODE[getTool()]) ? id : null;
   if (!want) { if (attachedId) { controls?.detach(); attachedId = null; } return; }
   const c = ensure();
-  groupSeat = getTool() === 'rotate' && groupTurn(want);
+  groupSeat = aboutCentre(want);
   attachedId = want; seatProxy();
   if (c.object !== proxy) c.attach(proxy);
   const mode = MODE[getTool()];
@@ -106,7 +108,7 @@ function beginDrag() {
   if (foldRecord(attachedId)) {
     const f = MM.followersOf(attachedId, (id) => editable(id, controls.mode));
     if (1 + f.ids.length > MM.MAX_GROUP) { cancelled = true; flashHint(MM.tooManyHint(1 + f.ids.length), 6000); return; }
-    g = MM.begin([attachedId, ...f.ids], groupSeat && controls.mode === 'rotate' ? proxy.position : null);
+    g = MM.begin([attachedId, ...f.ids], groupSeat ? proxy.position : null);
     if (f.skipped.length) { left = MM.skippedHint(f.skipped.length, controls.mode); flashHint(left, 3500); }
   }
   engage('gizmo', left);
@@ -114,7 +116,7 @@ function beginDrag() {
 /** What the handles have done since the press, as one delta for every thing in the drag (multi-move.js pose). */
 function delta() {
   if (controls.mode === 'translate') return { move: proxy.position.clone().sub(seat.p) };
-  if (controls.mode === 'scale') return { scale: proxy.scale.clone().divide(seat.s) };
+  if (controls.mode === 'scale') return { scale: proxy.scale.clone().divide(seat.s), axes: seat.q };
   return controls.space === 'local'
     ? { turn: MM.localTurn(seat.q.clone().invert().multiply(proxy.quaternion), seat.flipped), local: true }
     : { turn: proxy.quaternion.clone().multiply(seat.q.clone().invert()) };
@@ -147,9 +149,9 @@ function endPivotDrag() {
     if (best) { p = best.h.map((v) => Math.round(v * 1e4) / 1e4); snapped = best.name; } }
   const data = p.every((v) => v === 0) ? null : { pos: p };
   // its origin moves there (shared/protocol/objects.js originPlan); what the helper can't carry yet keeps the old pivot
-  const o = data && (net.requires ?? []).includes(OBJECT_ROOTS) ? OP.setOrigin(id, bagOf(id), childrenOf(id).map((k) => [k, bagOf(k)]), p) : null;   // a world without objects keeps a pivot
+  const o = data && (net.requires ?? []).includes(OBJECT_ROOTS) ? OP.setOrigin(id, Edits.recordFor(id), childrenOf(id).map((k) => [k, Edits.recordFor(k)]), p) : null;   // a world without objects keeps a pivot
   if (o?.request) Edits.sendOps([o.request], { what: `origin of ${id}`, expect: false });
-  else if (data || bagOf(id)?.pivot) Edits.sendOps([data ? OP.set(id, 'pivot', data) : OP.unset(id, 'pivot')], { what: `pivot of ${id}`, expect: false });
+  else if (data || componentMapOf(id)?.pivot) Edits.sendOps([data ? OP.set(id, 'pivot', data) : OP.unset(id, 'pivot')], { what: `pivot of ${id}`, expect: false });
   flashHint(o?.request ? (snapped ? html`origin → <b>${snapped}</b>` : 'You moved its origin. What it draws stays where it is, and it now turns, scales and swings about the new origin.')
     : snapped ? html`pivot → <b>${snapped}</b>` : data ? `You moved its pivot, and the thing itself stays where it is.${o?.refused ? ` Its origin can't be moved, because ${o.refused}.` : ''}` : 'pivot back at the origin', 2600);
   bus.emit('pivot-set', { id, pos: p, snapped });

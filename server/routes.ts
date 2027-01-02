@@ -1,55 +1,56 @@
 import { existsSync, readFileSync, writeFileSync, renameSync, readdirSync, mkdirSync, appendFileSync } from "node:fs";
-import { addressOf } from "./peer.ts";
+import { addressOf, onThisMachine } from "./client-address.ts";
 import { bearerOf } from "./caller.ts";
-import { sfuDiag } from "./sfuadapter.ts";
+import { sfuDiag } from "./sfu-adapter.ts";
 import { portosResidentAccount, portosResidentRootMatches } from "./portos-resident.ts";
 import { directoryFor } from "./directory.ts";
 import { LIMITS } from "./limits.ts";
 import { join, normalize, dirname, basename, sep } from "node:path";
 import { hexOfLibRel } from "../shared/eido.js";
-import { isReservedAnimName } from "../shared/animdefs.js";
-import { eidoFile, eidoRel, originalRung } from "./eidoindex.ts";
+import { isReservedAnimName } from "../shared/anim-defs.js";
+import { eidoFile, eidoRel, originalRung } from "./eido-index.ts";
 import { randomBytes } from "node:crypto";
 import { agentGuideResponse } from "./briefing.ts";
-import { creditsFor } from "../shared/libcredits.js";
-import { libraryCredits } from "./modelcatalogue.ts";
-import { ROOT, WORLDS_DIR, LIBRARY_DIR, OPT_DIR, PATCH_DIR, LADDER, JOIN_TOKEN, STORE_MIN, WS_PER_ADDRESS, RECORD, EMBED_PARENT_ORIGIN } from "./config.ts";
+import { creditsFor } from "../shared/lib-credits.js";
+import { libraryCredits } from "./model-catalogue.ts";
+import { ROOT, WORLDS_DIR, LIBRARY_DIR, OPT_DIR, PATCH_DIR, LADDER, JOIN_TOKEN, RENDERER_TOKEN, STORE_MIN, WS_PER_ADDRESS, RECORD, EMBED_PARENT_ORIGIN } from "./config.ts";
+import { isExtrasLayout, libraryDiskPath, listLibraryFiles } from "./extras-layout.ts";
 import { framesStatus } from "./frames.ts";
-import { socketKeyOf, takeSocket, releaseSocket } from "./sockcount.ts";
+import { socketKeyOf, takeSocket, releaseSocket } from "./ws-count.ts";
 import { FRAME_CAPABILITIES } from "../shared/portosframe.js";
 import { isStoreOriginal, isServingArtifact, variantStatus, variantSource, freshOver } from "./store-variants.ts";
-import { glbPerfOfFile } from "./glbperf.ts";
-import { gzipOf, gzipsAt } from "./gzcache.ts";
+import { glbPerfOfFile } from "./glb-perf.ts";
+import { gzipOf, gzipsAt } from "./gz-cache.ts";
 import { envNumber } from "./limits.ts";
-import { rankOf, TIER_NAMES } from "../shared/perfrank.js";
+import { rankOf, TIER_NAMES } from "../shared/perf-rank.js";
 import { wantsKtx2, KTX2_KEY } from "../shared/ktx2.js";
-import { normalizeShotFrame } from "../shared/shotframe.js";
+import { normalizeShotFrame, normalizeShotQuality } from "../shared/shot-frame.js";
 import { isRoute, markOldRoute } from "../shared/shims.js";
 import { LOD_RECIPE, lodVariantPath, lodVerdictKind, lodVerdictFinal } from "./store-variants.ts";
-import { hnSessions, hnJti, sessionFromCookie, sessionIdOf, worldCaller, crossSiteUpgrade, saveSessions, SESSION_TTL_MS, HN_ISSUER_KEY, HN_ISS, HN_AUD, HN_LOGIN_URL, HN_REQUIRE_LOGIN, ownOrigin } from "./auth.ts";
-import { samePrincipal } from "./caller.ts";
+import { identitySessions, usedSessionJtis, sessionFromCookie, sessionIdOf, worldCaller, crossSiteUpgrade, saveSessions, SESSION_TTL_MS, IDENTITY_ISSUER_KEY, IDENTITY_ISSUER, IDENTITY_AUDIENCE, IDENTITY_LOGIN_URL, IDENTITY_REQUIRE_LOGIN, ownOrigin } from "./auth.ts";
+import { principalStillHolds, samePrincipal } from "./caller.ts";
 import { verifyToken } from "./aid1.ts";
 import { gitAt } from "./provenance.ts";
 import { createNativeLogin } from "./native-login.ts";
 const nativeLogin = createNativeLogin({
   origin: ownOrigin,
-  login: HN_LOGIN_URL, enabled: Boolean(HN_ISSUER_KEY), session: sessionFromCookie,
-  issue: session => { const sid = randomBytes(32).toString("hex"); hnSessions.set(sid, session); saveSessions(); return sid; },
+  login: IDENTITY_LOGIN_URL, enabled: Boolean(IDENTITY_ISSUER_KEY), session: sessionFromCookie,
+  issue: session => { const sid = randomBytes(32).toString("hex"); identitySessions.set(sid, session); saveSessions(); return sid; },
 });
-import { resolveLibFile, libraryFile, libraryRel } from "./libfile.ts";
+import { resolveLibFile, libraryFile, libraryRel } from "./lib-file.ts";
 import { summarizeGlb, geomCached } from "./geometry.ts";
-import { windowLimiter } from "./ratewindow.ts";
-import { vrmHeightFor, taggedMeshHeightFor } from "./vrmheight.ts";
-import { checkFile, checkScale, CheckRefused } from "./buildcheck-queue.ts";
+import { windowLimiter } from "./rate-window.ts";
+import { vrmHeightFor, taggedMeshHeightFor } from "./vrm-height.ts";
+import { checkFile, checkScale, CheckRefused } from "./build-check-queue.ts";
 import { worlds, getWorld, worldDirNamed, type World } from "./world.ts";
 import { inspects, perceivedState } from "../shared/protocol/perceive.js";
 import { viewState } from "../shared/protocol/view.js";
 import { screenshots, type ShotFormat } from "./screenshots.ts";
-import { handleUpload, optStatus, rebuildAsset, diskNearlyFull } from "./upload.ts";
+import { handleUpload, optStatus, rebuildAsset, diskNearlyFull, sniffImage, imageDims } from "./upload.ts";
 import { serveHeightmapExport, heightRange } from "./heightmap.ts";
 import { defsPayload, avatarDefs, animationDefs } from "./defs.ts";
 import { tickStats, registerSystem } from "./tick.ts";
-import { atomicWrite } from "./fsutil.ts";
+import { atomicWrite } from "./fs-util.ts";
 import { cspFor, cspForFile } from "./csp.ts";
 const rebuildWin = new Map<string, { t: number; n: number }>();
 const CLIENTLOG_DIR = process.env.CLIENTLOG_DIR ?? join(WORLDS_DIR, ".clientlogs");
@@ -68,18 +69,19 @@ let clientLogStore: ClientLogStore | null = null;
 try { clientLogStore = new ClientLogStore(CLIENTLOG_DIR); } catch (e) { console.warn(`[clientlog] cannot open ${CLIENTLOG_DIR}: ${(e as Error)?.message ?? e}`); }
 registerSystem({ name: "clientlog-retire", everyMs: 3_600_000, fn: (now) => clientLogStore?.retire(now) });
 import { seatStore, announceProfileUpdate, MAX_PROPOSAL_BYTES } from "./seats.ts";
-import { httpCaller, httpVisitor, hashedAddress, visibleTo, unavailable, doorFor, youAt, toldOf, httpProven } from "./access.ts";
-import { interruptedVisitorText } from "./oldworlds.ts";
-import { collidedVisitorText, caseCollidedOperatorText } from "./collided.ts";
+import { httpCaller, httpVisitor, hashedAddress, visibleTo, unavailable, accessInfoFor, youAt, worldStatusFor, httpProven } from "./access.ts";
+import { interruptedVisitorText } from "./old-worlds.ts";
+import { roleConflictVisitorText, caseConflictOperatorText } from "./role-conflict.ts";
 import { setupPage, setupClaim } from "./setup.ts";
 import { setupOpen, isOperator } from "./operators.ts";
-import { ClientLogRate, ClientLogStore, LIMITS as CLIENTLOG_LIMITS, scrub, holdsPrivateKey, boundLines } from "./clientlog.ts";
+import { noticePage, noticePost } from "./notice.ts";
+import { ClientLogRate, ClientLogStore, LIMITS as CLIENTLOG_LIMITS, scrub, holdsPrivateKey, boundLines } from "./client-log.ts";
 import { readCapped, readCappedBytes } from "./request-body.ts";
 
 import { recordComponents } from "../shared/protocol/view.js";
 import { WORLD_NAME_RE } from "./limits.ts";
-import { sha256 } from "../shared/protocol/hash.js";
-import { withShaping } from "../shared/terrainshape.js";
+import { withShaping } from "../shared/terrain-shape.js";
+import { declaresAI } from "../shared/declares.js";
 /** What the routes need from Bun's server object: the WS upgrade and the socket address (X-Real-IP's fallback). */
 export type Srv = {
   upgrade(req: Request, opts?: { data?: unknown }): boolean;
@@ -106,6 +108,14 @@ export function avatarPerfParam(raw: string | null, v: string | null): AvatarPer
   return { ...n, rank: r.rank, rankName: TIER_NAMES[r.rank], worst: r.worst, v };
 }
 const PERFLOG_BYTES = envNumber("PERFLOG_MB", 5) * 1_000_000;
+const PERFLOG = join(WORLDS_DIR, ".perflogs.jsonl"), PERFLOG_OLD = join(WORLDS_DIR, ".perflogs.1.jsonl");
+/** Drops every load note older than CLIENTLOG_KEEP_DAYS (0 keeps them), and any that doesn't start with its time. */
+registerSystem({ name: "perflog-retire", everyMs: 3_600_000, fn: (now) => {
+  if (CLIENTLOG_LIMITS.keepMs) for (const file of [PERFLOG_OLD, PERFLOG]) if (existsSync(file)) {
+    const all = readFileSync(file, "utf8"), kept = all.replace(/^.*\n?/gm, (line) => (now - Number(/^\{"ts":(\d+)/.exec(line)?.[1] ?? 0) <= CLIENTLOG_LIMITS.keepMs ? line : ""));
+    if (kept !== all) atomicWrite(file, kept);
+  }
+} });
 /** New model parses GET /geom?lib= may start (GEOM_PER_ADDRESS a minute for one address, default 60; GEOM_PER_MINUTE in
  *  all, default 600; 0 turns either off): parsed models are cached (geometry.ts, the last 256), so someone visiting a world
  *  of fewer models reaches neither. */
@@ -117,12 +127,18 @@ export const thumbLimits = { max: envNumber("THUMBS_MAX", 5000, (n) => Number.is
 export function avatarRoster(): { name: string; path: string; height: number | null; perf?: AvatarPerf | null; seat?: unknown }[] {
   const seen = new Map<string, { url: string; file: string; v: string }>();
   for (const base of [...LADDER].reverse()) {
-    const dir = join(base, "eidoverse/assets/vrms");
-    if (!existsSync(dir)) continue;
-    for (const f of readdirSync(dir)) {
+    const listed = [
+      ...listLibraryFiles(base, "eidoverse/assets/vrms", { maxDepth: 0 }),
+      ...(isExtrasLayout(base) ? listLibraryFiles(base, "assets/avatars", { maxDepth: 0 }) : []),
+    ];
+    const seenFiles = new Set<string>();
+    for (const { rel, file } of listed) {
+      if (seenFiles.has(file)) continue;
+      seenFiles.add(file);
+      const f = basename(rel);
       if ((f.endsWith(".vrm") && !f.endsWith(".ktx2.vrm")) || (f.endsWith(".glb") && !f.endsWith(".ktx2.glb"))) {
-        const v = String(Math.round(Bun.file(join(dir, f)).lastModified));
-        seen.set(f.replace(/\.(?:vrm|glb)$/, ""), { url: `eidoverse/assets/vrms/${f}?v=${v}`, file: join(dir, f), v });
+        const v = String(Math.round(Bun.file(file).lastModified));
+        seen.set(f.replace(/\.(?:vrm|glb)$/, ""), { url: `${rel}?v=${v}`, file, v });
       }
     }
   }
@@ -154,14 +170,19 @@ export function avatarRoster(): { name: string; path: string; height: number | n
 export function animationRoster(): { name: string; path: string; size: number }[] {
   const seen = new Map<string, { path: string; size: number }>();
   for (const base of [...LADDER].reverse()) {
-    const dir = join(base, "eidoverse/assets/animations");
-    if (!existsSync(dir)) continue;
-    for (const f of readdirSync(dir)) {
+    const listed = [
+      ...listLibraryFiles(base, "eidoverse/assets/animations", { maxDepth: 0 }),
+      ...(isExtrasLayout(base) ? listLibraryFiles(base, "assets/animations", { maxDepth: 0 }) : []),
+    ];
+    const seenFiles = new Set<string>();
+    for (const { rel, file: diskFile, size } of listed) {
+      if (seenFiles.has(diskFile)) continue;
+      seenFiles.add(diskFile);
+      const f = basename(rel);
       if (!f.endsWith(".vrma")) continue;
       if (isReservedAnimName(f.replace(".vrma", ""))) { console.error(`[defs] animation "${f}": "live" is reserved (it names ad-libbed anims) — not served`); continue; }
-      const file = Bun.file(join(dir, f));
       seen.set(f.replace(".vrma", ""),
-        { path: `eidoverse/assets/animations/${f}?v=${Math.round(file.lastModified)}`, size: file.size });
+        { path: `${rel}?v=${Math.round(Bun.file(diskFile).lastModified)}`, size });
     }
   }
   const resolveClip = (lib: string): string | null => libraryFile(lib, /\.vrma$/i);
@@ -223,12 +244,16 @@ const BUILD = (() => {
 const hardCacheable = (path: string) =>
   !/\.vrma?$/i.test(path) && !/\.(m?js|json)$/i.test(path);
 
+/** Our own code: a browser keeps it but asks every time (a 304 while its ETag stands), so a deploy reaches the next load.
+ *  Back and a reopened tab reuse kept files without asking: client/index.html's first script reloads those. */
+const isCode = (path: string) => /\.(m?js|css|json)$/i.test(path);
+
 const VARIANT_CC = "public, max-age=60, stale-while-revalidate=300";
 function serveFrom(base: string, rel: string, cache = false, req?: Request, immutable = false, provisional = false,
   opts: { variant?: boolean; headers?: Record<string, string> } = {}): Response {
   const variant = !!opts.variant;
-  const path = normalize(join(base, rel));
-  if (!path.startsWith(base)) return new Response("forbidden", { status: 403 });
+  const path = libraryDiskPath(base, rel);
+  if (!path) return new Response("forbidden", { status: 403 });
   // a missing file is a 404, not a Bun.file stream blowing up into a 500
   if (!existsSync(path)) return new Response("not found", { status: 404 });
   const f = Bun.file(path);
@@ -237,11 +262,12 @@ function serveFrom(base: string, rel: string, cache = false, req?: Request, immu
   headers["cache-control"] = provisional ? "no-cache"
     : variant ? VARIANT_CC
     : immutable ? "public, max-age=31536000, immutable"
-    : cache && hardCacheable(path) ? "public, max-age=86400" : cache ? "no-cache" : "no-store";
-  const gzippable = /\.(m?js|json|css|html|vrma|vrm|wasm)$/.test(path) && f.size > 10_000 && gzipsAt(f.size), gz = gzippable && acceptsGzip(req);
+    : cache && hardCacheable(path) ? "public, max-age=86400" : cache || isCode(path) ? "no-cache" : "no-store";
+  const gzippable = /\.(m?js|json|css|html|vrma|vrm|wasm)$/.test(path) && f.size > 1_000 && gzipsAt(f.size), gz = gzippable && acceptsGzip(req);
   if (gzippable) headers["vary"] = "accept-encoding";
   if (f.size > 0) {
-    const etag = `"${f.size}-${f.lastModified}${gz ? "-gz" : ""}"`;
+    // our code's names this run of the server too: an image built with fixed file times would keep an old copy valid for ever
+    const etag = `"${f.size}-${f.lastModified}${isCode(path) ? `-${Date.parse(BUILD.startedAt)}` : ""}${gz ? "-gz" : ""}"`;
     headers["etag"] = etag;
     if (req?.headers.get("if-none-match") === etag) return new Response(null, { status: 304, headers });
   }
@@ -280,7 +306,8 @@ function servedGlbPath(rel: string): { path: string; as: "patched copy" | "KTX2 
   }
   const o = join(OPT_DIR, rel);
   if (existsSync(o)) return { path: o, as: "optimized copy" };
-  return { path: join(originalRung(rel) ?? LIBRARY_DIR, rel), as: "original" };
+  const origBase = originalRung(rel) ?? LIBRARY_DIR;
+  return { path: libraryDiskPath(origBase, rel) ?? join(origBase, rel), as: "original" };
 }
 const perfPair = (rel: string, original: string) => {
   const s = servedGlbPath(rel);
@@ -327,14 +354,14 @@ const ROUTES: Route[] = [
   {
     match: (u) => u.pathname === "/ws",
     handler: ({ req, srv }) => {
-      // Only the session id (never the HnSession object) rides the upgrade: every join resolves live against hnSessions.
+      // Only the session id (never the IdentitySession object) rides the upgrade: every join resolves live against identitySessions.
       const sid = sessionIdOf(req.headers.get("cookie"));
       const live = sid ? worldCaller({ sid }, { allowSession: true }).session : null;
       if (live && crossSiteUpgrade(req)) return new Response("a signed-in socket opens only from this server's own page", { status: 403 });
       const addr = hashedAddress(req, srv);
       const sockKey = socketKeyOf(addressOf(req, srv));
       if (!takeSocket(sockKey, WS_PER_ADDRESS)) return new Response(`your address holds too many connections: the limit is ${WS_PER_ADDRESS}`, { status: 429, headers: { "retry-after": "10" } });
-      if (srv.upgrade(req, { data: { sid: live ? sid : null, addr, sockKey } })) return undefined as unknown as Response;
+      if (srv.upgrade(req, { data: { sid: live ? sid : null, addr, sockKey, sameMachine: onThisMachine(addressOf(req, srv)) } })) return undefined as unknown as Response;
       releaseSocket(sockKey);
       return new Response("expected websocket", { status: 400 });
     },
@@ -342,7 +369,7 @@ const ROUTES: Route[] = [
   {
     match: (u) => u.pathname === "/authcfg",
     handler: () => new Response(
-      JSON.stringify({ login: HN_ISSUER_KEY ? HN_LOGIN_URL : null, required: HN_REQUIRE_LOGIN && Boolean(HN_ISSUER_KEY) }),
+      JSON.stringify({ login: IDENTITY_ISSUER_KEY ? IDENTITY_LOGIN_URL : null, required: IDENTITY_REQUIRE_LOGIN && Boolean(IDENTITY_ISSUER_KEY) }),
       { headers: { "content-type": "application/json", "cache-control": "no-store" } },
     ),
   },
@@ -397,13 +424,13 @@ const ROUTES: Route[] = [
   {
     match: (u, req) => u.pathname === "/auth" && req.method === "POST",
     handler: async ({ req, url }) => {
-      if (!HN_ISSUER_KEY) return new Response(JSON.stringify({ error: "identity door not configured" }), { status: 503, headers: { "content-type": "application/json" } });
+      if (!IDENTITY_ISSUER_KEY) return new Response(JSON.stringify({ error: "identity service not configured" }), { status: 503, headers: { "content-type": "application/json" } });
       let tok = "";
       let text: string | null = "";
       try { text = await readCapped(req, 64 * 1024); } catch { }
       if (text === null) return new Response(JSON.stringify({ error: "too large" }), { status: 413, headers: { "content-type": "application/json" } });
       try { tok = String((JSON.parse(text) as { token?: string }).token ?? ""); } catch { }
-      const v = verifyToken(tok, { issuerId: HN_ISSUER_KEY, iss: HN_ISS, aud: HN_AUD });
+      const v = verifyToken(tok, { issuerId: IDENTITY_ISSUER_KEY, iss: IDENTITY_ISSUER, aud: IDENTITY_AUDIENCE });
       if (!v.ok) {
         console.log(`[auth] login token rejected: ${v.reason}`);
         return new Response(JSON.stringify({ error: v.reason }), { status: 403, headers: { "content-type": "application/json" } });
@@ -417,13 +444,13 @@ const ROUTES: Route[] = [
         console.log(`[auth] login refused (kind ${p.kind}): ${notHere}`);
         return new Response(JSON.stringify({ error: notHere }), { status: 403, headers: { "content-type": "application/json" } });
       }
-      if (p.jti && !hnJti.claim(p.jti, p.exp)) {
+      if (p.jti && !usedSessionJtis.claim(p.jti, p.exp)) {
         console.log(`[auth] login token replayed: ${p.sub}`);
         return new Response(JSON.stringify({ error: "token already used" }), { status: 403, headers: { "content-type": "application/json" } });
       }
       const sid = randomBytes(32).toString("hex");
-      for (const [k, s] of hnSessions) if (s.exp < Date.now()) hnSessions.delete(k);
-      hnSessions.set(sid, { sub: p.sub, name: p.name, scopes: p.scopes, claims: p.claims, exp: Date.now() + SESSION_TTL_MS });
+      for (const [k, s] of identitySessions) if (s.exp < Date.now()) identitySessions.delete(k);
+      identitySessions.set(sid, { sub: p.sub, name: p.name, scopes: p.scopes, claims: p.claims, exp: Date.now() + SESSION_TTL_MS });
       saveSessions();
       const secure = (req.headers.get("x-forwarded-proto") ?? url.protocol.replace(":", "")) === "https" ? "; Secure" : "";
       console.log(`[auth] session for ${p.sub} ("${p.name}") [${p.scopes.join(" ")}]`);
@@ -439,12 +466,14 @@ const ROUTES: Route[] = [
     match: (u) => u.pathname === "/logout",
     handler: ({ req }) => {
       const sid = sessionIdOf(req.headers.get("cookie"));
-      if (sid && hnSessions.delete(sid)) saveSessions();
+      if (sid && identitySessions.delete(sid)) saveSessions();
       return new Response(JSON.stringify({ ok: true }), {
         headers: { "content-type": "application/json", "set-cookie": "ew_sess=; Path=/; HttpOnly; Max-Age=0" },
       });
     },
   },
+  { match: (u, req) => /^\/report\/?$/.test(u.pathname) && req.method === "GET", handler: () => noticePage() },
+  { match: (u, req) => /^\/report\/?$/.test(u.pathname) && req.method === "POST", handler: ({ req, srv }) => noticePost(req, srv) },
   { match: (u, req) => u.pathname === "/setup" && req.method === "GET" && setupOpen(), handler: () => setupPage() },
   { match: (u, req) => u.pathname === "/setup" && req.method === "POST" && setupOpen(), handler: ({ req, srv }) => setupClaim(req, srv) },
   {
@@ -486,7 +515,7 @@ const ROUTES: Route[] = [
         return sum ? j({ lib, ...sum }) : j({ error: "geometry parsing unavailable" }, 503);
       }
       if (!mayRead(req)) return unauthorized();
-      if (!WORLD_NAME_RE.test(wname) || !visibleTo(doorFor(wname), httpVisitor(req, srv))) return j({ error: "no such world" }, 404);
+      if (!WORLD_NAME_RE.test(wname) || !visibleTo(accessInfoFor(wname), httpVisitor(req, srv))) return j({ error: "no such world" }, 404);
       const w = getWorld(wname);
       // the same projection as the wire (shared/protocol/perceive.js): without inspect, the world as they perceive it
       const who = httpVisitor(req, srv), all = !!who.actorId && inspects(w.log.rightsOf(who.actorId));
@@ -525,7 +554,7 @@ const ROUTES: Route[] = [
       const first = resolveSeatCaller();
       const actor = first.enrolledAgent ?? first.aid1?.slug ?? null;
       if (!actor) {
-        return j({ error: "a named actor is required — a tokens.json bearer or an aid1 credential; the authority token may not write seat profiles" }, 401);
+        return j({ error: "a named actor is required — an agent bearer token or an aid1 credential; the join token may not write seat profiles" }, 401);
       }
       const text = await readCapped(req, MAX_PROPOSAL_BYTES);
       if (text === null) {
@@ -555,15 +584,15 @@ const ROUTES: Route[] = [
       const wname = url.searchParams.get("world") ?? "commons";
       const w = WORLD_NAME_RE.test(wname) ? worlds.get(wname) : undefined;
       const follow = url.searchParams.get("follow") ?? "";
-      if (!w || !visibleTo(doorFor(w.name), httpVisitor(req, srv))) return new Response("unknown world", { status: 404 });
+      if (!w || !visibleTo(accessInfoFor(w.name), httpVisitor(req, srv))) return new Response("unknown world", { status: 404 });
       // Caller-vs-follow parity (I.M. review on #557): a signed-in non-operator (session, agent token, or aid1) may only
-      // capture through their own eyes unless they are an operator (or holding the server's shared JOIN_TOKEN door key).
+      // capture through their own eyes unless they are an operator (or holding the server's shared JOIN_TOKEN).
       // On login/aid1-configured servers, anonymous callers cannot follow anyone either.
       const caller = worldCaller({ req, url }, { allowSession: true, sessionScopes: ["worlds:join", "worlds:spectate"], allowAgentToken: true, allowAid1: true, aid1Kind: "any", allowJoinToken: true });
       const callerOp = Boolean(caller.account && isOperator(caller.account));
       if (caller.kind !== "key" && !callerOp) {
         if (caller.kind === "anonymous") {
-          if (HN_REQUIRE_LOGIN || HN_ISSUER_KEY) {
+          if (IDENTITY_REQUIRE_LOGIN || IDENTITY_ISSUER_KEY) {
             return new Response("authentication required to capture a screenshot", { status: 401, headers: { "cache-control": "no-store" } });
           }
         } else {
@@ -574,7 +603,10 @@ const ROUTES: Route[] = [
       }
       const q = url.searchParams;
       const at = (q.get("at") ?? "").slice(0, 200) || undefined;
-      const frame = normalizeShotFrame({ dist: q.get("dist"), height: q.get("height"), pitch: q.get("pitch") });
+      const quality = normalizeShotQuality(q.get("quality"));   // a tier's look for this one picture (net-capture.js), sent with the framing
+      if (q.has("quality") && !quality) return new Response("quality must be low, medium, high or ultra; leave it out to use the renderer's own settings", { status: 400, headers: { "cache-control": "no-store" } });
+      if (quality && q.get("mode") === "stream") return new Response("quality is for one picture; a stream is drawn with the renderer's own settings", { status: 400, headers: { "cache-control": "no-store" } });
+      const frame = { ...normalizeShotFrame({ dist: q.get("dist"), height: q.get("height"), pitch: q.get("pitch") }), ...(quality ? { quality } : {}) };
       const budget = Number(q.get("budget"));
       const callerBudget = Number.isFinite(budget) && budget >= 1_000 && budget <= 600_000 ? budget : undefined;
       // Pixel dimensions use `width` & `height_px` (`height` is camera elevation in metres for third/selfie framing).
@@ -591,6 +623,7 @@ const ROUTES: Route[] = [
       const coalesceMs = /^\d+$/.test(rawCoalesce) ? Number(rawCoalesce) : undefined;
       const r = await screenshots.request(w, follow, q.get("view") ?? "first", q.get("renderer") ?? "auto", frame, at, callerBudget, req.signal,
         { width, height, format, mode, coalesceMs });
+      if (!r.ok && r.status === 503 && !RENDERER_TOKEN) return new Response("this server has no renderer, the browser that takes the pictures: its operator would have to run one and set RENDERER_TOKEN, docs/operator/REMOTE-SCREENSHOTS.md", { status: 501, headers: { "cache-control": "no-store" } });
       if (!r.ok) return new Response(r.err, { status: r.status, headers: { "cache-control": "no-store",
         ...(r.retryAfter ? { "retry-after": String(r.retryAfter) } : {}) } });
       return new Response(r.bytes, { headers: {
@@ -598,6 +631,7 @@ const ROUTES: Route[] = [
         "x-content-type-options": "nosniff",
         "x-eidoverse-renderer": r.engine,
         "x-eidoverse-scene": r.scene,
+        ...(r.render ? { "x-eidoverse-render": r.render } : {}),
         "x-eidoverse-width": String(r.width),
         "x-eidoverse-height": String(r.height),
         "x-eidoverse-requested-width": String(r.requestedWidth),
@@ -638,7 +672,7 @@ const ROUTES: Route[] = [
       const wname = typeof body?.world === "string" ? body.world : "commons";
       const follow = typeof body?.follow === "string" ? body.follow : "";
       const w = WORLD_NAME_RE.test(wname) ? worlds.get(wname) : undefined;
-      if (!w || !visibleTo(doorFor(w.name), httpVisitor(req, srv))) return new Response("unknown world", { status: 404 });
+      if (!w || !visibleTo(accessInfoFor(w.name), httpVisitor(req, srv))) return new Response("unknown world", { status: 404 });
       if (!firstOp && !followsCallerIdentity(w, follow, first)) {
         return jsonResp({ error: `cannot ${action} a vision stream for another resident` }, 403);
       }
@@ -662,7 +696,7 @@ const ROUTES: Route[] = [
       if (!mayRead(req)) return unauthorized();
       const name = url.searchParams.get("world") ?? "commons";
       if (!WORLD_NAME_RE.test(name)) return new Response("bad world name", { status: 400 });
-      { const door = doorFor(name); if (!door || !visibleTo(door, httpVisitor(req, srv))) return new Response("no such world", { status: 404 }); }
+      { const info = accessInfoFor(name); if (!info || !visibleTo(info, httpVisitor(req, srv))) return new Response("no such world", { status: 404 }); }
       const st = getWorld(name).state;
       const t = withShaping(st.terrain, st.terrainFeatures, st.terrainTiles);
       if (!t) return new Response("this world has no terrain (it is flat)", { status: 404 });
@@ -681,7 +715,7 @@ const ROUTES: Route[] = [
   {
     // Discovery for travel: loaded + on-disk worlds and who is embodied where; never creates one. Behind the join door
     // (mayRead). Spectators and renderers are absent, as in-world. ONE list of people, each {id, declares?} (the word
-    // they declared at the door, PROTOCOL §6a); `agents` repeats the declared agents' ids for main's readers.
+    // they declared at the door, PROTOCOL §6a); `agents` repeats the ids of those who declared they're an AI, for older readers.
     match: (u) => u.pathname === "/worlds",
     handler: ({ req, srv }) => {
       if (!mayRead(req)) return unauthorized();
@@ -693,18 +727,18 @@ const ROUTES: Route[] = [
       } catch { }
       const caller = httpVisitor(req, srv);
       const out = [...names].sort().flatMap((name) => {
-        const door = doorFor(name);
-        if (!door || !visibleTo(door, caller)) return [];
+        const info = accessInfoFor(name);
+        if (!info || !visibleTo(info, caller)) return [];
         const w = worlds.get(name);
         const present = w ? [...w.clients].filter((c) => !c.spectator && !c.superseded) : [];
-        const mine = youAt(door, caller).you === "enter" ? "enter" : "watch";
+        const mine = youAt(info, caller).you === "enter" ? "enter" : "watch";
         return [{
           name,
           loaded: !!w,
-          access: door.label,
+          access: info.label,
           you: mine,
           people: present.map((c) => ({ id: c.id, ...(c.declares ? { declares: c.declares } : {}) })),
-          agents: present.filter((c) => c.declares === "agent").map((c) => c.id),
+          agents: present.filter((c) => declaresAI(c.declares)).map((c) => c.id),
         }];
       });
       return new Response(JSON.stringify({ worlds: out }),
@@ -713,25 +747,33 @@ const ROUTES: Route[] = [
   },
   {
     match: (u) => u.pathname === "/access",
-    handler: async ({ req, url }) => {
+    // `guest=1` asks as someone without an account (the MCPL server does, before a guest's join or travel): never inferred from a
+    // missing credential, which stays 401.
+    handler: async ({ req, url, srv }) => {
       const j = (o: unknown, status = 200) => new Response(JSON.stringify(o),
         { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
-      const caller = httpCaller(req);
+      const asGuest = url.searchParams.get("guest") === "1";
+      if (asGuest) {
+        if (IDENTITY_REQUIRE_LOGIN && IDENTITY_ISSUER_KEY) return j({ error: "this server asks everyone to sign in, so guests can't come in" }, 401);
+        if (JOIN_TOKEN && !worldCaller({ req }, { allowJoinToken: true }).key) return j({ error: "this server needs its join key" }, 401);
+      }
+      const callerOf = () => asGuest ? { account: null, addr: hashedAddress(req, srv) } : httpCaller(req);
+      const caller = callerOf();
       if (!caller) return j({ error: "sign in (cookie) or send Authorization: Bearer <your credential>" }, 401);
       const name = url.searchParams.get("world") ?? "";
       if (!WORLD_NAME_RE.test(name)) return j({ error: `"${name}" is not a world name` }, 400);
-      const told = await toldOf(name, caller, httpProven(req));
-      const callerAfter = httpCaller(req);
+      const status = await worldStatusFor(name, caller, asGuest ? null : httpProven(req));
+      const callerAfter = callerOf();
       if (!callerAfter || callerAfter.account !== caller.account)
         return j({ error: "sign in (cookie) or send Authorization: Bearer <your credential>" }, 401);
-      if (told.kind === "unavailable") return j(unavailable(name), 404);
-      if (told.kind === "interrupted") return j({ world: name, exists: true, you: "none", state: "interrupted", why: interruptedVisitorText(name) });
-      if (told.kind === "collided") return j({ world: name, exists: true, you: "none", state: "collided", why: collidedVisitorText(name, told.ids) });
-      if (told.kind === "case-collided") return j({ world: name, exists: true, you: "none", state: "case-collided", siblings: told.siblings, why: caseCollidedOperatorText(name, told.siblings) });
-      if (told.kind === "old") return j({ world: name, exists: true, you: "none", state: "old-format", why: told.old.visitor });
-      const door = told.door;
-      const y = youAt(door, callerAfter);
-      return j({ world: name, exists: true, you: y.you, ...(y.why && y.you !== "enter" ? { why: y.why } : {}) });
+      if (status.kind === "unavailable") return j(unavailable(name), 404);
+      if (status.kind === "interrupted") return j({ world: name, exists: true, you: "none", state: "interrupted", why: interruptedVisitorText(name) });
+      if (status.kind === "role-conflict") return j({ world: name, exists: true, you: "none", state: "role-conflict", why: roleConflictVisitorText(name, status.ids) });
+      if (status.kind === "case-conflict") return j({ world: name, exists: true, you: "none", state: "case-conflict", siblings: status.siblings, why: caseConflictOperatorText(name, status.siblings) });
+      if (status.kind === "old") return j({ world: name, exists: true, you: "none", state: "old-format", why: status.old.visitor });
+      const info = status.access;
+      const y = youAt(info, callerAfter);
+      return j({ world: name, exists: true, you: y.you, ...(y.why && y.you !== "enter" ? { why: y.why, reason: y.reason } : {}) });
     },
   },
   {
@@ -762,7 +804,7 @@ const ROUTES: Route[] = [
         const name = url.searchParams.get("world") ?? "commons";
         if (!WORLD_NAME_RE.test(name)) return { transport: "sfu", active: false };
         const w = worlds.get(name);
-        return w && !visibleTo(doorFor(name), httpVisitor(req, srv)) ? { transport: "sfu", active: false } : sfuDiag(name);
+        return w && !visibleTo(accessInfoFor(name), httpVisitor(req, srv)) ? { transport: "sfu", active: false } : sfuDiag(name);
       })()),
       { headers: { "content-type": "application/json", "cache-control": "no-store" } }),
   },
@@ -809,18 +851,13 @@ const ROUTES: Route[] = [
   },
   {
     match: (u, req) => u.pathname === "/perflog" && req.method === "POST",
-    handler: async ({ req, srv }) => {
+    handler: async ({ req }) => {
       try {
         const body = await readCapped(req, 100_000);
         if (body !== null) {
-          const dest = join(WORLDS_DIR, ".perflogs.jsonl");
-          if (PERFLOG_BYTES > 0 && existsSync(dest) && Bun.file(dest).size > PERFLOG_BYTES) renameSync(dest, join(WORLDS_DIR, ".perflogs.1.jsonl"));
-          {
-            const ip = addressOf(req, srv);
-            const addr = sha256(`eidoverse-perflog:${ip}`).slice(0, 24);
-            const { ts: _t, ip: _i, addr: _a, ...line } = JSON.parse(body) ?? {};
-            appendFileSync(dest, JSON.stringify({ ts: Date.now(), addr, ...line }) + "\n");
-          }
+          if (PERFLOG_BYTES > 0 && existsSync(PERFLOG) && Bun.file(PERFLOG).size > PERFLOG_BYTES) renameSync(PERFLOG, PERFLOG_OLD);
+          const { ts: _t, ip: _i, addr: _a, ...line } = JSON.parse(body) ?? {};
+          appendFileSync(PERFLOG, JSON.stringify({ ts: Date.now(), ...line }) + "\n");
         }
       } catch { }
       return new Response("ok");
@@ -849,8 +886,9 @@ const ROUTES: Route[] = [
     match: (u, req) => u.pathname === "/thumb" && req.method === "POST",
     handler: async ({ req, url }) => {
       if (url.searchParams.has("token")) return new Response("key belongs in the Authorization header", { status: 400 });
-      if (JOIN_TOKEN && !worldCaller({ req }, { allowJoinToken: true }).key)
-        return new Response("token required", { status: 401 });
+      // whoever may come in wearing a body may send its picture and its numbers, as at /rebuild and /upload
+      const sender = () => worldCaller({ req }, { allowSession: true, sessionScopes: ["worlds:join"], allowAgentToken: true, allowAid1: true, aid1Kind: "any", allowJoinToken: true }), first = sender();
+      if (JOIN_TOKEN && first.kind === "anonymous") return new Response("sign in or send the join key as a Bearer header", { status: 401 });
       const safe = (url.searchParams.get("name") ?? "").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 48);
       if (!safe) return new Response("name required", { status: 400 });
       const dir = join(OPT_DIR, "thumbs");
@@ -878,12 +916,17 @@ const ROUTES: Route[] = [
         atomicWrite(metaPath, JSON.stringify(meta));
       }
       const force = url.searchParams.get("force") === "1";
+      if (force && JOIN_TOKEN && !first.key) return new Response("replacing a portrait takes the join key", { status: 403 });
       if (existsSync(dest) && !force) return new Response(JSON.stringify({ ok: true, existed: true, perf: !!perf }),
         { headers: { "content-type": "application/json" } });
       const body = await readCappedBytes(req, 400_000);
       if (body === null) return new Response("thumb too large", { status: 413 });
+      if (JOIN_TOKEN && !principalStillHolds(first, sender())) return new Response("not kept: your sign-in ended while the picture was on its way", { status: 401 });
       if (body.length === 0 && perf) return new Response(JSON.stringify({ ok: true, meta: true, perf: true }), { headers: { "content-type": "application/json" } });
-      if (body.length < 8 || body[0] !== 0x89 || body[1] !== 0x50) return new Response("not a PNG", { status: 415 });
+      // a small file can unpack to gigabytes in everybody's browser: go by the size in its header (the page sends 256)
+      const px = sniffImage(body) === "png" ? imageDims(body, "png") : null;
+      if (!px) return new Response("not a PNG", { status: 415 });
+      if (Math.max(...px) > 1024) return new Response(`a portrait is at most 1024 px on a side; this is ${px[0]}×${px[1]}`, { status: 413 });
       { const no = newNameRefused(); if (no) return no; }
       writeFileSync(dest, body);
       console.log(`[thumb] ${safe} (${(body.length / 1000).toFixed(0)}KB${force ? ", forced" : ""})`);
@@ -895,17 +938,10 @@ const ROUTES: Route[] = [
     handler: ({ url }) => {
       const rel = url.searchParams.get("dir") ?? "";
       const out: { path: string; size: number }[] = [];
-      const walk = (base: string, sub: string, depth: number) => {
-        if (depth > 4) return;
-        const abs = normalize(join(base, sub));
-        if ((abs !== base && !abs.startsWith(base + sep)) || !existsSync(abs)) return;
-        for (const e of readdirSync(abs, { withFileTypes: true })) {
-          const childRel = sub ? `${sub}/${e.name}` : e.name;
-          if (e.isDirectory()) walk(base, childRel, depth + 1);
-          else if (!isServingArtifact(e.name)) out.push({ path: childRel, size: Bun.file(join(abs, e.name)).size });
-        }
-      };
-      for (const base of [OPT_DIR, LIBRARY_DIR]) walk(base, rel, 0);
+      const filter = (name: string) => !isServingArtifact(name);
+      for (const base of [OPT_DIR, LIBRARY_DIR]) {
+        for (const f of listLibraryFiles(base, rel, { filter })) out.push({ path: f.rel, size: f.size });
+      }
       const seen = new Set<string>();
       const uniq = out.filter((f) => !seen.has(f.path) && seen.add(f.path));
       return new Response(JSON.stringify(uniq), {
@@ -917,34 +953,46 @@ const ROUTES: Route[] = [
     match: (u) => u.pathname === "/library-models",
     handler: ({ url }) => {
       const q = (url.searchParams.get("q") ?? "").toLowerCase().split(/\s+/).filter(Boolean);
-      const dirs = [join(LIBRARY_DIR, "eidoverse/assets/models"), join(OPT_DIR, "eidoverse/assets/models")];
-      const files = new Map<string, number>();
-      for (const d of dirs) {
-        if (!existsSync(d)) continue;
-        for (const f of readdirSync(d)) {
-          if (!f.endsWith(".glb") || isServingArtifact(f)) continue;
-          const low = f.toLowerCase();
+      const files = new Map<string, { score: number; preview: string | null }>();
+      const seenDisk = new Set<string>();
+      for (const base of [LIBRARY_DIR, OPT_DIR]) {
+        const filter = (n: string) => !isServingArtifact(n);
+        const listed = [
+          ...listLibraryFiles(base, "eidoverse/assets/models", { maxDepth: 4, filter }),
+          ...(isExtrasLayout(base) ? listLibraryFiles(base, "assets/models", { maxDepth: 4, filter }) : []),
+        ];
+        const previews = new Set(listed.filter((f) => /_preview\.jpg$/i.test(f.rel)).map((f) => f.rel));
+        for (const f of listed) {
+          if (seenDisk.has(f.file)) continue;
+          seenDisk.add(f.file);
+          const name = basename(f.rel);
+          if (!name.endsWith(".glb")) continue;
+          const low = name.toLowerCase();
           const score = q.length ? q.filter((t) => low.includes(t)).length : 1;
-          if (score > 0) files.set(f, Math.max(files.get(f) ?? 0, score));
+          if (score > 0) {
+            const cur = files.get(f.rel);
+            const prevRel = f.rel.replace(/\.glb$/i, "_preview.jpg");
+            const prev = previews.has(prevRel) ? prevRel : null;
+            files.set(f.rel, { score: Math.max(cur?.score ?? 0, score), preview: cur?.preview ?? prev });
+          }
         }
       }
       const hits = [...files]
-        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+        .sort((a, b) => b[1].score - a[1].score || a[0].localeCompare(b[0]))
         .slice(0, 60)
-        .map(([f]) => {
-          const prev = f.replace(/\.glb$/i, "_preview.jpg");
-          const hasPrev = dirs.some((d) => existsSync(join(d, prev)));
-          const libOpt = join(OPT_DIR, "eidoverse/assets/models");
-          const libSrc = variantSource(`eidoverse/assets/models/${f}`, { opt: OPT_DIR, library: LIBRARY_DIR })!;
+        .map(([rel, meta]) => {
+          const f = basename(rel);
+          const libOpt = join(OPT_DIR, rel.slice(0, -f.length));
+          const libSrc = variantSource(rel, { opt: OPT_DIR, library: LIBRARY_DIR })!;
           const rebuildable = existsSync(libSrc);
           return {
-            path: `eidoverse/assets/models/${f}`,
+            path: rel,
             rebuildable,
             opt: (({ min: _none, ...rest }) => rest)(variantStatus(join(libOpt, f), libOpt, { source: libSrc })),
-            ...perfPair(`eidoverse/assets/models/${f}`, join(LIBRARY_DIR, "eidoverse/assets/models", f)),
+            ...perfPair(rel, libSrc),
             name: f.replace(/\.glb$/i, "").replace(/_/g, " ").slice(0, 48),
-            preview: hasPrev ? `eidoverse/assets/models/${prev}` : null,
-            credits: creditsFor(libraryCredits(), `eidoverse/assets/models/${f}`),
+            preview: meta.preview,
+            credits: creditsFor(libraryCredits(), rel),
           };
         });
       const storeDir = join(OPT_DIR, "store");
@@ -985,7 +1033,7 @@ const ROUTES: Route[] = [
     handler: ({ req, url }) => {
       const rel0 = url.pathname.slice("/library/".length); const eh = hexOfLibRel(rel0);
       // url.pathname keeps percent-encoding; libraryRel() decodes it to the disk name (and refuses a decoded ".."), the
-      // same function every resolver reads a lib through (server/libfile.ts), so they agree on every name
+      // same function every resolver reads a lib through (server/lib-file.ts), so they agree on every name
       const dec = eh ? rel0 : libraryRel(rel0);
       if (dec === null) return new Response("forbidden", { status: 403 });
       const rel = eh ? eidoRel(eh) ?? rel0 : dec;
@@ -1066,7 +1114,7 @@ const ROUTES: Route[] = [
       if (!localResidentRequest(req, srv)) return new Response("local resident setup only", { status: 403 });
       const world = url.searchParams.get("world") ?? "";
       const account = portosResidentAccount(bearerOf(req), world);
-      if (!account || !doorFor(world)) return new Response("resident enrollment not verified", { status: 401 });
+      if (!account || !accessInfoFor(world)) return new Response("resident enrollment not verified", { status: 401 });
       const dir = directoryFor(WORLDS_DIR);
       const known = dir.idOfSub(account.account);
       const name = known ? dir.entry(known)?.name ?? account.name : dir.spectatorName(account.name, account.account, LIMITS.ID_LEN);
@@ -1128,7 +1176,7 @@ const ROUTES: Route[] = [
       agentGuideResponse(req),
   },
   {
-    match: (u) => u.pathname === "/docs/TRANSLATING-OLD-WORLDS.md",
+    match: (u) => u.pathname === "/docs/operator/TRANSLATING-OLD-WORLDS.md" || u.pathname === "/docs/TRANSLATING-OLD-WORLDS.md",
     handler: ({ req }) => serveFrom(ROOT, "docs/operator/TRANSLATING-OLD-WORLDS.md", false, req),
   },
   {

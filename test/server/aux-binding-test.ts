@@ -8,13 +8,13 @@
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { foundWorlds, scratchState, startServer } from "../harness/harness.ts";
+import { createTestWorlds, scratchState, startServer } from "../harness/harness.ts";
 import { suite } from "../gate/suite.ts";
 import { tryUntil } from "../gate/wait.ts";
 import { helloOf } from "../../shared/protocol/hello.js";
 
 const worldsDir = mkdtempSync(join(process.env.PROTOCOL_SCRATCH || tmpdir(), "eido-auxbind-"));
-foundWorlds(worldsDir, ["commons"]);   // joining never founds a world
+createTestWorlds(worldsDir, ["commons"]);   // joining never founds a world
 
 // The test OWNS its credential fixture: a scratch tokens.json reserving the
 // agent names this test asserts on (hesp2, hesp3) and minting hesp2's bearer.
@@ -93,7 +93,7 @@ try {
   //    an impostor cannot even land a PRIMARY under a reserved agent name.
   const namejack = await dial({ id: "hesp3" });
   check("reserved agent name still refuses an uncredentialed primary",
-    namejack.seen.some((m) => m.type === "error" && /reserved/i.test(m.error ?? "")),
+    namejack.seen.some((m) => m.type === "error" && m.code === "name-taken" && /reserved/i.test(m.error ?? "")),   // the browser picks its words by the code
     JSON.stringify(namejack.seen[0])?.slice(0, 80));
 
   // 5. The same account's second socket, refused at the fold check (an old client), never installed a body: its close

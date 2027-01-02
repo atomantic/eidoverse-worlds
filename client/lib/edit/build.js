@@ -4,32 +4,33 @@ import { LIGHT_DEFAULTS } from '../../../shared/components.js';
 import { THREE, scene, camera, canvas } from '../core.js';
 import { bus, CONFIG, report } from '../base.js';
 import { loadGLB, libLabels, modelName } from '../assets.js';
-import { makeLightGizmo } from '../render/lightgizmo.js';
+import { makeLightGizmo } from '../render/light-gizmo.js';
 import { discardObject, discardNow } from '../render/discard.js';
-import { entities, metaOf, bagOf, onEditHold, objectOfId, objectNameOf } from '../world.js';
+import { entities, metaOf, componentMapOf, onEditHold, objectOfId, objectNameOf } from '../world.js';
 import { clickPick } from '../../../shared/protocol/objects.js';
-import { reindexCollider } from '../colliders.js';
 import { heightAt } from '../terrain.js';
 import { net } from '../net.js';
 import { scaleOf } from '../../../shared/scale3.js';
-import { MESH_DEFAULT, ghostMeshSize } from '../meshdefaults.js';
-import { engage, release } from './keyhints.js';
+import { MESH_DEFAULT, ghostMeshSize } from '../mesh-defaults.js';
+import { engage, release } from './key-hints.js';
 import { myState, mouse, setPointerClaim, setBuildingProbe } from '../player/controller.js';
 import { flashHint, collapseAll, panelFrame, html, claimStatus, releaseStatus } from '../ui/ui.js';
 import { paint, escapeHtml } from '../ui/markup.js';
-import { pushHostHook } from '../render/autohooks.js';
-import { clickable } from './selectmask.js';
-import { outOfMyView } from './myview.js';
+import { pushHostHook } from '../render/auto-hooks.js';
+import { clickable } from './select-mask.js';
+import { outOfMyView } from './my-view.js';
 import * as Sel from './selection.js';
 import * as MM from './multi-move.js';
 import { claimEscape } from '../ui/windows.js';
-import { currentTool as structureTool, setTool as setStructureTool } from './structure_ui.js';
+import { currentTool as structureTool, setTool as setStructureTool } from './structure-ui.js';
 import { state } from '../state.js';
 import * as Edits from './writes.js';
+import { boxesWanted } from './view-prefs.js';
 import { hasLevel } from '../../../shared/protocol/perceive.js';
 import { refreshSocketGizmos, resetSockets, armSocketPlacement, socketArmed, socketSelected,
-  cancelSocketArm, deselectSocket, socketMouseDown, socketKeyDown, updateSocketDrag } from './socketedit.js';
+  cancelSocketArm, deselectSocket, socketMouseDown, socketKeyDown, updateSocketDrag } from './socket-edit.js';
 import { syncSelectOutline, clearSelectOutline, selectOutlineDebug } from './select-outline.js';
+import { keyLabel, isMac, FIXED_KEYS } from '../../../shared/input.js';
 
 const raycaster = new THREE.Raycaster();
 const groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
@@ -99,10 +100,11 @@ function setWorkspaceMode(next, { quiet = false } = {}) {
   if (prev === 'see') { seePress = null; seeTouch = null; Sel.clear(); }
   if (prev === 'edit' || mode === 'edit') refreshSocketGizmos();
   if (!quiet) {
+    const buildKey = keyLabel('panel:edit'), undoKey = keyLabel('edit:undo', { mac: isMac });
     flashHint(mode === 'edit'
-      ? html`builder mode — <kbd>G</kbd> move · <kbd>E</kbd> rotate · <kbd>R</kbd> scale · <kbd>Q</kbd> select · <kbd>F</kbd> find · <kbd>Ctrl</kbd>+<kbd>Z</kbd> undo · <kbd>B</kbd> leaves`
+      ? html`builder mode — <kbd>G</kbd> move · <kbd>E</kbd> rotate · <kbd>R</kbd> scale · <kbd>Q</kbd> select · <kbd>F</kbd> frame · <kbd>${undoKey}</kbd> undo · <kbd>${buildKey}</kbd> leaves`
       : mode === 'see'
-      ? html`inspector — <kbd>B</kbd> or <kbd>Esc</kbd> leaves`
+      ? html`inspector — <kbd>${buildKey}</kbd> or <kbd>${keyLabel('cancel')}</kbd> leaves`
       : 'looking again');
   }
   // One workspace event: arg1 is boolean (true = full edit mode) for existing listeners; arg2 is mode (null|'see'|'edit').
@@ -137,7 +139,7 @@ export function canInspectThing(id) {
 export function refuseWrite() {
   if (!Edits.hasBuildRights()) Edits.warnNoBuildRights();
   else flashHint(editSurface()
-    ? 'inspector is read-only — press B to leave, then B for builder mode'
+    ? `inspector is read-only — press ${keyLabel('panel:edit')} to leave, then ${keyLabel('panel:edit')} for builder mode`
     : 'builder mode is for a desktop (or tablet); on a phone you can inspect and play', 3500);
 }
 
@@ -171,7 +173,7 @@ export function setSpace(t, s) {
   return s;
 }
 let ownOrigins = (() => { try { return localStorage.getItem('ew-own-origins') === '1'; } catch { return false; } })();
-/** Individual origins: a world-axes group turn turns each thing about its own pivot, not the group's shared centre. Viewer state. */
+/** Individual origins: a group turn (in world axes) or resize takes each thing about its own pivot, not the group's shared centre. Viewer state. */
 export const getOwnOrigins = () => ownOrigins;
 export function setOwnOrigins(on) {
   ownOrigins = !!on; try { localStorage.setItem('ew-own-origins', ownOrigins ? '1' : '0'); } catch { }
@@ -196,19 +198,29 @@ const pointerVeto = () => pointerVetoes.some((f) => f());
 export function setPointerVeto(fn) { pointerVetoes.push(fn); }
 setBuildingProbe(() => mode === 'edit', () => mode !== null);
 
-const outlines = new Map();
+const outlines = new Map(), STAND_IN = new THREE.Vector3(0.4, 0.4, 0.4);
 function outlineFor(id) {
   let h = outlines.get(id);
-  if (!h) { h = new THREE.Box3Helper(new THREE.Box3(), 0x8fe8c8); h.material.transparent = true; h.userData.noCamCollide = true; h.visible = false; scene.add(h); outlines.set(id, h); }
+  if (!h) { h = new THREE.Box3Helper(new THREE.Box3(), 0x8fe8c8); h.material.transparent = true; h.userData.noCamCollide = h.userData.overlay = true; h.visible = false; scene.add(h); outlines.set(id, h); }
   return h;
 }
-let outlineTurn = 0;
-/** Every selected thing outlined, the first one brighter. What has no shape to outline gets a box instead. The first
+let outlineTurn = 0, picked = [];
+const boxed = (id) => entities.get(id)?.children.some((c) => c.userData?.giOutline === 'picked');
+/** The selected things that wear a mark of their own: an empty's octahedron, which takes the selection's colour, a light's shape, or a decal's box. */
+function markPicked(ids) {
+  const own = new Set(), marks = [];
+  for (const id of ids) for (const c of entities.get(id)?.children ?? []) { if (c.userData?.emptyMarker) { marks.push(c); own.add(id); } else if (c.userData?.dot || c.userData?.giOutline === 'picked') own.add(id); }
+  for (const m of picked) if (!marks.includes(m)) m.material = m.userData.looks[0];
+  for (const m of marks) m.material = m.userData.looks[1];
+  picked = marks; return own;
+}
+/** Every selected thing outlined, the active one brighter. What has no shape to outline wears its octahedron or its light's shape, or a
+ *  box when it has neither (one still loading, a small one where it will stand; a headset draws no outline). What is hidden in my view wears nothing. Viewport ▾ bounding boxes: a box round each as well. The first
  *  MM.MAX_GROUP boxes are measured again every frame, and MM.MAX_GROUP of the rest in turn, so a big selection costs a bounded amount a frame. */
 function drawOutlines() {
   const s = Sel.selection(), all = mode !== null && s.kind === 'things' ? s.ids : [];
   if (mode === null) clearSelectOutline();
-  const drawn = mode === null ? new Map() : syncSelectOutline(all, entities), ids = all.filter((id) => !drawn.has(id));
+  const marked = markPicked(all), drawn = mode === null ? new Map() : syncSelectOutline(all.filter((id) => !boxed(id)), entities), ids = all.filter((id) => !outOfMyView(entities.get(id)) && ((boxesWanted() && !boxed(id)) || (!drawn.has(id) && !marked.has(id))));
   for (const [id, h] of outlines) if (!ids.includes(id)) { h.removeFromParent(); h.dispose?.(); outlines.delete(id); }
   const extra = ids.length - MM.MAX_GROUP, from = extra > 0 ? (outlineTurn = (outlineTurn + MM.MAX_GROUP) % extra) : 0;
   ids.forEach((id, i) => {
@@ -217,32 +229,32 @@ function drawOutlines() {
     if (!o) { h.visible = false; return; }
     const k = i - MM.MAX_GROUP;
     if (h.visible && k >= 0 && (k - from + extra) % extra >= MM.MAX_GROUP) return;
-    o.updateWorldMatrix(true, true); h.box.setFromObject(o); h.visible = true;
+    o.updateWorldMatrix(true, true); h.box.setFromObject(o); if (h.box.isEmpty()) h.box.setFromCenterAndSize(o.getWorldPosition(_mc), STAND_IN); h.visible = true;
   });
 }
 
-let inspector = null;
+let inspector = null, stripFor = null;   // stripFor: the thing the strip names (its lock box acts on it), or null
 function ensureInspector() {
   if (!inspector) { inspector = document.createElement('div'); inspector.className = 'edit-selbar'; }
   return inspector;
 }
 const showSelbar = () => claimStatus('selection', { priority: 4, node: ensureInspector() });
-/** The selection bar as a surface other editors write to (socketedit.js paints its anchor line through this). */
+/** The selection bar as a surface other editors write to (socket-edit.js paints its anchor line through this). */
 export function setInspectorHtml(line) {
-  paint(ensureInspector(), line);
+  paint(ensureInspector(), line); stripFor = null;
   showSelbar();
 }
 function showInspector(id) {
   const meta = metaOf(id) ?? {};
-  ensureInspector();
+  ensureInspector(); stripFor = id;
   const label = String(objectNameOf(id));
   const locked = isLocked(id);
   inspector.innerHTML =
     `<span><b>${escapeHtml(label.slice(0, 34))}</b></span>` +
     (locked
         ? `<span style="color:var(--dim)">locked — only a builder who may lift the lock edits it, until unchecked</span>`
-        : `<span style="color:var(--dim)">drag move · <kbd>Shift</kbd>+drag up/down · ` +
-          `<kbd>G</kbd> move · <kbd>E</kbd> rotate · <kbd>R</kbd> scale · <kbd>F</kbd> find · <kbd>X</kbd> remove · <kbd>Esc</kbd> done</span>`) +
+        : `<span style="color:var(--dim)">drag move · <kbd>${FIXED_KEYS.shift}</kbd>+drag up/down · ` +
+          `<kbd>G</kbd> move · <kbd>E</kbd> rotate · <kbd>R</kbd> scale · <kbd>F</kbd> frame · <kbd>X</kbd> remove · <kbd>${keyLabel('cancel')}</kbd> done</span>`) +
     `<label title="nail it down: while locked, nobody's drags, edits or scripts change it (server-enforced) — sitting on it and using it (doors, handlers) stay open; a builder who may lift the lock edits through it" style="display:flex;gap:4px;align-items:center;cursor:pointer">` +
     `<input type="checkbox" data-bact="lock"${locked ? ' checked' : ''}><span class="sp-ico" aria-hidden="true">${iconSvg(locked ? 'lock' : 'lockOpen', 14)}</span> lock</label>`;
   inspector.querySelector('[data-bact="lock"]').onchange = (ev) => {
@@ -251,7 +263,7 @@ function showInspector(id) {
   };
   showSelbar();
 }
-export function hideInspector() { releaseStatus('selection'); }
+export function hideInspector() { stripFor = null; releaseStatus('selection'); }
 
 const primaryThing = () => { const s = Sel.selection(); return s.kind === 'things' ? s.ids[0] ?? null : null; };
 export function select(id) {
@@ -283,7 +295,6 @@ const dragCancels = [];
 /** Another surface's drag (gizmo.js) ends with this one. */
 export function onDragCancel(fn) { dragCancels.push(fn); }
 /** Measure every selected thing's box again now. */
-export function refreshOutline() { drawOutlines(); }
 onEditHold((id) => {
   if (dragging && (dragging.g ? MM.idsOf(dragging.g) : [dragging.id]).includes(id)) return true;
   const sid = mode === 'edit' ? primaryThing() : null;
@@ -294,10 +305,11 @@ function followSelection() {
   const sid = mode === 'edit' ? primaryThing() : null; const obj = sid != null ? entities.get(sid) : null;
   if (obj) { if (!selected || selected.id !== sid || selected.obj !== obj) selected = { id: sid, obj }; }
   else if (selected && !dragging) selected = null;
+  if (obj && stripFor != null && stripFor !== sid) showInspector(sid);   // a Ctrl- or Shift-click made another thing the active one
   drawOutlines();
 }
 bus.on('selection', followSelection);
-bus.on('build-mode', () => drawOutlines());
+bus.on('build-mode', () => drawOutlines()); bus.on('view-prefs', () => drawOutlines());
 for (const ev of ['entity', 'mount', 'myview']) bus.on(ev, () => { if (mode === 'see') drawOutlines(); });
 /** Build rights ended while building, or gained while in read-only mode: close cleanly back to plain view. */
 bus.on('your-rights', () => {
@@ -309,7 +321,7 @@ bus.on('your-rights', () => {
   if (mode === 'see' && !mayEdit()) seeEnteredWithoutEdit = true;
   if (mode === 'see' && seeEnteredWithoutEdit && mayEdit()) {
     setWorkspaceMode(null, { quiet: true });
-    flashHint('You have build rights here now — press B for builder mode.', 5000);
+    flashHint(`You have build rights here now — press ${keyLabel('panel:edit')} for builder mode.`, 5000);
     return;
   }
   if (mode === 'see' && !maySee()) {
@@ -385,13 +397,30 @@ function lookSpawnPoint() {
 }
 
 /** Place one entity with `components` where the camera is looking via the same `create` verb agents use, then select it. */
-export async function createAtLook(components, { what = 'create', yOffset = 0 } = {}) {
+/** The wall the middle of the view meets, within reach: {point, n (level, out of the wall), floor (its height at the wall's foot)}, or null. */
+function wallInView() {
+  raycaster.setFromCamera(new THREE.Vector2(0, 0), camera);
+  const h = raycaster.intersectObjects([...entities.values()].filter(Boolean), true).find((x) => x.distance > 0.15 && x.face); if (!h || h.distance > 20) return null;
+  const n = h.face.normal.clone().transformDirection(h.object.matrixWorld); if (n.dot(raycaster.ray.direction) > 0) n.negate();
+  if (Math.abs(n.y) > 0.3) return null;
+  n.setY(0).normalize();
+  // the floor at its foot: what is laid there, or the ground
+  raycaster.set(h.point.clone().addScaledVector(n, 0.1), new THREE.Vector3(0, -1, 0));
+  const under = raycaster.intersectObjects([...entities.values()].filter(Boolean), true).find((x) => x.face), ground = heightAt(h.point.x, h.point.z);
+  return { point: h.point.clone(), n, floor: Math.max(ground, under?.point.y ?? ground) };
+}
+/** `facing`: a flat thing (a mirror) stood up: hung on the wall in the middle of the view, where that is looked at but never into the
+ *  floor (`yOffset` is half its height), or with no wall there, on the ground with its upper face to the camera.
+ *  `at` ({pos, q}): exactly there instead. */
+export async function createAtLook(components, { what = 'create', yOffset = 0, facing = false, at = null } = {}) {
   setBuildMode(true, { quiet: true });
   cancelGhost();
-  const p = lookSpawnPoint();
-  const pos = [+p.x.toFixed(3), +(p.y + yOffset).toFixed(3), +p.z.toFixed(3)];
+  const wall = facing ? wallInView() : null, p = at ? new THREE.Vector3(...at.pos) : wall ? wall.point.addScaledVector(wall.n, 0.02) : lookSpawnPoint();
+  const y = wall ? Math.max(p.y, wall.floor + yOffset) : p.y + yOffset, pos = at?.pos ?? [+p.x.toFixed(3), +y.toFixed(3), +p.z.toFixed(3)];
+  const yaw = wall ? Math.atan2(wall.n.x, wall.n.z) : Math.atan2(camera.position.x - p.x, camera.position.z - p.z), up = Math.SQRT1_2, r6 = (v) => +v.toFixed(6);
+  const q = facing ? { q: [Math.cos(yaw / 2) * up, Math.sin(yaw / 2) * up, -Math.sin(yaw / 2) * up, Math.cos(yaw / 2) * up].map(r6) } : at?.q ? { q: at.q } : {};   // turned to face, then a quarter turn about x
   const id = '$new';
-  const r = await Edits.sendOps([OP.create(id, { transform: { pos }, components })], { what, expect: false });
+  const r = await Edits.sendOps([OP.create(id, { transform: { pos, ...q }, components })], { what, expect: false });
   if (r?.ok) {
     const pick = r.ids?.[id] ?? r.id;
     if (pick) selectWhenHere(pick);
@@ -403,6 +432,23 @@ export async function createPictureAtLook() {
   const src = await pickPicture();
   if (!src) return null;
   return createAtLook({ picture: { src, width: 1 }, label: 'picture' }, { what: 'create picture' });
+}
+/** Where the camera looks, on whatever solid thing or ground is there, and the turn that lays a decal on it: its +Y out of the
+ *  surface, the picture's top up a wall, or away from the camera on a floor. */
+function decalPose() {
+  _center ??= new THREE.Vector2(0, 0); raycaster.setFromCamera(_center, camera);
+  const hit = raycaster.intersectObjects([...entities.values()].filter(Boolean), true).find((h) => h.distance <= 20 && h.face && !h.object.userData?.emptyMarker && !h.object.userData?.isGizmo && isVisibleInScene(h.object));
+  const y = new THREE.Vector3(0, 1, 0), at = hit ? hit.point.clone() : lookSpawnPoint();
+  if (hit) { y.copy(hit.face.normal).transformDirection(hit.object.matrixWorld); if (y.dot(raycaster.ray.direction) > 0) y.negate(); }
+  const top = Math.abs(y.y) > 0.7 ? raycaster.ray.direction.clone() : new THREE.Vector3(0, 1, 0);
+  const z = top.addScaledVector(y, -top.dot(y)).negate(); if (z.lengthSq() < 1e-6) z.set(0, 0, 1).addScaledVector(y, -y.z); z.normalize();
+  return { pos: at.toArray().map((v) => +v.toFixed(3)), q: new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(new THREE.Vector3().crossVectors(y, z), y, z)).toArray() };
+}
+export async function createDecalAtLook() {
+  const { pickPicture, pictureAspect } = await import('../realize/pictures.js');
+  const src = await pickPicture(); if (!src) return null;
+  const tall = await pictureAspect(src).catch(() => 1), w = tall > 1 ? 1 / tall : 1;
+  return createAtLook({ decal: { texture: src, size: [+w.toFixed(3), 0.4, +(w * tall).toFixed(3)] }, label: 'decal' }, { what: 'create decal', at: decalPose() });
 }
 export async function createSoundAtLook() {
   const { pickSound } = await import('../realize/sounds.js');
@@ -425,13 +471,14 @@ export async function placeBlueprintAtLook(hash, label = 'blueprint') {
 }
 
 export async function holdPicture() {
+  if (!mayEdit()) { refuseWrite(); return; }
   const ask = ++pickAsk;
   const { pickPicture } = await import('../realize/pictures.js');
   const src = await pickPicture();
   if (src && ask === pickAsk) await holdGhost(`@picture:${src}`, 'picture');
 }
 export async function holdGhost(lib, label) {
-  setBuildMode(true, { quiet: true });
+  if (!setBuildMode(true, { quiet: true })) { refuseWrite(); return; }   // nothing in hand that a click couldn't put down
   cancelGhost();
   const ask = ++ghostAsk;
   pendingAsk = ask;
@@ -454,12 +501,12 @@ export async function holdGhost(lib, label) {
       pendingAsk = 0;
       ghostify(obj);
     }
-    ghost = { obj, lib, yaw: 0, scale: 1 };
+    ghost = { obj, lib, yaw: 0, scale: 1 }; obj.userData.overlay = true;
     scene.add(obj);
     collapseAll();
     flashHint(lib === '@light' || lib === '@empty'
-      ? html`placing ${lib === '@light' ? html`a <b>light</b>` : html`an <b>empty</b>`} — click to place · <kbd>Esc</kbd> cancel`
-      : html`placing <b>${label ?? meshOf(lib) ?? ''}</b> — click to place · <kbd>Q</kbd>/<kbd>E</kbd> turn · <kbd>,</kbd>/<kbd>.</kbd> size · <kbd>Esc</kbd> cancel`, 6000);
+      ? html`placing ${lib === '@light' ? html`a <b>light</b>` : html`an <b>empty</b>`} — click to place · <kbd>${keyLabel('cancel')}</kbd> cancel`
+      : html`placing <b>${label ?? meshOf(lib) ?? ''}</b> — click to place · <kbd>Q</kbd>/<kbd>E</kbd> turn · <kbd>,</kbd>/<kbd>.</kbd> size · <kbd>${keyLabel('cancel')}</kbd> cancel`, 6000);
     if (lib !== '@light' && lib !== '@empty') engage('ghostKeys');
   } catch (e) { if (pendingAsk === ask) pendingAsk = 0; report('ghost', e); }
 }
@@ -556,28 +603,6 @@ const _one = new THREE.Vector3(1, 1, 1);
 
 globalThis.__buildDrag = () => (dragging ? { id: dragging.id, armed: dragging.armed, tool, mode: dragging.mode, multi: (dragging.g?.items.length ?? 0) > 1, gen: dragging.gen ?? 0, follow: dragging.follow, skipped: dragging.skipped } : null);
 
-const CLAIM_MS = MM.CLAIM_MS;
-const claims = new Map();
-const claimBox = () => { const b = new THREE.Box3Helper(new THREE.Box3(), 0xe0a33a); b.userData.noCamCollide = true; scene.add(b); return b; };
-function endClaim(id) { const c = claims.get(id); if (!c) return; claims.delete(id); c.box.removeFromParent(); bus.emit('claims', claimsNow()); }
-/** Probe/Hierarchy surface: who is editing what right now, by id. */
-export const claimsNow = () => Object.fromEntries([...claims].map(([id, c]) => [id, c.by]));
-setInterval(() => { const now = performance.now(); for (const [id, c] of claims) if (now - c.at > CLAIM_MS) endClaim(id); }, 250);
-bus.on('drag', ({ id, pos, yaw, q, scale, by, end }) => {
-  const obj = entities.get(id);
-  if (!obj) return;
-  if (Array.isArray(pos) && pos.length === 3) obj.position.set(...pos);
-  if (Array.isArray(scale) && scale.length === 3) obj.scale.set(...scale);
-  if (Array.isArray(q) && q.length === 4) obj.quaternion.set(q[0], q[1], q[2], q[3]);
-  else if (yaw != null) obj.rotation.y = yaw;
-  reindexCollider(id);
-  obj.updateWorldMatrix(true, true);
-  if (end) { endClaim(id); return; }
-  if (typeof by === 'string' && by) { let c = claims.get(id); if (!c) { c = { by, at: 0, box: claimBox() }; claims.set(id, c); c.at = performance.now(); bus.emit('claims', claimsNow()); } c.at = performance.now(); c.by = by; c.box.box.setFromObject(obj); }
-});
-bus.on('snapshot-adopted', () => { for (const id of [...claims.keys()]) endClaim(id); });
-
-
 function commitSpawn() {
   const p = ghost.obj.position;
   const id = '$new';
@@ -601,11 +626,11 @@ function selectWhenHere(id, ms = 3000) {
   go();
 }
 
-function isLocked(id) { return !!bagOf(id)?.lock; }
+function isLocked(id) { return !!componentMapOf(id)?.lock; }
 function commitPlace(d) {
   MM.pose(d.g, d.last);
-  const tf = (x, ob) => OP.setTransform(state.st.entities?.[x] ?? {}, x, { pos: [ob.position.x, ob.position.y, ob.position.z], q: ob.quaternion.toArray(), scale: scaleOf(ob) });
-  const out = MM.ops(d.g, (x, ob) => (state.st.entities?.[x] ? { ops: [tf(x, ob)] } : null));
+  const recs = Edits.plannedView().entities ?? {}, tf = (x, ob) => OP.setTransform(recs[x] ?? {}, x, { pos: [ob.position.x, ob.position.y, ob.position.z], q: ob.quaternion.toArray(), scale: scaleOf(ob) });
+  const out = MM.ops(d.g, (x, ob) => (recs[x] ? { ops: [tf(x, ob)] } : null));
   if (out.errors.length) { flashHint(out.errors.join(' · '), 5000); return false; }
   const n = d.g.items.length;
   Edits.sendOps(out.ops, { what: n > 1 ? `move ${n} things` : `move ${d.id}`, base: out.base });
@@ -764,7 +789,7 @@ canvas.addEventListener('mousedown', (e) => {
   const { id: pressed, many: many0 } = MM.pressOf(hit0, s0.kind === 'things' ? s0.ids : [], primaryThing(), objectOfId);
   const id = many0 ? MM.leadOf(pressed, tool) : pressed;
   if (id !== hit0) root = entities.get(id) ?? root;
-  const shiftPick = e.shiftKey && !!primaryThing() && primaryThing() !== pressed;   // keys: selectExtend
+  const shiftPick = e.shiftKey && !!primaryThing();   // keys: selectExtend
   const keepMany = !shiftPick && many0;
   if (keepMany) pressedFirst(pressed, s0.ids);
   else if (!shiftPick) select(pressed);
@@ -799,7 +824,7 @@ canvas.addEventListener('mousedown', (e) => {
   e.preventDefault();
 });
 
-function pressedFirst(first, ids) { Sel.set([first, ...ids.filter((x) => x !== first)], 'things', Sel.active()); showInspector(first); }
+function pressedFirst(first, ids) { Sel.set(ids, 'things', first); showInspector(first); }
 
 const DRAG_SLOP = 4;
 addEventListener('mousemove', (e) => {
@@ -819,7 +844,7 @@ addEventListener('mousemove', (e) => {
     }
     if (dragging.reverted) { dragging = null; return; }
     const ids = [dragging.id, ...dragging.follow];
-    dragging.g = MM.begin(ids, dragging.mode === 'rotate' ? MM.turnAbout(ids, getSpace('rotate'), ownOrigins) : null);
+    dragging.g = MM.begin(ids, dragging.mode === 'rotate' ? MM.turnAbout(ids, getSpace('rotate'), ownOrigins) : dragging.mode === 'scale' ? MM.groupCentre(ids, ownOrigins) : null);
     if (!dragging.g) { dragging = null; return; }
     dragging.gen = Edits.hold(MM.idsOf(dragging.g));
     dragging.mark = Sel.mark();
@@ -832,7 +857,7 @@ addEventListener('mousemove', (e) => {
 
 addEventListener('mouseup', () => {
   const click = dragging && !dragging.armed && !dragging.traveled && Sel.mark() === dragging.mark;
-  if (click && dragging.shiftPick) bus.emit('edit-extend', dragging.pressed);
+  if (click && dragging.shiftPick) Sel.pick(dragging.pressed);
   if (click && dragging.keepMany) select(dragging.pressed);
   if (dragging?.armed) {
     release();

@@ -8,7 +8,7 @@
 //   U   the act index (undo, wait): equals a fresh build after every request; entityBefore equals the fold at every
 //       seq; a later write, a purge and a new act each change undo's answer the way a full scan would
 //   M   translated mounts in the authority's shape: where the authority sees a riding thing, place-on and overlap warnings
-//   L   the live world (server/livehost.ts) equals a whole-log re-read after every request: state, sim, the id index
+//   L   the live world (server/live-host.ts) equals a whole-log re-read after every request: state, sim, the id index
 //   C   the engine catalogue's shape (an off-centre GLB box, measured surfaces) places things where they rest
 //   K, V  the client's own fold (replica.js) equals the server's after every request; the view diff says what changed
 //   and, each under its own heading below: NR UM E/D/R (expect, duplicate, redo) SKY S3 pivot TN UR HG SW DU WT HS H7 LT SK
@@ -17,27 +17,28 @@
 import { fileURLToPath } from "node:url";
 import fs from "node:fs";
 import { scratch } from "../gate/common.ts";
-import { request, isBanned, worldOf, creatorOf, actIndexOf, actIndexFresh, entityBefore, fixtureIds } from "../../shared/protocol/authority.js";
+import { request, isBanned, worldOf, creatorOf, requestIndexOf, requestIndexFresh, entityBefore, fixtureIds } from "../../shared/protocol/authority.js";
 fixtureIds(true);   // the fixtures below seed the ids they read (R 10-17: a writer never chooses one; ids-check covers the refusal)
 import { fold, readLog, digest, opsOf, REDACTED } from "../../shared/protocol/fold.js";
 import * as AUTH from "../../shared/protocol/authority.js";
 // the operator's repair path; before it existed an operator had only the ordinary request (OP rows are red there, not a crash)
 const operatorRepair = AUTH.operatorRepair ?? ((w, a, v, x) => request(w, a, v, x));
 import { makeReplica, wireState, stateFromWire } from "../../shared/protocol/replica.js";
-import { simFold, digestOf, restsOf } from "../../shared/protocol/simlayer.js";
-import { MODELS, LAB_CATALOGUE } from "../harness/labmodels.js";
+import { simFold, digestOf, restsOf } from "../../shared/protocol/sim-layer.js";
+import { MODELS, LAB_CATALOGUE } from "../harness/lab-models.js";
 import { enc, encName, dec } from "../../shared/protocol/names.js";
 import { refusalText, lockVerb, lockQuestion, lockChoices, plainRefusal } from "../../shared/protocol/refusal.js";
-import { VERBSPEC } from "../../shared/protocol/verbspec.js";
+import { VERBSPEC } from "../../shared/protocol/verb-spec.js";
 import { custodyAt } from "../../server/custody.ts";
 import { translate, TRANSLATOR } from "../../tools/import-v1/translate-v1.js";
-import { openWorld } from "../harness/filehost.ts";
-import { openLive } from "../harness/labhost.ts";
+import { openWorld } from "../harness/file-host.ts";
+import { openLive } from "../harness/lab-host.ts";
+import { CHANGE } from "../../shared/protocol/authority/storage.js";   // LK1 writes old light shapes straight into the log, as the v1 translator did
 import { v1FoldBuild, v1FoldFiles } from "../../tools/import-v1/build.ts";
 import { emptyState as v1Empty, foldEntry as v1fold } from "../../tools/import-v1/fold.js";
 import { worldPose } from "../../shared/hierarchy.js";
 import { viewState } from "../../shared/protocol/view.js";
-import { worldPose as worldT } from "../../shared/protocol/simlayer.js";
+import { worldPose as worldT } from "../../shared/protocol/sim-layer.js";
 import { labClock } from "../gate/clock.ts";
 import { suite } from "../gate/suite.ts";
 import { addSocket } from "../../shared/requests.js";
@@ -51,7 +52,7 @@ const clock = labClock();
 const callAt = (world: string) => (actor, verb, args = {}) => { clock.advance(100); return request(openWorld(root, world), actor, verb, args); };
 
 // a translation written into this server's worlds carries THIS door's keys: the authority refuses to sign for a world whose
-// genesis names another sequencer (round-2 R5); filehost.ts keeps custody at <root>/keys/custody.json
+// genesis names another sequencer (round-2 R5); file-host.ts keeps custody at <root>/keys/custody.json
 const DOORKEYS = () => { const cu = custodyAt(root + "keys/custody.json"); return { key: cu.sequencer(), operator: cu.operator() }; };
 
 // ---- N: names ----
@@ -328,9 +329,9 @@ if (runs("UM0", "UM1", "UM2", "UM3", "UM4", "UM5", "UM6")) { const old = [{ seq:
     { seq: 7, ts: 8, actor: "ann", verb: "comp", args: { id: "tbl", type: "sockets", data: { perch: { pos: [0.45, 0.75, 0.25], yaw: 1.2 } } } }];
   const tr = translate(old, DOORKEYS()); const name = "tr-undolift";
   fs.writeFileSync(root + `worlds/${name}.jsonl`, tr.out.map((e) => JSON.stringify(e)).join("\n") + "\n");
-  const actOf = (verb, id) => tr.out.findIndex((e) => e?.verb === "imported" && e.body?.verb === verb && e.body.args?.id === id);
+  const requestOf = (verb, id) => tr.out.findIndex((e) => e?.verb === "imported" && e.body?.verb === verb && e.body.args?.id === id);
   const comps = tr.out.flatMap((e, i) => (e?.verb === "imported" && e.body?.verb === "comp" ? [i] : []));
-  const single = comps[0], mixed = comps[1], mount = actOf("mount", "bell"), box = actOf("spawn", "box");
+  const single = comps[0], mixed = comps[1], mount = requestOf("mount", "bell"), box = requestOf("spawn", "box");
   const resOf = (q) => tr.out.find((e) => e?.kind === "change" && e.cause === q);
   ok(opsOf(resOf(single)).length === 1 && opsOf(resOf(mixed)).map((o) => `${o.id} ${o.comp}`).join() === "tbl sockets,bell transform",
     "UM0 the fixture: one imported change of one op the lift rewrote, and one batch the lift rewrote half of", [opsOf(resOf(single)), opsOf(resOf(mixed))]);
@@ -347,7 +348,7 @@ if (runs("UM0", "UM1", "UM2", "UM3", "UM4", "UM5", "UM6")) { const old = [{ seq:
     "UM2 a mixed batch refuses whole too: the untouched sibling (bell transform) is not put back, no ok, no partial receipt, no change entry", [bx.r, bx.added.map((e) => e.kind), bx.st.entities.bell?.c.transform]);
   const m = tryUndo({ act: mount });
   ok(whole(m, mount, [[1, "bell", "parent"]]), "UM3 …an imported mount whose parent the lift rewrote (its transform it left) refuses whole, naming op 1", m.r);
-  const from = actOf("spawn", "tbl"); const rb = tryUndo({ actor: "ann", since: { seq: from, head: openWorld(root, name).headAt(from) }, confirm: true });
+  const from = requestOf("spawn", "tbl"); const rb = tryUndo({ actor: "ann", since: { seq: from, head: openWorld(root, name).headAt(from) }, confirm: true });
   ok(!rb.r.ok && rb.r.refused?.code === "undo-unavailable" && !rb.added.some((e) => e.kind === "change") && rb.same, "UM4 an owner's rollback over imported acts the lift rewrote refuses whole (nothing rolled back)", [rb.r, rb.added.map((e) => e.kind)]);
   const c = tryUndo({ act: box });
   ok(c.r.ok && c.r.undid?.act === box && !c.st.entities.box && c.added.some((e) => e.kind === "change"), "UM5 control: an imported act the lift never touched (box's spawn) undoes as before", c.r.refused ?? c.r);
@@ -425,7 +426,7 @@ if (runs("U1", "U2", "U3", "U4", "U5", "U6", "U7", "U8", "U9")) { const dir = ro
   const call = (actor, verb, args = {}) => { now += 100; return request(w, actor, verb, args); };
   const flat = (x) => JSON.stringify(Object.fromEntries(Object.entries(x).filter(([k]) => !["entries", "bad", "pt"].includes(k)).map(([k, v]) => [k, v instanceof Map ? [...v].sort((a, b) => String(a[0]).localeCompare(String(b[0]))) : v instanceof Set ? [...v].sort() : v])));
   let steps = 0, firstBad = null;
-  const same = (what) => { steps++; const inc = flat(actIndexOf(w)), fresh = flat(actIndexFresh(readLog(fs.readFileSync(dir + "world.jsonl"))));
+  const same = (what) => { steps++; const inc = flat(requestIndexOf(w)), fresh = flat(requestIndexFresh(readLog(fs.readFileSync(dir + "world.jsonl"))));
     if (inc !== fresh && !firstBad) firstBad = [what, inc.slice(0, 300), fresh.slice(0, 300)]; };
   const step = (actor, verb, args = {}) => { const r = call(actor, verb, args); same(`${actor} ${verb}`); return r; };
   const purge = (values) => { now += 100; w.append({ kind: "redaction", actor: "system", body: { values } }); same("purge"); };
@@ -464,7 +465,7 @@ if (runs("U1", "U2", "U3", "U4", "U5", "U6", "U7", "U8", "U9")) { const dir = ro
       if (j(a) !== j(b)) { bad = [q, id, j(a), j(b)]; break; } } }
   ok(!bad, `U7 entityBefore(id, seq) = fold(until: seq - 1) for every thing at all ${L.length} seqs (it reads a thing's own history)`, bad);
   ok(!firstBad, `U8 the incremental index = a fresh build after each of ${steps} steps (writes, undos, refusals, two purges)`, firstBad);
-  { const X = actIndexOf(w); ok(X.purged.has(b1.act) && X.purgedOps.size === 2, "U9 the index knows both purges (an act body and a set value)", [[...X.purged], [...X.purgedOps]]); } }
+  { const X = requestIndexOf(w); ok(X.purged.has(b1.act) && X.purgedOps.size === 2, "U9 the index knows both purges (an act body and a set value)", [[...X.purged], [...X.purgedOps]]); } }
 
 // ---- E: expect (§3a: a gesture settles as one act with expect on its starting values), duplicate, redo ----
 if (runs("E1", "E2", "E3", "E4", "E4b", "E5", "E6", "D1", "D2", "D3", "D4", "D5", "CA1", "CA2", "CA3", "CA4", "CA4b", "CA4c", "CA5", "CA6", "CA6b", "CA7", "R1", "R2", "R3")) { const dir = root + "expect/"; let now = clock.t + 6000;
@@ -563,11 +564,11 @@ if (runs("E1", "E2", "E3", "E4", "E4b", "E5", "E6", "D1", "D2", "D3", "D4", "D5"
 // ---- K: the client's own fold (shared/protocol/replica.js): adopt a cut, ingest the authority's entries; the state equals the
 // server's after every request, and the VIEW the renderer draws is recomputed from it (no v1 verbs) ----
 // review of #260: the view diff compares a timestamp exactly, and tells an absent world key from an empty one
-if (runs("VD1")) { const { diffView } = await import("../../shared/viewdiff.js");
+if (runs("VD1")) { const { diffView } = await import("../../shared/view-diff.js");
   const t0 = 1800000000000, thing = (ts) => ({ entities: { s1: { model: "crate", pos: [0, 0, 0], sound: { clip: "bell", at: ts } } } });
   const restart = diffView(thing(t0), thing(t0 + 500)), grass = diffView({ entities: {} }, { entities: {}, grass: {} });
   ok(restart.things.some((x) => x.id === "s1" && x.comp === "sound") && grass.world.includes("grass"), "VD1 a sound restamped 500 ms later is a change, and grass going from absent to {} (the default lawn) is one", { restart, grass }); }
-if (runs("K1", "K2", "K7", "K3", "K4", "K5", "K6")) { const { viewState } = await import("../../shared/protocol/view.js"); const { diffView } = await import("../../shared/viewdiff.js");
+if (runs("K1", "K2", "K7", "K3", "K4", "K5", "K6")) { const { viewState } = await import("../../shared/protocol/view.js"); const { diffView } = await import("../../shared/view-diff.js");
   let now = clock.t + 12000; const w = openLive(root + "client/", "client", { kindOf: LABKIND, now: () => now });
   const call = (actor, verb, args = {}) => { now += 100; return request(w, actor, verb, args); };
   call("ann", "create-world", { title: "client" }); call("ann", "create", { id: "tbl", model: "table", place: { at: [0, 3] } });
@@ -618,6 +619,79 @@ if (runs("EV1")) { let now = clock.t + 7000; const w = openLive(root + "erased/"
   const r = call("vic", "use", { id: "box", action: "tag" });
   ok(!r.ok && r.refused?.code === "rights" && /erased/.test(r.refused?.reason ?? "") && w.state().entities.box.c.label !== "tagged",
     "EV1 the purge erased whose rights installed tag: it acts for nobody (not as a newcomer, which here builds), and says why", r); }
+
+// ---- TN: a new world's tone curve is Neutral (R 12-09); a fork copies its parent's, so it writes none ----
+if (runs("TN1", "TN2")) { let now = clock.t + 7200; const w = openLive(root + "neutral/", "neutral", { kindOf: LABKIND, now: () => now });
+  const f = request(w, "ann", "create-world", { title: "neutral" }), w2 = openLive(root + "neutral-fork/", "neutral-fork", { kindOf: LABKIND, now: () => now });
+  const k = request(w2, "ann", "create-world", { title: "fork", from: { world: w.worldId, seq: 1, head: "0".repeat(64) } });
+  const w3 = openLive(root + "neutral-reset/", "neutral-reset", { kindOf: LABKIND, now: () => now });
+  const z = request(w3, "ann", "create-world", { title: "reset", from: { world: w.worldId, head: "0".repeat(64) } });   // a reset names its predecessor without a seq
+  const gr = [w, w2, w3].map((x) => x.state().entities["@world"]?.c.ground?.style ?? null);
+  ok(JSON.stringify(gr) === '["tiles",null,"tiles"]', "TN2 …and ground {style: tiles} the same way: founded and reset worlds store it, a fork's founding writes none", gr);
+  ok(f.ok && w.state().entities["@world"]?.c.environment?.tonemapMode === "neutral" && k.ok && w2.state().entities["@world"]?.c.environment === undefined && z.ok && w3.state().entities["@world"]?.c.environment?.tonemapMode === "neutral",
+    "TN1 founding writes environment {tonemapMode: neutral}, and so does a reset (a fresh empty world); a fork's founding writes none (its copy brings the parent's)", [w.state().entities["@world"]?.c.environment, w2.state().entities["@world"]?.c.environment, w3.state().entities["@world"]?.c.environment, f.refused ?? k.refused ?? z.refused]); }
+
+// ---- LK: a light keeps what its kind reads (componentspec LIGHT_READS) and drops the rest at the door's resolve, as Godot's Change
+// Type; stored values are never judged (cold read 12-10 round 3, B1: the door refused every old sun on a colour merge, a duplicate and
+// an undo after delete). The two old sun shapes are written straight into the log, as the v1 translator and main wrote them.
+if (runs("LK1")) { let now = clock.t + 7300; const dir = root + "kinds/", K = LABKIND; let w = openLive(dir, "kinds", { kindOf: K, now: () => now });
+  const call = (actor, verb, args = {}) => { now += 100; return request(w, actor, verb, args); };
+  call("ann", "create-world", { title: "kinds" });
+  const make = (label) => Object.values(call("ann", "create", { id: "$x", components: { label } }).ids ?? {})[0];
+  const t53 = make("sun-53"), main = make("sun-main"), spot = make("spot");
+  const raw = (id, value) => { now += 100; w.append({ kind: "change", actor: "system", cause: w.entries.length - 1, ts: now, op: "set", body: { id, comp: "light", value, salt: "00".repeat(16) } }, CHANGE); };
+  raw(t53, { kind: "directional", color: 0xfff4df, intensity: 3, decay: 2, daytime: "full" });                                         // translate-v1 @51-@53
+  raw(main, { kind: "directional", color: 0xffffff, intensity: 2.6, range: 10, decay: 2, important: false, daytime: "dim" });          // main's defaults
+  w = openLive(dir, "kinds", { kindOf: K, now: () => now });   // read back from the log, as a translated world is
+  const L = (id) => w.state().entities[id]?.c.light, SUN = JSON.stringify(["color", "intensity", "kind"]), sunOnly = (id) => JSON.stringify(Object.keys(L(id) ?? {}).sort()) === SUN;
+  const merged = [t53, main].map((id) => call("ann", "set", { id, component: "light", value: { color: 0xff0000 }, merge: true }));
+  const dups = [t53, main].map((id) => call("ann", "create", { from: id })), dupIds = dups.map((d) => Object.values(d.ids ?? {})[0] ?? d.id);
+  const del = call("ann", "delete", { id: t53 }), undo = call("ann", "undo", {});
+  let proto; try { proto = call("ann", "set", { id: spot, component: "light", value: { kind: "constructor" } }); } catch (e) { proto = { threw: String(e) }; }
+  ok(merged.every((m) => m.ok) && sunOnly(t53) && sunOnly(main) && L(t53).color === 0xff0000 && dups.every((d) => d.ok) && del.ok && undo.ok && !!L(t53)
+      && !proto.ok && !proto.threw && proto.refused?.code === "shape" && /light\.kind must be one of point \| spot \| directional, got "constructor"/.test(proto.refused?.reason ?? ""),
+    "LK1 old suns (translate @53's, main's) take a colour merge (keeping only a sun's fields), a duplicate and an undo after delete; a prototype name as kind is the enum's refusal",
+    { merged: merged.map((m) => m.refused ?? m.ok), t53: L(t53), main: L(main), dups: dups.map((d) => d.refused ?? d.ok), del: del.refused ?? del.ok, undo: undo.refused ?? undo.ok, proto: proto.refused ?? proto, dupIds }); }
+
+if (runs("LK2")) { let now = clock.t + 7350; const dir = root + "cone/", K = LABKIND; let w = openLive(dir, "cone", { kindOf: K, now: () => now });
+  const call = (actor, verb, args = {}) => { now += 100; return request(w, actor, verb, args); };
+  call("ann", "create-world", { title: "cone" });
+  const sp = Object.values(call("ann", "create", { id: "$s", components: { label: "spot" } }).ids ?? {})[0];
+  now += 100; w.append({ kind: "change", actor: "system", cause: w.entries.length - 1, ts: now, op: "set", body: { id: sp, comp: "light", value: { kind: "spot", color: 0xffffff, intensity: 20, range: 10, decay: 2, important: false, daytime: "dim", angle: 0.3, inner: 0.5 }, salt: "00".repeat(16) } }, CHANGE);
+  w = openLive(dir, "cone", { kindOf: K, now: () => now });
+  const tint = call("ann", "set", { id: sp, component: "light", value: { color: 0xff0000 }, merge: true }), wider = call("ann", "set", { id: sp, component: "light", value: { inner: 0.6 }, merge: true });
+  const del = call("ann", "delete", { id: sp }), undo = call("ann", "undo", {});
+  ok(tint.ok && !wider.ok && wider.refused?.code === "bounds" && /must be smaller than its cone half-angle/.test(wider.refused?.reason ?? "") && del.ok && undo.ok,
+    "LK2 a spot stored with its inner past its cone (before the rule) takes a colour merge and an undo after delete; a write that changes its cone is judged and refused with why",
+    { tint: tint.refused ?? tint.ok, wider: wider.refused ?? wider.ok, del: del.refused ?? del.ok, undo: undo.refused ?? undo.ok }); }
+
+// ---- SK: a hosted world's old sky, as its log holds it (liminal-thoughts, 12-21): a write that drops exposure and fog moves them to
+// environment (writes.js carryOldSkyLook); undo puts the sky back without them, and the look never moves
+if (runs("SK1")) { let now = clock.t + 7400; const dir = root + "oldsky/", K = LABKIND; let w = openLive(dir, "oldsky", { kindOf: K, now: () => now });
+  const call = (actor, verb, args = {}) => { now += 100; return request(w, actor, verb, args); };
+  call("ann", "create-world", { title: "oldsky" }); call("ann", "delete", { id: "@world", component: "environment" });
+  now += 100; w.append({ kind: "change", actor: "system", cause: w.entries.length - 1, ts: now, op: "set", body: { id: "@world", comp: "sky", value: { hours: 9, rate: 0, clouds: "cumulus", azimuth: Math.PI, ambient: 1, exposure: 1, fog: 0.444, ts: now }, salt: "00".repeat(16) } }, CHANGE);
+  w = openLive(dir, "oldsky", { kindOf: K, now: () => now });
+  const C = () => w.state().entities["@world"].c, looks = () => viewState(w.state()).environment?.fogDensity;
+  const f0 = looks(), rain = call("ann", "weather", { weather: "rain" }), f1 = looks(), held = [C().environment, C().sky.fog];
+  const undo = call("ann", "undo", {}), f2 = looks(), back = [C().environment, C().sky.fog], redo = call("ann", "undo", { act: undo.act }), f3 = looks();
+  ok(rain.ok && undo.ok && redo.ok && [f0, f1, f2, f3].every((f) => f === 0.007992) && JSON.stringify(held) === '[{"fogDensity":0.007992},null]' && JSON.stringify(back) === JSON.stringify(held),
+    "SK1 a sky stored with exposure 1 and fog 0.444 looks 0.007992 before a weather change, after it (environment holds it, the sky doesn't), after its undo (taken, not refused for the old fields) and after the redo",
+    { fogs: [f0, f1, f2, f3], held, back, rain: rain.refused ?? rain.notes, undo: undo.refused ?? undo.notes, redo: redo.refused ?? redo.notes }); }
+
+// SK2: the same for its old gradient (view.js, component-spec.js withoutDropped): read as a two-stop colour, and carried as one by any write that keeps the sky
+if (runs("SK2")) { let now = clock.t + 7450; const dir = root + "oldgrad/", K = LABKIND; let w = openLive(dir, "oldgrad", { kindOf: K, now: () => now });
+  const call = (actor, verb, args = {}) => { now += 100; return request(w, actor, verb, args); }; const gradient = { top: [0.0685, 0.0232, 0.2542], horizon: [1, 0.1946, 0.4793], bottom: [0, 0, 0] };
+  call("ann", "create-world", { title: "oldgrad" });
+  const store = (value) => { now += 100; w.append({ kind: "change", actor: "system", cause: w.entries.length - 1, ts: now, op: "set", body: { id: "@world", comp: "sky", value: { hours: 12, rate: 0, clouds: "cumulus", azimuth: Math.PI, ambient: 1, ts: now, ...value }, salt: "00".repeat(16) } }, CHANGE); w = openLive(dir, "oldgrad", { kindOf: K, now: () => now }); };
+  const seen = () => { const s = viewState(w.state()).sky, g = s.color; return JSON.stringify([g?.stops ? [g.stops.map((x: any) => [x.at, x.color]), g.blend, g.space] : g, s.gradient, s.clouds]); }, C = () => w.state().entities["@world"].c.sky;
+  const want = JSON.stringify([[[[0, 0xff7ab8], [1, 0x4a2a8a]], "linear", "linear"], undefined, "cumulus"]);
+  store({ gradient }); const v0 = seen(), rain = call("ann", "weather", { weather: "rain" }), v1 = seen(), stored = [C().gradient, !!C().color], undo = call("ann", "undo", {}), v2 = seen();
+  store({ gradient }); const taken = call("ann", "set", { id: "@world", component: "sky", value: { color: null }, merge: true }), v3 = seen();
+  store({ gradient, color: 0x123456 }); const both = seen();
+  ok(v0 === want && rain.ok && v1 === want && JSON.stringify(stored) === "[null,true]" && undo.ok && v2 === want && taken.ok && v3 === '[null,null,"cumulus"]' && both === '[1193046,null,"cumulus"]',
+    "SK2 a stored sky.gradient is read as a two-stop color with its clouds kept (bottom dropped), through a weather change and its undo; color: null takes it away; a sky that holds both shows its color",
+    { v0, v1, v2, v3, both, stored, rain: rain.refused, undo: undo.refused, taken: taken.refused }); }
 
 // ---- E-169: a set reaction targeting component "reactions" never recurses infinitely (RangeError) ----
 if (runs("EV2")) { let now = clock.t + 7200; const w = openLive(root + "react-rec/", "react-rec", { kindOf: LABKIND, now: () => now });
@@ -707,7 +781,7 @@ if (runs("SKY1")) { const { ratedHoursAt } = await import("../../shared/forecast
     "SKY1 a merged sky hour holds from the merge (9 then, 15 a quarter hour on at 24×), and a merged rate keeps the hour it shows (15, standing still at rate 0)", { half, afterHours, later, afterRate, stood, sky: sky() }); }
 
 // ---- V: what changed, said in the protocol's terms (the renderer reacts to these, not to v1 verbs) ----
-if (runs("V1", "V2", "V3", "V4", "V5", "V6", "V7", "V8", "V9", "V10")) { const { viewState } = await import("../../shared/protocol/view.js"); const { diffView } = await import("../../shared/viewdiff.js");
+if (runs("V1", "V2", "V3", "V4", "V5", "V6", "V7", "V8", "V9", "V10")) { const { viewState } = await import("../../shared/protocol/view.js"); const { diffView } = await import("../../shared/view-diff.js");
   let now = clock.t + 9500; const w = openLive(root + "vdiff/", "vdiff", { kindOf: LABKIND, now: () => now });
   let held = viewState(w.state());
   const step = (actor, verb, args) => { now += 100; const r = request(w, actor, verb, args); const next = viewState(w.state()); const d = diffView(held, next); held = next; return { r, d,
@@ -837,7 +911,7 @@ if (runs("S3a", "S3b", "S3c", "S3d", "S3e", "S3f", "S3g", "S3h")) { const { view
 }
 
 // ---- P: the pivot component (research 52: Roblox's PivotOffset; where it turns and scales from, never moves it) ----
-if (runs("PV1", "PV2", "PV3", "PV4", "PV5", "PV6", "PV7", "PV8", "PV9", "PV10", "PV11", "PV12", "PV13", "PV14", "PV15")) { const { editOps, inspectSchema, addOps } = await import("../../shared/editschema.js");
+if (runs("PV1", "PV2", "PV3", "PV4", "PV5", "PV6", "PV7", "PV8", "PV9", "PV10", "PV11", "PV12", "PV13", "PV14", "PV15")) { const { editOps, inspectSchema, addOps } = await import("../../shared/edit-schema.js");
   // the planner's ops: a set's value / a delete of the component
   const val = (r) => r.ops[0]?.verb === "set" ? r.ops[0].args.value : r.ops[0]?.verb === "delete" ? null : undefined;
   const { componentsOf, entityOf } = await import("../../shared/components.js");
@@ -928,8 +1002,8 @@ if (runs("UR6")) { const nw = callAt("noopundo"); nw("ann", "create-world", { ti
     "UR6 a request whose ops changed nothing (set + delete of a component the thing lacked) is stepped over by a bare undo, which undoes the act before; undo {act} of it says it changed nothing", { nop: nop.act, u: u.undid ?? u.refused, direct: direct.refused }); }
 
 // ---- HG: a hung thing swings from the underside of what's above it, and everyone reads the same hinge (Rowan) ----
-if (runs("HG1", "HG2", "HG3", "HG4")) { const hw = callAt("hinge");
-  const { evalWholeMotion, qApply } = await import("../../shared/motioneval.js");
+if (runs("HG1", "HG2", "HG3", "HG4", "HG5")) { const hw = callAt("hinge");
+  const { evalWholeMotion, qApply } = await import("../../shared/motion-eval.js");
   hw("ann", "create-world", { title: "hinge" });   // a new world has object roots: the hang moves the origin
   hw("ann", "create", { id: "frame", model: "swing-frame", components: { transform: { pos: [0, 0, 0], q: [0, 0, 0, 1], scale: [1, 1, 1] } } });
   const r = hw("ann", "create", { id: "seat", model: "swing-seat", place: { hang: "frame", height: 0.45 } });
@@ -953,8 +1027,10 @@ if (runs("HG1", "HG2", "HG3", "HG4")) { const hw = callAt("hinge");
   const swung = seatNow ? Math.hypot(...seatNow.map((v, i) => v - seatRest[i])) : 0;
   ok(fixed && fixed.every((v, i) => Math.abs(v - (base.pos[i] + piv[i])) < 1e-6) && Math.abs(mid.quat[3]) < 0.9999 && swung > 0.1, "HG3 the renderer's (and look's) evaluator swings ABOUT it: mid-swing, the hinge point hasn't moved, and the seat below it has", { mid, fixed, swung });
   hw("ann", "create", { id: "seat2", model: "swing-seat", components: { transform: { pos: [5, 0, 0], q: [0, 0, 0, 1], scale: [1, 1, 1] }, pivot: { pos: [0, 9, 0] } } });
-  hw("ann", "place", { id: "seat2", hang: "frame", height: 0.45, along: 0.5 });
-  ok(JSON.stringify(W().entities.seat2?.c.pivot?.pos) === "[0,9,0]", "HG4 a pivot someone already set is left alone by a hang"); }
+  const under = hw("ann", "place", { id: "seat2", hang: "frame", height: 0.45, along: 0.5 }), said = (x) => (x.notes ?? []).some((n) => /nothing of frame is right above/.test(n.why ?? ""));
+  ok(JSON.stringify(W().entities.seat2?.c.pivot?.pos) === "[0,9,0]", "HG4 a pivot someone already set is left alone by a hang");
+  const past = hw("ann", "create", { id: "seat3", model: "swing-seat", place: { hang: "frame", height: 0.45, along: 5 } });
+  ok(past.ok && said(past) && !said(under) && !said(r), "HG5 hung past the end of the frame, with nothing above it, the reply says it has no hinge", { past: past.notes ?? past.refused, r: r.notes }); }
 
 // ---- SW: a push (old-vs-new review 10-06 #5) — the impulse kind, reserved at the shape audit (10-16) and open again since
 // Mica 10-31 (decision row 19): a builder writes it, use swings the seat, and the v1 mapping a translated world carries ----
@@ -976,7 +1052,7 @@ if (runs("SW1", "SW1b", "SW1c", "SW4")) { const sw = callAt("swingpush");
     "SW1 a builder writes an impulse handler on a swing (main's script-free push), and using it swings the seat as far as the same seat on a pivot at that hinge", { p0: p0.refused ?? p0.ok, u0: u0?.refused ?? u0?.ok, mo, mc });
   const p1 = sw("ann", "set", { id: "frame", component: "reactions", value: { push: { kind: "impulse", angular: "fast" } } });
   ok(p1.refused?.code === "shape", "SW1b an impulse handler's strength and angular are numbers", p1.refused);
-  const RH = (await import("../../shared/protocol/componentspec.js")).COMPONENTS.reactions.help;
+  const RH = (await import("../../shared/protocol/component-spec.js")).COMPONENTS.reactions.help;
   ok(/\bimpulse\b/.test(RH) && !/impulse is reserved/.test(RH), "SW1c the reactions help names impulse as a kind a builder may write, not a reserved one", RH);
   const tx = (await import("../../tools/import-v1/translate-v1.js")).translate(
     [{ seq: 0, ts: 1, actor: "a", verb: "spawn", args: { id: "s", lib: "swing-seat" } }, { seq: 1, ts: 2, actor: "a", verb: "comp", args: { id: "s", type: "reactions", data: { push: { impulse: 0.35 } } } }], {});
@@ -1304,8 +1380,8 @@ if (runs("MS1", "MS2", "MS3", "MS4", "MS4b", "MS5", "MS6", "MS7", "MS8", "MS8b",
     call("bob", "create", { id: "lt", components: { light: { color: 0xffd9a0, intensity: 16, range: 10 }, transform: { pos: [7, 1, 7] } } }); const r4 = call("bob", "set", { id: "lt", component: "mesh", value: { shape: "box", size: [1, 1, 1] } });
     ok([r1, r2, r3, r4].every((r) => r.ok) && !!E("cr")?.mesh && !!E("lt")?.mesh, "MS2 components compose: a model or a light on a mesh, a mesh on a model or a light, are all taken", [r1, r2, r3, r4].map((r) => r.refused?.code ?? "ok"));
     call("bob", "delete", { id: "mb", component: "model" }); call("bob", "delete", { id: "mb", component: "light" }); }   // MS3 on: the mesh alone
-  { const r1 = call("bob", "set", { id: "mb", component: "mesh", value: { shape: "box", size: [0.01, 1, 1] } }); const r2 = call("bob", "set", { id: "mb", component: "mesh", value: { shape: "cone", size: [1, 1, 1] } });
-    ok(code(r1) === "bounds" && code(r2) === "shape" && /each must be/.test(r1.refused?.reason ?? ""), "MS3 a size outside 0.05..200 (the definition's ranges, per element) and an unknown shape are refused", [r1.refused, r2.refused]); }
+  { const r1 = call("bob", "set", { id: "mb", component: "mesh", value: { shape: "box", size: [0.0005, 1, 1] } }); const r2 = call("bob", "set", { id: "mb", component: "mesh", value: { shape: "cone", size: [1, 1, 1] } });
+    ok(code(r1) === "bounds" && code(r2) === "shape" && /each must be/.test(r1.refused?.reason ?? ""), "MS3 a size outside 0.001..200 (the definition's ranges, per element) and an unknown shape are refused", [r1.refused, r2.refused]); }
   { const r = call("bob", "create", { id: "cup", model: "ball", place: { on: "mb" } }); const y = E("cup")?.transform?.pos?.[1];
     ok(r.ok && Math.abs(y - 1) < 1e-3, "MS4 place {on} a mesh box works: it has a size, and the ball lands on its top (y = 1)", r.refused ?? E("cup")?.transform);
     const b = call("bob", "create", { id: "mb2", components: { mesh: { shape: "box", size: [2, 0.5, 2] } }, place: { beside: "mb" } }); ok(b.ok, "MS4b place {beside} works for a mesh too", b.refused); }
@@ -1758,7 +1834,7 @@ if (runs("ST5")) { const { txnOutcome, wedgedOf } = await import("../../shared/p
   ok(o.outcome === "ambiguous" && o.wedged === true && o.file === undefined, "ST5 a world-log failure while only the moderator log was wedged is ambiguous, and names the world log", { o, threw: String(threw) }); }
 
 // RF1: a reactions key that is itself "*" is a key, not a second wildcard: refsOf names both handlers' targets and ends
-if (runs("RF1")) { const { refsOf } = await import("../../shared/protocol/componentspec.js"); let refs: any = null, threw: any = null;
+if (runs("RF1")) { const { refsOf } = await import("../../shared/protocol/component-spec.js"); let refs: any = null, threw: any = null;
   try { refs = refsOf("reactions", { "*": { kind: "set", targets: ["lamp"] }, ring: { kind: "set", targets: ["bell"] } }); } catch (x) { threw = String(x).slice(0, 80); }
   ok(!threw && JSON.stringify(refs?.map((r: any) => r.id).sort()) === '["bell","lamp"]', "RF1 refsOf reads a handler keyed \"*\" as that key, and ends", { refs, threw }); }
 // RF2: …reached from requests: a handler keyed "*", set by request, that resets a ball, then the ball's delete, whose follow-ups read
@@ -1780,7 +1856,7 @@ if (runs("RX1")) { const name = "rx1";
     "RX1 the dynamic look-at refusal names static or kinematic, and a kinematic one may look", { look: look?.refused, kin: kin.ok, look2: look2.ok ? "ok" : look2.refused }); }
 // TC: the ground is clay, and a builder's. Named features (terrain-feature:<name>) change one at a time; sculpt is one
 // brush stroke the authority works out and writes as whole tiles (terrain-tile:<i>-<j>); the terrain itself needs build.
-if (runs("TC1", "TC2", "TC3", "TC4", "TC5", "TC19", "TC20", "TC6", "TC7", "TC8", "TC8b", "TC9", "TC10", "TC10b", "TC11", "TC12", "TC13", "TC14", "TC15", "TC16", "TC17", "TC18")) { const { groundArgs, SCULPT } = await import("../../shared/terrainshape.js"); const { terrainParams, makeHeightField } = await import("../../shared/terrainmath.js");
+if (runs("TC1", "TC2", "TC3", "TC4", "TC5", "TC19", "TC20", "TC6", "TC7", "TC8", "TC8b", "TC9", "TC10", "TC10b", "TC11", "TC12", "TC13", "TC14", "TC15", "TC16", "TC17", "TC18")) { const { groundArgs, SCULPT } = await import("../../shared/terrain-shape.js"); const { terrainParams, makeHeightField } = await import("../../shared/terrain-math.js");
   const name = "tc"; const call = callAt(name);
   const wc = () => openWorld(root, name).state().entities["@world"].c;
   const H = () => makeHeightField(terrainParams(groundArgs(wc()) ?? { amplitude: 0 }));
@@ -1889,7 +1965,7 @@ if (runs("TC1", "TC2", "TC3", "TC4", "TC5", "TC19", "TC20", "TC6", "TC7", "TC8",
   ok(!!tp?.shape?.sculpt && st0.sim?.terrain?.shape?.sculpt !== tp.shape.sculpt && JSON.stringify(tp).length < 2000 && near(makeHeightField(tpCopy)(30, -30), H()(30, -30)) && near(H()(30, -30), 2.5) && tp.shape.features.length === 1,
     "TC17 the sim re-grounds on every stroke: its terrain names the layer (a short name, digested whole) and reads the same height the authority stands things on, named feature and sculpting both", { sculpt: tp?.shape?.sculpt, bytes: JSON.stringify(tp ?? null).length, sim: tpCopy ? makeHeightField(tpCopy)(30, -30) : null, auth: H()(30, -30) });
   // a client's own fold: the view carries the pieces, and the diff names the tile a stroke changed
-  { const { viewState } = await import("../../shared/protocol/view.js"); const { diffView } = await import("../../shared/viewdiff.js"); const { withShaping } = await import("../../shared/terrainshape.js");
+  { const { viewState } = await import("../../shared/protocol/view.js"); const { diffView } = await import("../../shared/view-diff.js"); const { withShaping } = await import("../../shared/terrain-shape.js");
     const v0 = viewState(openWorld(root, name).state()); const s9 = call("cy", "sculpt", { brush: "lower", path: [[30, -30]], radius: 1, strength: 0.1 }); const v1 = viewState(openWorld(root, name).state()); const d = diffView(v0, v1);
     const fromView = makeHeightField(terrainParams(withShaping(v1.terrain, v1.terrainFeatures, v1.terrainTiles)));
     ok(s9.ok && JSON.stringify(d.world) === '["terrainTiles"]' && JSON.stringify(d.ids.terrainTiles) === '["129-126"]' && v1.terrainFeatures.cove?.height === 3 && Array.isArray(v1.terrainTiles["129-126"]) && near(fromView(30, -30), H()(30, -30)) && !diffView(v1, viewState(openWorld(root, name).state())).world.length,

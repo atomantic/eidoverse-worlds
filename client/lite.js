@@ -1,17 +1,18 @@
 import { say } from './lib/net.js';
-import { chooseClient } from './lib/ui/litechoice.js';
+import { chooseClient } from './lib/ui/lite-choice.js';
 import { CONFIG, bus, report, setToken } from './lib/base.js';
 import { makeFrame } from './lib/ui/windows.js';
 import { initChat, logChat } from './lib/ui/chat.js';
 import {
   net, connect, initIdentity, wireNet, sendTyping, sendPoseExact,
-  loginUrl,
+  loginUrl, enterAs,
 } from './lib/net.js';
 import { initBoot, markPhase, finishBoot } from './lib/boot.js';
-import * as participants from './lib/ui/participants_lite.js';
-import { initLiteActions } from './lib/ui/actionbar_lite.js';
-import { initCauses } from './lib/realize/livechat.js';
-import { initRecentChat } from './lib/realize/recentchat.js';
+import * as participants from './lib/ui/participants-lite.js';
+import { initLiteActions } from './lib/ui/action-bar-lite.js';
+import { announce } from './lib/ui/announce.js';
+import { initCauses } from './lib/realize/live-chat.js';
+import { initRecentChat } from './lib/realize/recent-chat.js';
 
 globalThis.__ewEngineUp = true;
 
@@ -20,7 +21,6 @@ const WHY_TEXT = {
   default: 'lite client \u2014 chat, the action bar, and who\u2019s here',
 };
 
-/** The way into the 3D world: the person's choice, saved, the address left clean (litechoice.js says why). */
 export function tryFullWorld() { chooseClient(false); }
 
 let restored = null;
@@ -47,6 +47,7 @@ function toast(message, kind = 'info', ttl = 5000) {
   t.className = `toast ${kind}`;
   t.textContent = message;
   host.appendChild(t);
+  announce(message, { again: 10_000 });
   setTimeout(() => t.remove(), ttl);
 }
 
@@ -55,7 +56,8 @@ const TAP = globalThis.matchMedia?.('(pointer: coarse)').matches ? 'Tap' : 'Clic
 const BANNER_TEXT = {
   phone: `You're on a phone, so you're in the lite client: chat, the action bar and who's here. ${TAP} the \u2203 Eidoverse logo (top left) to load the full 3D world.`,
   crash: `This world didn't finish loading on this device last time, so you're in the lite client: chat, the action bar and who's here. ${TAP} the \u2203 Eidoverse logo (top left) to load the full 3D world.`,
-    'no-gpu': "This browser has no 3D support, so you're in the lite client: chat, the action bar and who's here.",
+  'no-gpu': "This browser has no 3D support, so you're in the lite client: chat, the action bar and who's here.",
+  'gpu-failed': `3D couldn't start this time, so you're in the lite client: chat, the action bar and who's here. ${TAP} the \u2203 Eidoverse logo (top left) to try 3D again.`,
   saved: `You chose the lite client on this device: chat, the action bar and who's here. ${TAP} the \u2203 Eidoverse logo (top left) to load the full 3D world.`,
   url: `This link opens the lite client: chat, the action bar and who's here. ${TAP} the \u2203 Eidoverse logo (top left) to load the full 3D world.`,
 };
@@ -91,49 +93,52 @@ export function liteBanner(why) {
   return card;
 }
 
-function keyDoor() {
-  let host = document.getElementById('lite-door');
-  if (host) { host.querySelector('.lite-door-msg').textContent = 'that key was refused'; return; }
-
-  host = document.createElement('div');
+function doorCard({ title, why, box, answer, hint = '', link }) {
+  document.getElementById('lite-door')?.remove();
+  const host = document.createElement('div');
   host.id = 'lite-door';
   host.innerHTML = `
-    <div class="lite-door-card">
-      <div class="lite-door-title">this world needs a key</div>
-      <div class="lite-door-msg">enter the door key to come in</div>
-      <input class="lite-door-key" type="password" autocomplete="off" spellcheck="false"
-             placeholder="door key" aria-label="door key">
-      <button class="lite-door-go" type="button">enter</button>
-    </div>`;
+    <form class="lite-door-card">
+      <div class="lite-door-title"></div>
+      <div class="lite-door-why" id="lite-door-why" role="alert"></div>
+      ${box ? '<input class="lite-door-box" autocomplete="off" spellcheck="false" aria-describedby="lite-door-why"><button class="lite-door-go">enter</button>' : ''}
+      <div class="lite-door-hint"></div>
+      ${link ? '<a class="lite-door-login"></a>' : ''}
+    </form>`;
   document.body.appendChild(host);
-
-  const input = host.querySelector('.lite-door-key');
-  const msg = host.querySelector('.lite-door-msg');
-  const submit = () => {
-    const key = input.value.trim();
-    if (!key) { msg.textContent = 'a key is needed to come in'; return; }
-    setToken(key);
-    msg.textContent = 'trying that key\u2026';
+  const at = (c) => host.querySelector(`.lite-door-${c}`), input = at('box');
+  at('title').textContent = title; at('why').textContent = why; at('hint').textContent = hint;
+  if (link) Object.assign(at('login'), link);
+  if (input) Object.assign(input, box);
+  host.querySelector('form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const v = input?.value.trim();
+    if (!v) { if (box?.empty) at('why').textContent = box.empty; input?.focus(); return; }
     host.remove();
-    connect();
-  };
-  host.querySelector('.lite-door-go').addEventListener('click', submit);
-  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
+    answer(v);
+  });
+  (input ?? at('login'))?.focus(); input?.select();
+}
 
-  const url = loginUrl?.();
-  if (url) {
-    const a = document.createElement('a');
-    a.className = 'lite-door-login';
-    a.href = url;
-    a.textContent = 'or sign in';
-    host.querySelector('.lite-door-card').appendChild(a);
-  }
-  input.focus();
+let triedToken = false;
+function tokenPrompt() {
+  const url = loginUrl();
+  doorCard({ title: 'this world needs a join token', why: triedToken ? 'that join token was refused' : 'enter the join token to come in',
+    box: { type: 'password', placeholder: 'join token', ariaLabel: 'join token', empty: 'a join token is needed to come in' },
+    answer: (key) => { triedToken = true; setToken(key); connect(); }, link: url && { href: url, textContent: 'or sign in' } });
+}
+
+/** The server refused the name. Someone signed in has no box: their name is their account's. */
+function namePrompt({ text, hint, login }) {
+  doorCard({ title: `step in \u2014 ${CONFIG.world}`, why: text, hint, answer: enterAs,
+    box: !CONFIG.authed && { type: 'text', maxLength: 48, value: CONFIG.name, ariaLabel: 'name', ariaInvalid: 'true' },
+    link: CONFIG.authed && { href: login ?? '', textContent: 'log in again' } });
 }
 
 async function main() {
   document.documentElement.classList.add('lite');
-  bus.on('bad-key', keyDoor);
+  bus.on('bad-key', tokenPrompt);
+  bus.on('bad-name', namePrompt);
 
   initBoot({ world: CONFIG.world, name: CONFIG.name });
   markPhase('engine', 1);
@@ -162,7 +167,7 @@ async function main() {
   actionHost.id = 'lite-action-host';
   document.body.appendChild(actionHost);
   initLiteActions(actionHost, playOnce);
-  const mark = document.getElementById('hud');
+  const mark = document.getElementById('menu-button');
   if (mark) {
     actionHost.prepend(mark);
     if (NO_WAY_IN.has(WHY)) { mark.disabled = true; mark.title = 'eidoverse'; }
