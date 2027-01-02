@@ -1,25 +1,31 @@
-import { CONFIG, report, bus, nameFromJoinAck, LAST_WORLD_KEY, TAB_WORLD_KEY, pickWorld, rememberedWorlds, isWorldName } from './base.js';
+import { CONFIG, report, bus, nameFromJoinAck, setName, keepAccount, dropUnkeptAccount, LAST_WORLD_KEY, TAB_WORLD_KEY, pickWorld, rememberedWorlds, isWorldName } from './base.js';
 import { avatarMounts } from './player/mounts.js';
 import { hydrate as shadowHydrate, reset as shadowReset, state as shadowState, applyView } from './state.js';
-import { hear } from '../../shared/chatwindow.js';
+import { hear } from '../../shared/chat-window.js';
 import { refusalText } from '../../shared/protocol/refusal.js';
 import { helloOf, refusalWords, NEWER_ENGINE } from '../../shared/protocol/hello.js';
 import { pending, P } from './render/scheduler.js';
-import { wingFoldPresence } from '../../shared/wingpresence.js';
-import { presenceWire, voiceWire, bodyWire, floorStillUnder, leavePhrase, leaveReasonOf, applyPresenceWire, applyStalledWire } from '../../shared/presencewire.js';
-import { serverNow, localNow, noteRoundTrip, clockRtt, noteServerFloor, onClockDoubt } from './serverclock.js';
+import { wingFoldPresence } from '../../shared/wing-presence.js';
+import { standaloneUA } from './xr/xr-layer-choice.js';
+import { presenceWire, voiceWire, bodyWire, floorStillUnder, leavePhrase, leaveReasonOf, applyPresenceWire, applyStalledWire } from '../../shared/presence-wire.js';
+import { createPoseIdleGate } from '../../shared/pose-idle.js';
+import { bodyStateWire } from '../../shared/body-state.js';
+import { serverNow, localNow, noteRoundTrip, clockRtt, noteServerFloor, onClockDoubt } from './server-clock.js';
 import { presence } from './ui/presence.js';
 import { logChat, noteTyping, noteHistoryContext, resyncChatAfter, moderatorHeader } from './ui/chat.js';
 import { markPhase, refuseBoot, waitBoot } from './boot.js';
-import { showOldFormat } from './ui/upgradeview.js';
-import { OLD_FORMAT_SPLASH } from '../../shared/oldformat.js';
+import { showOldFormat } from './ui/upgrade-view.js';
+import { OLD_FORMAT_SPLASH } from '../../shared/old-format.js';
 import { makeReplica } from '../../shared/protocol/replica.js';
 import { redialer, REDIAL } from '../../shared/redial.js';
 import { actorName } from '../../shared/protocol/names.js';
 import { refusalFix } from '../../shared/protocol/consent.js';
 import { bodyAvoidRadius } from '../../shared/spawn.js';
+import { gpuName } from './xr/pc-headset.js';
 import { stepSpeechNotice } from '../../shared/speech.js';
-import { CHORD } from './ui/commandbar.js';
+import { SAMPLE_BYTES } from '../../shared/live-edit.js';
+import { CHORD } from './ui/command-bar.js';
+import { isHidden, hiddenPeople, drops, unheard, metPerson, useIdentities } from './hidden.js';
 export const replica = makeReplica({ freeze: CONFIG.dev });
 /** Is this client in a world (it has adopted the authority's cut)? */
 export const replicaActive = () => replica.active;
@@ -82,17 +88,18 @@ const hasActor = (name) => !!(name && identities.get(name));
 export const guests = new Set();
 net.modMuted = {};
 export const identityOf = (name) => (name === CONFIG.name ? net.you ?? null : identities.get(name) ?? null);
+useIdentities(identityOf);
 const sayQueue = [];
 const SAY_QUEUE_MAX = 20;
 const excerpt = (t) => { const s = String(t ?? '').replace(/\s+/g, ' ').trim(); return `“${s.length > 40 ? `${s.slice(0, 39)}…` : s}”`; };
 function sayRefusalWords(r, text) {
   const x = r?.refused ?? {}; const q = excerpt(text);
   switch (x.code) {
-    case 'rate': return `slow down — you've said a lot in the last few seconds, so ${q} wasn't sent. Try again in a moment.`;
+    case 'rate': return `Slow down — ${q} wasn't sent. Try again in a moment.`;
     case 'banned': return `${q} wasn't sent: you're banned from this world.`;
     case 'too-big': return `${q} is too long to send — ${x.reason ?? 'split it into shorter messages'}.`;
-    case 'timeout': return `the world didn't confirm ${q} — it may still arrive; look before sending it again.`;
-    case 'offline': return x.mayHaveLanded ? `the connection dropped before the world confirmed ${q} — it may have landed; look before sending it again.` : `${q} wasn't sent: not connected to the world.`;
+    case 'timeout': return `No confirmation for ${q} — check chat before resending.`;
+    case 'offline': return x.mayHaveLanded ? `Connection dropped before ${q} was confirmed — check chat before resending.` : `${q} wasn't sent: not connected to the world.`;
     default: return `${q} wasn't sent: ${x.reason ?? x.code ?? 'the world refused it'}${x.fix ? ` (${x.fix})` : ''}.`;
   }
 }
@@ -103,11 +110,12 @@ function sendSay(args) {
  *  live (a speech transcript, stt.js): never queued for a reconnect, since it would publish after the mic went off. */
 export function say(text, extra = {}) {
   const args = { text: String(text ?? ''), ...(extra.to ? { to: extra.to } : {}),
+    ...(extra.lang !== undefined ? { lang: extra.lang } : {}),
     ...(extra.spoken === true && Number.isSafeInteger(extra.utt) ? { spoken: true, utt: extra.utt, ...(Number.isFinite(extra.t0) ? { t0: extra.t0 } : {}) } : {}) };
   if (net.joined && net.ws?.readyState === 1) return sendSay(args);
   if (extra.live) return Promise.resolve({ ok: false, refused: { code: 'offline', reason: 'not connected to the world' } });
   if (sayQueue.length >= SAY_QUEUE_MAX || net.status === 'rejected') { const r = { ok: false, refused: { code: 'offline', reason: 'not connected to the world' } }; logChat('*', sayRefusalWords(r, args.text)); return Promise.resolve(r); }
-  logChat('*', `queued ${excerpt(args.text)} — reconnecting… it will be sent when the world is back`);
+  logChat('*', `queued ${excerpt(args.text)} — will send once reconnected`);
   return new Promise((resolve) => sayQueue.push({ args, resolve }));
 }
 function failSays() {
@@ -222,6 +230,13 @@ export function sendDrag(id, pos, yaw, q = null, { end = false, scale = null } =
   }
 }
 
+/** The values this page is dragging, [{id, comp, value}] ([]: none any more), for everyone to see before they are written. */
+export function sendDragged(ops, end = false) {
+  if (!net.joined || net.ws?.readyState !== 1) return;
+  if (JSON.stringify(ops).length > SAMPLE_BYTES) ops = [];
+  if (ops.length || end) net.ws.send(JSON.stringify({ type: 'drag', ops, ...(end ? { end: true } : {}) }));
+}
+
 /** A hull's pose from its helm (presence; the authority checks it and relays it: server/messages.ts drive). */
 export function sendDrive(id, pos, q) {
   if (net.joined && net.ws?.readyState === 1) net.ws.send(JSON.stringify({ type: 'drive', id, pos, q }));
@@ -239,8 +254,7 @@ function detectHardwareGpu() {
     const c = document.createElement?.('canvas');
     gl = c?.getContext?.('webgl2') || c?.getContext?.('webgl') || null;
     if (!gl) { cachedHardwareGpu = false; return false; }
-    const dbg = gl.getExtension?.('WEBGL_debug_renderer_info');
-    const name = String((dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)) ?? '').trim();
+    const name = String(gpuName(gl) ?? '').trim();
     cachedHardwareGpu = Boolean(name) && !/swiftshader|llvmpipe|softpipe|software|microsoft basic render/i.test(name);
     return cachedHardwareGpu;
   } catch {
@@ -257,7 +271,7 @@ export function sendJoin() {
   const rendering = CONFIG.renderer && capture !== noRenderer;
   if (CONFIG.renderer && !rendering && !warnedNoRenderer) {
     warnedNoRenderer = true;
-    console.warn("[net] ?renderer, but this client has no renderer: it does not join as one. A door key admits it as a spectator; the renderers' credential admits renderers only, so with that it is refused.");
+    console.warn("[net] ?renderer, but this client has no renderer: it does not join as one. A join token admits it as a spectator; the renderers' credential admits renderers only, so with that it is refused.");
   }
   if (net.joined) bus.emit('rejoin-sent');
   net.ws.send(JSON.stringify({
@@ -285,22 +299,22 @@ const pendingRequests = new Map();
  *  Never rejects: a lost socket or a timeout is a refusal like any other, carrying mayHaveLanded: true when the
  *  request did go out. */
 export function sendRequest(verb, args = {}, { timeoutMs = 15000 } = {}) {
-  if (!(net.joined && net.ws?.readyState === 1)) return Promise.resolve({ ok: false, refused: { code: 'offline', reason: 'not connected to the world', fix: 'wait for the connection to come back, then try again' } });
+  if (!(net.joined && net.ws?.readyState === 1)) return Promise.resolve({ ok: false, refused: { code: 'offline', reason: 'not connected to the world', fix: 'wait to reconnect, then try again' } });
   const id = ++requestSeq;
   return new Promise((resolve) => {
-    const timer = setTimeout(() => { pendingRequests.delete(id); resolve({ ok: false, refused: { code: 'timeout', reason: `the authority didn't answer '${verb}' in ${timeoutMs / 1000} s`, fix: 'it may still land: look before trying again', mayHaveLanded: true } }); }, timeoutMs);
+    const timer = setTimeout(() => { pendingRequests.delete(id); resolve({ ok: false, refused: { code: 'timeout', reason: `no response for '${verb}' after ${timeoutMs / 1000} s`, fix: 'it may still apply — check before retrying', mayHaveLanded: true } }); }, timeoutMs);
     pendingRequests.set(id, { resolve, timer, verb, ws: net.ws });
     net.ws.send(JSON.stringify({ type: 'request', id, verb, args }));
   });
 }
 function failPending(ws = null) {
   for (const [id, p] of pendingRequests) { if (ws && p.ws !== ws) continue; pendingRequests.delete(id); clearTimeout(p.timer);
-    p.resolve({ ok: false, refused: { code: 'offline', reason: `the connection dropped before the authority answered '${p.verb}'`, fix: 'it may have landed: look before trying again', mayHaveLanded: true } }); }
+    p.resolve({ ok: false, refused: { code: 'offline', reason: `connection dropped waiting for '${p.verb}'`, fix: 'it may have applied — check before retrying', mayHaveLanded: true } }); }
 }
 function onReply(msg) {
   const p = pendingRequests.get(msg.id); if (!p) return;
   pendingRequests.delete(msg.id); clearTimeout(p.timer);
-  p.resolve(msg.reply ?? { ok: false, refused: { code: 'no-reply', reason: 'the authority sent no reply body' } });
+  p.resolve(msg.reply ?? { ok: false, refused: { code: 'no-reply', reason: 'empty reply from server' } });
 }
 function onLog(msg) {
   if (!replica.active) return;
@@ -308,8 +322,9 @@ function onLog(msg) {
   const r = replica.ingest(msg.entries ?? [], msg.from ?? -1, msg.names, msg.after, msg.speech);
   if (r.resync) { console.warn(`[replica] can't continue this client's cut (${r.why}): asking for a fresh snapshot`); rejoin(); return; }
   for (const x of r.says) {
-    const e = { seq: x.seq, ts: x.ts, actor: x.actor, verb: 'say', args: { text: x.text, ...(x.to ? { to: x.to } : {}), ...(x.spoken ? { spoken: true, utt: x.utt, ...(x.t0 !== undefined ? { t0: x.t0 } : {}) } : {}), ...(x.loudness !== undefined ? { loudness: x.loudness } : {}), ...(x.distance !== undefined ? { distance: x.distance } : {}) } };
-    hear(shadowState.st, { actor: e.actor, text: x.text, ts: e.ts, seq: e.seq });
+    const e = { seq: x.seq, ts: x.ts, actor: x.actor, verb: 'say', args: { text: x.text, ...(x.to ? { to: x.to } : {}), ...(x.lang ? { lang: x.lang } : {}), ...(x.spoken ? { spoken: true, utt: x.utt, ...(x.t0 !== undefined ? { t0: x.t0 } : {}) } : {}), ...(x.loudness !== undefined ? { loudness: x.loudness } : {}), ...(x.distance !== undefined ? { distance: x.distance } : {}) } };
+    if (isHidden(x.by)) { lastSeq = Math.max(lastSeq, e.seq); continue; }
+    hear(shadowState.st, { actor: e.actor, text: x.text, ts: e.ts, seq: e.seq, lang: x.lang });
     if (e.seq > lastSeq) { lastSeq = e.seq; bus.emit('live-entry', e); noteSpeaking(e.actor); }
   }
   if (r.changed) narrate(applyView(replica.view(shadowState.st), { ts: r.ts ?? undefined }), r.actor);
@@ -337,11 +352,15 @@ function narrate(d, actor) {
 }
 
 /** Listener-side narrow-only hearing radius in metres (#67), presence-only, never logged. */
-export function sendEarmuffs(radius) {
+export function sendMaxHearingRadius(radius) {
   if (net.joined && net.ws?.readyState === 1) {
-    net.ws.send(JSON.stringify({ type: 'earmuffs', radius: radius ?? null }));
+    net.ws.send(JSON.stringify({ type: 'max-hearing-radius', radius: radius ?? null }));
   }
 }
+
+/** Tell the server who I hid and muted (docs/reference/WIRE.md `unheard`): on joining, and when that changes. */
+const sendUnheard = () => sendJoined(unheard());
+bus.on('hidden', sendUnheard);
 
 let lastNoticedZone = null;
 function onSpeechState(msg) {
@@ -353,7 +372,9 @@ function onSpeechState(msg) {
   bus.emit('speech-state', msg);
 }
 
-let lastPoseSent = 0;
+let lastPoseSent = -Infinity;
+const poseGate = createPoseIdleGate();
+export function resetPoseGate() { poseGate.reset(); lastPoseSent = -Infinity; }
 /** Targeted ragdoll-drag traffic (grab / sim stream / release): presence, never logged. The target's client decides. */
 export function sendBodyDrag(target, payload) {
   if (net.joined && net.ws?.readyState === 1 && hasActor(target)) {
@@ -366,23 +387,24 @@ export const setPoseOverride = (fn) => { poseOverride = fn; };
 // spec/PHYSICS.md §5.1: each pose sample carries its capture time on the authority's clock (once a round trip has
 // measured it) and this sender's own count; the clock is re-measured every CLOCK_MS
 let poseSeq = 0, clockTimer = null;
+const coarse = globalThis.matchMedia?.('(pointer: coarse)')?.matches ?? false, headset = standaloneUA(globalThis.navigator?.userAgent ?? '');
 const CLOCK_MS = 10_000;
 function askClock() { if (net.ws?.readyState === 1) net.ws.send(JSON.stringify({ type: 'clock', t0: localNow() })); }
 onClockDoubt(askClock);
 function startClock() { clearInterval(clockTimer); askClock(); setTimeout(askClock, 1000); clockTimer = setInterval(askClock, CLOCK_MS); }
 export function sendPose(now) {
   const s = hooks.myState;
-  if (!net.joined || !hooks.me() || !s || now - lastPoseSent < 66) return;
-  lastPoseSent = now;
+  if (!net.joined || !hooks.me() || !s || net.ws?.readyState !== 1 || now - lastPoseSent < 66) return;
   const ov = poseOverride?.();
   const pose = {
     p: [s.pos.x, s.pos.y, s.pos.z],
     yaw: ov?.yaw ?? s.yaw, speed: s.speed, clip: s.clip,
     pitch: Math.round((ov?.pitch ?? s.pitch ?? 0) * 100) / 100,
     ...wingFoldPresence(s.wingsFolded),
-    ...(s.bodyMode ? { bodyMode: s.bodyMode } : {}),
+    ...bodyStateWire(s),
     ...presenceWire(presence()),
     ...voiceWire(hooks.myVoice()),
+    ...(ov?.xr ? { via: 'vr' } : headset ? {} : { via: coarse ? 'phone' : 'desktop' }),   // a headset's flat browser is neither
   };
   const avatar = hooks.me();
   Object.assign(pose, bodyWire({ scale: avatar.userScale, plateY: avatar.plateY }));
@@ -392,7 +414,7 @@ export function sendPose(now) {
     pose.clipRate = avatar.current.paused ? 0 : avatar.current.timeScale ?? 1;
   }
   if (ov?.xr) pose.xr = ov.xr;
-  if (s.anim) { pose.anim = s.anim; s.anim = null; }
+  if (s.anim) pose.anim = s.anim;
   if (s.useHeld) pose.use = s.useHeld;
   const floor = s.clip === 'ragdoll' ? floorStillUnder(s.floor, s.pos) : undefined;
   if (floor !== undefined) pose.floor = floor;
@@ -406,6 +428,9 @@ export function sendPose(now) {
   const seat = avatarMounts.get(CONFIG.name);
   if (seat?.to) pose.seat = { to: seat.to, ...(seat.pose ? { pose: seat.pose, at: seat.at ?? 0 } : {}),
     ...(seat.in && Object.keys(seat.in).length ? { in: Object.fromEntries(Object.entries(seat.in).map(([k, v]) => [k, Math.round(v * 1000) / 1000])) } : {}) };
+  if (!poseGate.shouldSend(pose, now)) return;
+  if (s.anim) s.anim = null;
+  lastPoseSent = now;
   if (clockRtt() !== null) pose.t = Math.round(serverNow());
   pose.seq = ++poseSeq;
   net.ws.send(JSON.stringify({ type: 'pose', pose }));
@@ -418,6 +443,7 @@ export function sendPose(now) {
 export function sendPoseExact(pose) {
   if (!net.joined || net.ws?.readyState !== 1) return false;
   net.ws.send(JSON.stringify({ type: 'pose', pose }));
+  poseGate.noteSent(pose, performance.now());
   return true;
 }
 
@@ -429,6 +455,7 @@ export function rejoin() {
   } catch { }
   net.joined = false;
   departed = false;   // an explicit re-entry after leaveWorld()
+  resetPoseGate();
   connect();
 }
 
@@ -526,7 +553,7 @@ function forgetRefusedWorld() {
   if (identityMissing()) return false;
   forgetWorld(CONFIG.world);
   if (!CONFIG.worldRemembered || everJoined) return false;
-  toast(`you can't go back into "${CONFIG.world}" — taking you to ${whereNext()}`, 'warn', 8000);
+  toast(`Can't rejoin "${CONFIG.world}" — switching to ${whereNext()}.`, 'warn', 8000);
   setTimeout(() => location.reload(), 3000);
   return true;
 }
@@ -571,7 +598,7 @@ function bounceToLogin() {
   return true;
 }
 
-/** Resolve the verified identity before any UI reads CONFIG.name (main.js awaits this ahead of the front door). */
+/** Resolve the verified identity before any UI reads CONFIG.name (main.js awaits this ahead of the join screen). */
 export async function initIdentity() {
   await fetchIdentity();
   return identity;
@@ -623,7 +650,7 @@ export async function connect() {
       net.status = 'connecting';
       for (const raw of early.buffered) {
         let msg; try { msg = JSON.parse(raw); } catch { continue; }
-        if (msg?.type === 'error') noteRefusal(msg.error, msg.refused);
+        if (msg?.type === 'error') noteRefusal(msg.error, msg.refused ?? msg);
         if (msg?.type === 'refused') noteRefusal(refusalWords(msg), { code: msg.code });
       }
       onSocketClosed(early.closeInfo);
@@ -657,7 +684,9 @@ function wireSocket(ws) {
 }
 
 let joinRefusal = null, joinRefused = null;
-function noteRefusal(text, refused) { if (!net.joined && text) { joinRefusal = String(text); joinRefused = refused && typeof refused === 'object' ? refused : null; } }
+const nameRefused = (r) => /^name-(taken|unusable)$/.test(r?.code);
+// once in, an error is about a request, except one about the name: a new body joins again on the same socket
+function noteRefusal(text, refused) { if ((!net.joined || nameRefused(refused)) && text) { joinRefusal = String(text); joinRefused = refused && typeof refused === 'object' ? refused : null; } }
 
 function showRefusal(text) {
   net.status = 'rejected';
@@ -670,6 +699,25 @@ function showRefusal(text) {
 /** The last word to someone who won't be dialled again: on the splash if they never got in (a toast is under it), else a toast. */
 const sayFinal = (text) => (everJoined ? toast(text, 'warn', 60000) : showRefusal(text));
 
+/** A refused name (close 4004) in a visitor's words: what's wrong, and `hint`, how the name's owner gets in. */
+function nameRefusal(code) {
+  const name = `"${CONFIG.name}"`;
+  const next = CONFIG.authed ? 'Your name comes from the account you log in with, so change it there and then log in again.'
+    : everJoined ? 'To come back in, pick another name.' : 'Pick another name.';
+  if (code === 'name-taken') return {
+    text: `${name} ${everJoined ? 'now belongs' : 'belongs'} to somebody else on this server. ${next}`,
+    hint: 'If the name is yours, you can join with your token through your agent tools, but not from this page.' };
+  return { text: `${/[<>"]/.test(CONFIG.name) ? 'A name can\'t have < > or " in it.' : `${name} can't be used as a name here.`} ${next}`, hint: '' };
+}
+/** Come in under another name: the answer to 'bad-name'. */
+export function enterAs(name) {
+  bus.emit('renaming', { name });   // before the change: what I hold (a seat) is under the name I still have
+  setName(name);
+  try { const u = new URL(location.href); if (u.searchParams.has('name')) { u.searchParams.set('name', name); history.replaceState(null, '', u); } } catch { }
+  waitBoot('');
+  return connect();
+}
+
 function onSocketClosed(ev) {
   const sock = ev?.target ?? null;
   failPending(sock);
@@ -677,6 +725,7 @@ function onSocketClosed(ev) {
   if (departed) return;   // a deliberate leave (leaveWorld): never a redial, never a refusal on the splash
   clearInterval(clockTimer); clockTimer = null;
   net.joined = false;
+  resetPoseGate();
   const downSince = net.downSince;
   net.downSince = null;
   if (intentionalClose && (intentionalClose === true || intentionalClose === sock || !sock)) { intentionalClose = false; return; }
@@ -684,7 +733,7 @@ function onSocketClosed(ev) {
     net.status = 'rejected';
     bus.emit('net', net);
     failSays();
-    toast(`"${CONFIG.name}" is connected in another tab. This one has yielded — reload to take over.`, 'warn', 60000);
+    toast(`"${CONFIG.name}" is open in another tab. Reload to use it here instead.`, 'warn', 60000);
     return;
   }
   if (ev.code === 4006) {
@@ -709,7 +758,7 @@ function onSocketClosed(ev) {
   // 4005 = a refused join (docs/reference/WIRE.md): final, except reason "full", which is transient and retried
   // with backoff. The server's `error` just before the close is shown; without one the close reason picks the words.
   if (ev.code === 4005 && String(ev.reason ?? '') === 'full') {
-    const text = `${joinRefusal ?? `"${CONFIG.world}" is full`} — trying again by itself`;
+    const text = `${joinRefusal ?? `"${CONFIG.world}" is full`} — retrying automatically`;
     if (!waitBoot(text)) toast(text, 'warn', 8000);
     net.status = 'retrying';
     bus.emit('net', net);
@@ -727,7 +776,7 @@ function onSocketClosed(ev) {
       /old-format/i.test(why) ? `"${CONFIG.world}" was saved by an older version of Eidoverse and needs a one-time conversion by whoever runs this server. Nothing is lost.`
       : /world-unavailable/i.test(why) ? `No accessible world named ${CONFIG.world}.`
       : /world name/i.test(why) ? `"${CONFIG.world}" is not a valid world name — check the link that brought you here`
-      : `"${CONFIG.world}" refused this visit${why ? ` (${why})` : ''} — reload to try again`));
+      : `Couldn't join "${CONFIG.world}"${why ? ` (${why})` : ''} — reload to try again.`));
     return;
   }
   if (ev.code === 4003) {
@@ -740,6 +789,19 @@ function onSocketClosed(ev) {
       if (bounceToLogin()) return;
     }
     bus.emit('bad-key');
+    return;
+  }
+  if (ev.code === 4004) {   // who you are was refused, and would be again: never redialled
+    net.status = 'rejected';
+    bus.emit('net', net);
+    failSays();
+    if (!nameRefused(joinRefused) || CONFIG.spectate || CONFIG.renderer) {
+      sayFinal(`The server didn't let you in${joinRefusal ? `: ${joinRefusal}` : ''}. Reload to try again.`);
+      return;
+    }
+    if (!everJoined) dropUnkeptAccount();
+    waitBoot('waiting for a name');
+    bus.emit('bad-name', { ...nameRefusal(joinRefused.code), login: CONFIG.authed ? loginUrl() : null });
     return;
   }
   net.status = 'retrying';
@@ -768,6 +830,7 @@ function noteStalePresence(id) {
 }
 
 async function handle(msg, at) {
+  if (drops(msg)) return;
   switch (msg.type) {
     case 'managed-flies': bus.emit('managed-flies', msg); return;   // fork-only presence (docs/managed-visitors.md)
     case 'snapshot': startClock(); return onSnapshot(msg);
@@ -797,27 +860,19 @@ async function handle(msg, at) {
     case 'arrive':
       if (remotes.has(msg.id)) bus.emit('participant-teardown', msg.id);
       bus.emit('participant-session', { id: msg.id, session: msg.session });
-      ensureRemote(msg.id, msg.avatar, { declares: msg.declares ?? null, authority: true });   // declares: PROTOCOL §6a, shown as said, never sorted into kinds
       if (msg.actorId) identities.set(msg.id, msg.actorId);
       if (msg.guest) guests.add(msg.id); else guests.delete(msg.id);
-      logChat('*', `${msg.id} arrived`);
+      if (metPerson(msg)) sendUnheard();
+      ensureRemote(msg.id, msg.avatar, { declares: msg.declares ?? null, authority: true });   // declares: PROTOCOL §6a, shown as said, never sorted into kinds
+      if (!isHidden(msg.id)) logChat('*', `${msg.id} arrived`);
       bus.emit('roster');
       break;
 
     case 'leave':
       teardownParticipant(msg.id);
-      logChat('*', `${msg.id} ${leavePhrase(leaveReasonOf(msg.reason))}`);
+      if (!isHidden(msg.id)) logChat('*', `${msg.id} ${leavePhrase(leaveReasonOf(msg.reason))}`);
       bus.emit('roster');
       break;
-
-    case 'pose': {
-      const r = remotes.get(msg.id);
-      if (r) {
-        if (applyPresenceWire(r, msg.pose)) bus.emit('roster');
-        pushPose(msg.id, msg.pose, msg.t);
-      } else noteStalePresence(msg.id);
-      break;
-    }
 
     case 'frame': {
       noteServerTime(msg.t, at);
@@ -847,8 +902,8 @@ async function handle(msg, at) {
     }
 
     case 'sfu-offer': bus.emit('sfu-offer', msg); break;
-    case 'sfu-ice':   bus.emit('sfu-ice', msg);   break;
     case 'sfu-route': bus.emit('sfu-route', msg); break;
+    case 'sfu-cap':   bus.emit('sfu-cap', msg);   break;
     case 'video-answer': case 'video-error': case 'video-closed': case 'video-state': bus.emit(msg.type, msg); break;
     case 'relay-cred':
       window.__voiceRelayAbsent = false;
@@ -872,7 +927,7 @@ async function handle(msg, at) {
       break;
 
     case 'typing':
-      // 'off' takes a cue down at once (voicemouths.js's 🎙); anything else is a typing cue, held for 4 s
+      // 'off' takes a cue down at once (voice-mouths.js's 🎙); anything else is a typing cue, held for 4 s
       if (msg.id !== net.myId && msg.state === 'off') remotes.get(msg.id)?.avatar?.setTyping(null);
       else if (msg.id !== net.myId) {
         noteTyping(msg.id);
@@ -917,7 +972,8 @@ async function handle(msg, at) {
       return;
 
     case 'capture':
-      capture(msg).then((r) => net.ws?.send(JSON.stringify({ type: 'capture-result', id: msg.id, ...r })));
+      capture(msg).catch((e) => ({ error: `the renderer failed: ${e?.message ?? e}` }))   // a reply always goes, so the broker isn't left waiting
+        .then((r) => net.ws?.send(JSON.stringify({ type: 'capture-result', id: msg.id, ...r })));
       return;
 
     case 'avatar-updated': {
@@ -925,7 +981,7 @@ async function handle(msg, at) {
       forgetBytes(msg.path);
       bus.emit('avatar-updated', { ...msg, fresh });
       for (const [id, r] of remotes) {
-        if (r.avatarPath && r.avatarPath.split('?')[0] === msg.path) ensureRemote(id, fresh);
+        if ((r.wears ?? r.avatarPath)?.split('?')[0] === msg.path) ensureRemote(id, fresh);
       }
       logChat('*', `avatar "${msg.name}" updated (v${msg.v})`);
       break;
@@ -982,6 +1038,8 @@ async function handle(msg, at) {
       bus.emit('roster');
       break;
 
+    case 'reports-open': net.reportsOpen = msg.n; bus.emit('reports-open', msg.n); break;
+
     case 'notice':
       toast(String(msg.text ?? ''), 'warn', 20000);
       logChat('*', String(msg.text ?? ''));
@@ -994,8 +1052,8 @@ async function handle(msg, at) {
 
     case 'error':
       if (/no voice relay/i.test(String(msg.error ?? ''))) window.__voiceRelayAbsent = true;
-      noteRefusal(msg.error, msg.refused);
-      toast(msg.refused?.code === 'consent' ? `${msg.refused.reason}. ${refusalFix(msg.refused.class, CHORD)}` : msg.error, 'warn');
+      noteRefusal(msg.error, msg.refused ?? msg);
+      if (!nameRefused(msg)) toast(msg.refused?.code === 'consent' ? `${msg.refused.reason}. ${refusalFix(msg.refused.class, CHORD)}` : msg.error, 'warn');
       bus.emit('verb-refused', { error: String(msg.error ?? '') });
       break;
   }
@@ -1005,28 +1063,31 @@ async function onSnapshot(msg) {
   if (!msg.state) {
     replica.reset(); report('snapshot', new Error('the server sent no world snapshot (an old server?)'));
     net.joined = false; net.status = 'rejected'; bus.emit('net', net); failSays();
-    sayFinal('this server is older than the page: nothing will load — reload once it is updated');
+    sayFinal('Server version is too old for this client — reload once it is updated.');
     intentionalClose = net.ws ?? true; try { net.ws?.close(4000); } catch { }
     return;
   }
   net.myRights = msg.yourRights ?? { role: 'builder', gen: true };
   if (msg.world && lastNoticedZone && msg.world !== lastNoticedZone.world) { lastNoticedZone = null; }
-  net.speechState = null;
+  net.speechState = null; bus.emit('speech-state', null);
   if (msg.avatars) { net.avatars = msg.avatars; bus.emit('avatars', msg.avatars); }
   bus.emit('your-rights', net.myRights);
   markPhase('connect', 1);
   net.joined = true;
+  resetPoseGate();
   net.joinSeq++;
   redial.reset();
   everJoined = true;
+  if (!CONFIG.authed && !CONFIG.spectate && !CONFIG.renderer) keepAccount();
   worldSaved = false;
   net.status = 'live';
   net.downSince = null;
   net.myId = msg.you;
+  globalThis.__voiceRelayAbsent = msg.voice === false;   // before 'net' below, which asks for a voice connection
   net.mySub = msg.yourSub ?? null;
   net.renameAfter = msg.renameAfter ?? null; net.renameCooldownDays = msg.renameCooldownDays ?? null;
   if (msg.renameRefused) { const d = new Date(msg.renameRefused.until);
-    toast(`still “${msg.you}”: names change once every ${msg.renameCooldownDays} days — “${msg.renameRefused.tried}” can be yours from ${d.toLocaleDateString([], { month: 'short', day: 'numeric' })}`, 'info', 12000); }
+    toast(`Still “${msg.you}” — names can change once every ${msg.renameCooldownDays} days (“${msg.renameRefused.tried}” available ${d.toLocaleDateString([], { month: 'short', day: 'numeric' })}).`, 'info', 12000); }
   const you = nameFromJoinAck(msg.you, { renderer: CONFIG.renderer, spectate: CONFIG.spectate, verified: !!msg.yourSub });
   if (you && you !== CONFIG.name && !msg.renameRefused) {
     CONFIG.name = you;
@@ -1072,12 +1133,12 @@ async function onSnapshot(msg) {
   for (const p of msg.present) {
     if (p.actorId) identities.set(p.id, p.actorId);
     if (p.guest) guests.add(p.id);
+    metPerson(p);
     if (Array.isArray(p.pose?.p) && p.pose.p.length === 3) {
       snapById.set(p.id, { x: p.pose.p[0], y: p.pose.p[1], z: p.pose.p[2], r: bodyAvoidRadius(null, p.pose.scale) });
     }
     else snapArrivingSlot++;
     ensureRemote(p.id, p.avatar, { declares: p.declares ?? null, stalled: !!p.stalled, presence: p.pose?.presence, authority: true })
-      .then(() => { if (p.pose) pushPose(p.id, p.pose); })
       .catch((e) => report(`present ${p.id}`, e));
   }
   net.arrivalSpread = { byId: snapById, arrivingSlot: snapArrivingSlot };
@@ -1085,9 +1146,10 @@ async function onSnapshot(msg) {
   if (!replica.adopt(msg)) {
     report('snapshot', new Error(`unknown-version: the world speaks ${msg.dialect} v${msg.v}; this page reads another`));
     net.joined = false; net.status = 'rejected'; bus.emit('net', net); failSays();
-    toast(`${NEWER_ENGINE}\n(it speaks ${msg.dialect} v${msg.v}, which this page doesn't read)`, 'warn', 60000);
+    toast(`${NEWER_ENGINE} (world format: ${msg.dialect} v${msg.v})`, 'warn', 60000);
     return;
   }
+  for (const p of msg.present) if (p.pose) pushPose(p.id, p.pose);   // after the world (a seat is one of its things), before the bodies: each loads the clip it's in
   net.requires = Array.isArray(msg.requires) ? msg.requires : [];   // the features this world declares (shared/protocol/features.js)
   bus.emit('my-acts', msg.mine ?? []); bus.emit('snapshot-adopted'); bus.emit('holds', msg.holds ?? {});
   shadowHydrate(replica.view(msg.chat), typeof msg.throughSeq === 'number' ? msg.throughSeq : -1);
@@ -1117,6 +1179,7 @@ async function onSnapshot(msg) {
       if (!left) { clearInterval(tickProgress); markPhase('world', 1); }
     }, 200);
   } else markPhase('world', 1);
+  if (hiddenPeople().length) sendUnheard();
   bus.emit('hydrated');
   bus.emit('roster');
   hooks.onSnapshotDone();

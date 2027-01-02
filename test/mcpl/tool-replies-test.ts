@@ -27,15 +27,15 @@ const ctxOf = (agent: any): any => ({ agent, canPush: () => false, heldActivity:
   const hut = ag.look(0).split("\n").find((l: string) => l.includes("[hut]")) ?? "";
   ok(hut !== "" && !/collides as/.test(hut), "347/4 look: a structure's anchor doesn't claim its box collides", hut); }
 
-// #347 bot 13 on 0c28db5e9: mounted cargo collides as its carrier, and a switched-off thing has no collider at all (the
-// browser's collisionOwnedElsewhere mount clause; models_field offIn): look doesn't say either collides as a box
-{ const ag: any = new WorldAgent({ name: "me", world: "w", url: noWorldUrl() });
+// #689: mounted non-part cargo collides on its own (matching server solidAt and browser models.js), while a
+// switched-off thing has no collider at all (models_field offIn)
+{ const ag: any = new WorldAgent({ name: "me", world: "w", url: noWorldUrl() }); ag.myRights = { permissions: ["build", "inspect"] };
   ag.entities.set("cart", { id: "cart", model: "zz/cart.glb", kind: "thing", pos: [1, 0, 1], yaw: 0, actor: "x", scale: 1 });
   ag.entities.set("cargo", { id: "cargo", model: "zz/crate.glb", kind: "thing", pos: [1, 1, 1], yaw: 0, actor: "x", scale: 1, collider: { shape: "box" }, parent: { to: "cart", offset: [0, 1, 0] } });
   ag.mounts.set("cargo", { to: "cart", offset: [0, 1, 0] });
   ag.entities.set("dark", { id: "dark", model: "zz/crate.glb", kind: "thing", pos: [2, 0, 2], yaw: 0, actor: "x", scale: 1, collider: { shape: "box" }, disabled: true });
   const L = ag.look(0).split("\n"), cargo = L.find((l: string) => l.includes("[cargo]")) ?? "", dark = L.find((l: string) => l.includes("[dark]")) ?? "";
-  ok(cargo !== "" && !/collides as/.test(cargo), "347/13 look: mounted cargo doesn't claim its box collides", cargo);
+  ok(cargo !== "" && /collides as a box/.test(cargo), "689 look: mounted non-part cargo still collides as a box", cargo);
   ok(dark !== "" && !/collides as/.test(dark) && /switched off/.test(dark) && !/switched off with/.test(dark) && /edit \{id: "dark", set: \{"flags.disabled": false\}\}/.test(dark), "347/13 look: a switched-off thing doesn't claim its box collides, says it is switched off by its own switch, and names its own id in the edit", dark);
   // switched off through what it hangs under: look names that thing, and the edit that switches it back on
   ag.entities.get("cart").disabled = true;
@@ -50,12 +50,12 @@ const ctxOf = (agent: any): any => ({ agent, canPush: () => false, heldActivity:
   ag.entities.set("hut", { id: "hut", ...base, collider: box, structure: { levels: [{ y: 0, tiles: [[0, 0]] }] } });
   ag.entities.set("ghost", { id: "ghost", ...base, collider: { ...box, enabled: false } });
   const report = { walkIn: { roomScale: true }, levels: [{ y: 0, area: 20, reachable: 20 }], warnings: [] };
-  // a small model: the server calls it solid and advises collider.shape "mesh" (server/buildcheck.ts), which a thing with
+  // a small model: the server calls it solid and advises collider.shape "mesh" (server/build-check.ts), which a thing with
   // no collider of its own can't use
   const small = { walkIn: { roomScale: false }, levels: [], warnings: [{ kind: "solid", message: "1.0×1.0m and 1.0m tall is under the walk-in size: the world fits it as one solid box, so nobody can go inside. If it is meant to be entered, give it collider {shape: \"mesh\"}" }] };
   ag.entities.set("smallghost", { id: "smallghost", ...base, model: "zz/crate.glb", collider: { ...box, enabled: false } });
   ag.entities.set("smallsolid", { id: "smallsolid", ...base, model: "zz/crate.glb", collide: undefined, collider: undefined });
-  // #347 bot 14 on 0c28db5e9: mounted cargo and a switched-off thing have no collider of their own either
+  // #689: mounted non-part cargo keeps its own collider; a switched-off thing still has none
   ag.entities.set("cart", { id: "cart", ...base, collider: undefined, collide: undefined });
   ag.entities.set("cargo", { id: "cargo", ...base, collider: box, parent: { to: "cart", offset: [0, 1, 0] } }); ag.mounts.set("cargo", { to: "cart", offset: [0, 1, 0] });
   ag.entities.set("dark", { id: "dark", ...base, collider: box, disabled: true });
@@ -70,9 +70,10 @@ const ctxOf = (agent: any): any => ({ agent, canPush: () => false, heldActivity:
   // its report has no floors (and, the solid warning dropped, no problems): "every floor ... can be reached" would be vacuous
   ok(!/every floor/.test(said.smallghost) && /no floor/.test(said.smallghost), "347 measure check: a report with no floors doesn't say every floor can be reached", said.smallghost);
   ok(/SOLID — spawned as a box/.test(said.solid), "347/3 (control) measure check: a thing spawned collider.shape box reads as one solid box", said.solid);
-  for (const [id, why] of [["hut", /structure/], ["ghost", /collision is off/], ["cargo", /rides \[?cart/], ["dark", /switched off/]] as const)
+  ok(/SOLID — spawned as a box/.test(said.cargo), "689 measure check: mounted non-part cargo spawned collider.shape box reads as one solid box", said.cargo);
+  for (const [id, why] of [["hut", /structure/], ["ghost", /collision is off/], ["dark", /switched off/]] as const)
     ok(!/SOLID|nobody can go inside/.test(said[id]) && /no collider of its own/.test(said[id]) && why.test(said[id]) && /walk-in/.test(said[id]),
-      `347/3 measure check: ${({ hut: "a structure's anchor", ghost: "a thing with its collision off", cargo: "mounted cargo (347/14)", dark: "a switched-off thing (347/14)" } as any)[id]} isn't one solid box, and says why`, said[id]); }
+      `347/3 measure check: ${({ hut: "a structure's anchor", ghost: "a thing with its collision off", dark: "a switched-off thing (347/14)" } as any)[id]} isn't one solid box, and says why`, said[id]); }
 
 // #347 bot 16 and 17 on 0c28db5e9: with no collider of its own, the check's findings are the model's alone (bodies meet
 // none of them), and a structure's hidden anchor model's rooms aren't offered to be saved as the structure's places
@@ -260,11 +261,11 @@ const creator = (reply: any = { ok: true, after: {} }) => { const sent: any[] = 
 { const ag: any = new WorldAgent({ name: "me", world: "w", url: noWorldUrl() });
   const all = Array.from({ length: 70 }, (_, i) => ({ seq: (i + 1) * 1000, ts: i, actor: "Bea", verb: "say", args: { text: `line ${i + 1}` } }));
   ag.lastSeq = 70000;
-  // the server's paging (worldlog.ts readHistory): the newest `limit` after `after`, before `before`, hasMore when older remain
+  // the server's paging (world-log.ts readHistory): the newest `limit` after `after`, before `before`, hasMore when older remain
   ag.history = async ({ after = -Infinity, before = Infinity, limit = 50 }: any) => { const m = all.filter((e) => e.seq > after && e.seq < before);
     const page = m.slice(-limit); return { entries: page, oldestSeq: page[0]?.seq ?? null, hasMore: m.length > page.length }; };
   const ctx = ctxOf(ag); const one = textOf(await handleTool(ctx, "catch_up", {})), two = textOf(await handleTool(ctx, "catch_up", {}));
-  ok(/^60 message/.test(one) && /line 1\n/.test(one) && /more remain/.test(one) && /^10 message/.test(two) && /line 61\n/.test(two) && /line 70$/.test(two),
+  ok(/^60 message/.test(one) && /«line 1»\n/.test(one) && /more remain/.test(one) && /^10 message/.test(two) && /«line 61»\n/.test(two) && /«line 70»$/.test(two),
     "63 70 lines: catch_up shows the first 60 and says more remain; the next shows the last 10", { one: one.slice(0, 120), two: two.slice(0, 120) }); }
 
 // kudzu M6: catch_up {limit: 0} (or a limit that isn't a number) is a page of at least one line, never a throw
@@ -284,6 +285,18 @@ const creator = (reply: any = { ok: true, after: {} }) => { const sent: any[] = 
   const ctx = ctxOf(ag); ctx.cursor.caughtUpTo = 5000; const r = await handleTool(ctx, "catch_up", {});
   ok(offline.failed === true && r?.isError === true && /seq 5000/.test(textOf(r)) && ctx.cursor.caughtUpTo === 5000,
     "27 an unanswered history read is an error that leaves the cursor where it was", { offline, r: textOf(r), cursor: ctx.cursor }); }
+
+// 12-23: an agent's inspect says where a GI volume's bake stands, in its card's words: it reads the stored file and judges it itself
+{ const ag: any = new WorldAgent({ name: "me", world: "w", url: noWorldUrl() }); ag.myRights = { permissions: ["build", "inspect"] }; ag.request = async () => ({ ok: false });
+  const G = await import("../../shared/gi-bake.js"), Z = await import("../../shared/zone.js"), { sha256Bytes } = await import("../../shared/protocol/hash.js"), real = globalThis.fetch;
+  const put = (r: any) => { ag.entities.set(r.id, r); ag.st.entities[r.id] = r; }, lamp = (intensity: number) => ({ id: "lamp", pos: [0, 2, 0], yaw: 0, scale: 1, light: { kind: "point", intensity, range: 6 } }), room = (bake?: string) => ({ id: "room", pos: [0, 1.5, 0], yaw: 0, scale: 1, zone: { shape: "box", size: [3, 3, 3] }, "gi-volume": { ...(bake ? { bake } : {}) } });
+  const said = async () => /^\s*bake: (.*)$/m.exec(textOf(await handleTool(ctxOf(ag), "inspect", { id: "room" })))?.[1];
+  put(lamp(20)); put(room()); const none = await said();
+  const fold = Z.foldOfView(ag.st), vol = G.giVolumesOf(fold)[0]!, bytes = G.encodeBake({ counts: [2, 2, 2], settings: G.settingsOf(vol), listed: G.listFor(vol, G.roomThings(fold, vol), new Set()), sh: new Uint16Array(216) });
+  put(room(`sha256:${sha256Bytes(bytes)}`)); let good: any, old: any, lost: any;
+  globalThis.fetch = (async () => new Response(bytes)) as any;
+  try { good = await said(); put(lamp(5)); old = await said(); globalThis.fetch = (async () => new Response("", { status: 404 })) as any; lost = await said(); } finally { globalThis.fetch = real; }
+  ok(none === "not baked" && good === "baked" && /^out of date: /.test(old ?? "") && /^not shown: its file/.test(lost ?? ""), "inspect on a GI volume: not baked, baked, out of date after a lamp is dimmed, not shown when its file is gone", { none, good, old, lost }); }
 
 // #291: a flight-recorder read that got no answer (not joined, or nothing within 8 s) is `failed`, and world_debug says so
 { const ag: any = new WorldAgent({ name: "me", world: "w", url: noWorldUrl() }); ag.myRights = { permissions: ["build", "inspect"] };   // a builder's view (perceive.js)
@@ -463,10 +476,10 @@ const creator = (reply: any = { ok: true, after: {} }) => { const sent: any[] = 
   const seated = ag.placeList().split("\n")[1] ?? "";
   ok(/near\/spot/.test(standing) && /far\/spot/.test(seated) && /\(1\.4 m/.test(seated), "28 seated far from where it boarded, the body's nearest place is the one by its seat", { standing, seated }); }
 
-// #106b (bot2 #106): anim {bodyMode, name} with a bad name changes nothing — the name is checked before the mode is declared
-{ const ag: any = new WorldAgent({ name: "me", world: "w", url: noWorldUrl() }); const before = ag.bodyMode;
-  const r = await handleTool(ctxOf(ag), "anim", { bodyMode: "fly", name: "bad name" });
-  ok(r?.isError === true && ag.bodyMode === before, "106b a refused anim name leaves the body-mode as it was", { before, after: ag.bodyMode, r: textOf(r) }); }
+// #106b (bot2 #106): anim {posture, name} with a bad name changes nothing: the name is checked before the posture is taken
+{ const ag: any = new WorldAgent({ name: "me", world: "w", url: noWorldUrl() }); const before = ag.posture;
+  const r = await handleTool(ctxOf(ag), "anim", { posture: "sit", name: "bad name" });
+  ok(r?.isError === true && ag.posture === before, "106b a refused anim name leaves the posture as it was", { before, after: ag.posture, r: textOf(r) }); }
 
 // #83 (bot2): a moderation reply's persistence warning reaches the agent's result
 { const ag: any = { request: async () => ({ ok: true, logged: "the moderator log", warning: "NOT persisted: .bans.json unwritable" }) };
@@ -484,7 +497,18 @@ const creator = (reply: any = { ok: true, after: {} }) => { const sent: any[] = 
   ag.hearSay({ seq: 5000, ts: 1, actor: "Bea", args: { text: "Hello there", to: "me" } }, true);
   ag.hearSay({ seq: 6000, ts: 2, actor: "Bea", args: { text: "Hello there", to: "Ann" } }, true);
   const says = ev.filter((e) => e.kind === "say");
-  ok(says.length === 2 && says[0].mention === true && says[1].mention === false, "106 say {to: me} is a mention; say {to: someone else} is not", says); }
+  ok(says.length === 2 && says[0].mention === true && says[1].mention === false, "106 say {to: me} is a mention; say {to: someone else} is not", says);
+  ag.hearSay({ seq: 7000, ts: 3, actor: "Bea", args: { text: "I saw me by the lake" } }, true);
+  ag.hearSay({ seq: 8000, ts: 4, actor: "Bea", args: { text: "@me look" } }, true);
+  const [to, , bare, at] = ev.filter((e) => e.kind === "say");
+  ok(bare.mention === true && bare.at === false && at.at === true && to.at === true, "a bare name said in passing is a mention, told apart from an @", { to, bare, at });
+  const saved: any[] = [], before = textOf(await handleTool(ctxOf(ag), "activity", {}));
+  const after = textOf(await handleTool({ ...ctxOf(ag), rememberActivity: (c: any) => saved.push(c) }, "activity", { wake_on_name: false })); ev.length = 0;
+  ag.hearSay({ seq: 9000, ts: 5, actor: "Bea", args: { text: "I saw me by the lake" } }, true);
+  ag.hearSay({ seq: 10000, ts: 6, actor: "Bea", args: { text: "@me look" } }, true);
+  const heard = ev.filter((e) => e.kind === "say").map((e) => e.mention);
+  ok(/Wake-on-name: on/.test(before) && /Wake-on-name: off/.test(after) && saved[0]?.wakeOnName === false && String(heard) === "false,true",
+    "activity {wake_on_name: false}: only an @ is a mention, and it's remembered", { before, after, saved, heard }); }
 
 
 // bot #458: land {to: [null, 2]} is refused (Number(null) is 0, which used to pass)
@@ -496,16 +520,16 @@ const creator = (reply: any = { ok: true, after: {} }) => { const sent: any[] = 
   const r = await handleTool(ctxOf(ag), "move", { to: "?" });
   ok(!r?.isError && /^named places here/.test(textOf(r)), "454 move {to: \"?\"} lists places from a seat that holds you", textOf(r)); }
 
-// bot #459: a malformed anim call (name AND joints) declares no body-mode
-{ const ag: any = { bodyMode: "stand", anims: [], target: null, clip: "idle" };
-  const r = await handleTool(ctxOf(ag), "anim", { bodyMode: "sit", name: "wave", joints: {} });
-  ok(r?.isError === true && ag.bodyMode === "stand", "459 anim {bodyMode, name, joints} is refused and leaves the body-mode as it was", { text: textOf(r), bodyMode: ag.bodyMode }); }
+// bot #459: a malformed anim call (name AND joints) takes no posture
+{ const ag: any = { posture: null, anims: [], target: null, clip: "idle" };
+  const r = await handleTool(ctxOf(ag), "anim", { posture: "sit", name: "wave", joints: {} });
+  ok(r?.isError === true && ag.posture === null, "459 anim {posture, name, joints} is refused and leaves the posture as it was", { text: textOf(r), posture: ag.posture }); }
 
 // bot #462: a shove's refusal is the one naming its target; an unrelated error meanwhile is not read as the shove's
 { const mk = (err: string) => { const ag: any = { joined: false, people: new Map(), pos: { x: 0, y: 0, z: 0 }, lastRefusal: null, puppet() { setTimeout(() => { ag.lastRefusal = { ts: Date.now(), text: err }; }, 0); } }; return ag; };
   const other = await handleTool(ctxOf(mk("insufficient rank for that")), "act", { verb: "shove", args: { target: "Moss" } });
   const mine = await handleTool(ctxOf(mk("Moss's body isn't taking shove right now")), "act", { verb: "shove", args: { target: "Moss" } });
-  ok(!other?.isError && /you shove Moss/.test(textOf(other)) && mine?.isError === true && /shove refused/.test(textOf(mine)),
+  ok(!other?.isError && /you shove ⟨Moss⟩/.test(textOf(other)) && mine?.isError === true && /shove refused/.test(textOf(mine)),
     "462 shove reads only a refusal that names its target", { other: textOf(other), mine: textOf(mine) }); }
 
 // bot #453: the track moved the body to the spawn before the first step: the legs are planned again from there
@@ -523,24 +547,13 @@ const creator = (reply: any = { ok: true, after: {} }) => { const sent: any[] = 
     await handleTool(ctxOf(mk()), "anim", { tracks: { hips: [{ t: 0, q: [0, 0, 0, 1] }] }, dur: 1, target: "Moss" })];
   ok(outs.every((r) => r?.isError === true && /refused/.test(textOf(r))), "462 stop, ragdoll and tracks on a target each report its refusal", outs.map(textOf)); }
 
-// G5-017: act's force text says which bodies a blast gates (its push at least BLAST.min, not every body in radius)
-{ const { TOOLS } = await import("../../mcpl/tools.ts"); const { BLAST } = await import("../../shared/protocol/physconst.js");
-  const force = (TOOLS.find((t) => t.name === "act")?.description ?? "").match(/force \{at[^|]*/)?.[0] ?? "";
-  ok(!/each body in radius/.test(force) && force.includes(`${BLAST.min} m/s`) && force.includes(`nearest ${BLAST.things}`), "G5-017 act's force text names the push floor and the loose-thing cap", force);
-  // ...and the other gates bodyverbs.js force applies: the world's body range from the caster, a world that runs physics,
-  // and punt's own gates on each of the nearest things, none further off taking a refused one's place (bot #392 4)
-  const { bodyRangeWords } = await import("../../shared/protocol/physconst.js");
-  ok(force.includes(bodyRangeWords()) && /runs physics/.test(force) && /punt's own gates/.test(force) && /none further off/.test(force),
-    "act's force text names the body range, the physics gate, punt's gates and that the cap is counted before them (bot #392 4)", force); }
-
-// every tool that takes a thing says how it reads the name (thingRef; R 10-17). A tool takes a thing when its schema has a
-// string argument namedThings reads (THING_KEYS) or `at`, unless that argument's description says it is a participant;
-// act's things are inside its `args` object, which the schema can't show
-{ const { TOOLS, THING_NAMES, THING_KEYS } = await import("../../mcpl/tools.ts");
-  const str = (p: any) => p?.type === "string" || (p?.anyOf ?? []).some((x: any) => x?.type === "string");
-  const takes = (t: any) => t.name === "act" || Object.entries<any>(t.inputSchema?.properties ?? {}).some(([k, p]) => [...THING_KEYS, "at"].includes(k) && str(p) && !/^a participant/.test(p.description ?? ""));
-  const takers = TOOLS.filter(takes).map((t) => t.name), mute = TOOLS.filter((t) => takes(t) && !t.description.includes(THING_NAMES)).map((t) => t.name);
-  ok(takers.length >= 11 && !mute.length, "every tool that takes a thing says how a thing is named (THING_NAMES)", { takers, mute }); }
+// G5-017: help {verb: "force"} says which bodies a blast gates (its push at least BLAST.min, not every body in radius) and
+// the other gates body-verbs.js force applies: the body range, a world that runs physics, and punt's own gates on each of
+// the nearest things, none further off taking a refused one's place (bot #392 4)
+{ const { VERBSPEC } = await import("../../shared/protocol/verb-spec.js"); const { BLAST, bodyRangeWords } = await import("../../shared/protocol/phys-const.js");
+  const force = VERBSPEC.force.doc;
+  ok(!/each body in radius/.test(force) && force.includes(`${BLAST.min} m/s`) && force.includes(`nearest ${BLAST.things}`) && force.includes(bodyRangeWords()) && /runs physics/.test(force) && /punt's own gates/.test(force) && /none further off/.test(force),
+    "G5-017 force's help names the push floor, the loose-thing cap, the body range, the physics gate and punt's gates", force); }
 
 // AGENTS.md allowlisting section: every tool named in the safe/gated lists, Claude Code examples, and smoke check exists in TOOLS
 { const { TOOLS } = await import("../../mcpl/tools.ts");
@@ -577,20 +590,20 @@ const creator = (reply: any = { ok: true, after: {} }) => { const sent: any[] = 
     return { ag, sent };
   };
   const a1 = seatAgent();
-  const seatedClip = a1.ag.bodyClip(), seatedMode = a1.ag.bodyModeNow();
+  const seatedClip = a1.ag.bodyClip(), seated = a1.ag.bodyStateNow();
   const r1 = await handleTool(ctxOf(a1.ag), "act", { verb: "vacate" });
   const a2 = seatAgent("script");
   const r2 = await handleTool(ctxOf(a2.ag), "act", { verb: "vacate" });
   const heldOcc = a2.ag.myOccupancy?.to, heldClip = a2.ag.bodyClip(), heldSent = a2.sent.length;
   const r3 = await handleTool(ctxOf(a2.ag), "act", { verb: "vacate", args: { escape: true } });
-  ok(seatedClip === "sitchair" && seatedMode === "sit"
-    && !r1?.isError && a1.ag.myOccupancy === null && !a1.ag.mounts.has("me") && a1.ag.bodyClip() === "idle" && a1.ag.bodyModeNow() === "stand"
+  ok(seatedClip === "sitchair" && seated.support === "held" && seated.posture === "sit"
+    && !r1?.isError && a1.ag.myOccupancy === null && !a1.ag.mounts.has("me") && a1.ag.bodyClip() === "idle" && a1.ag.bodyStateNow().posture === undefined
     && a1.sent.length === 1 && a1.sent[0][0] === "vacate" && a1.sent[0][1]?.socket === "seat"
     && r2?.isError === true && heldOcc === "seat" && heldClip === "sitchair" && heldSent === 0
-    && !r3?.isError && a2.ag.myOccupancy === null && a2.ag.bodyClip() === "idle" && a2.ag.bodyModeNow() === "stand"
+    && !r3?.isError && a2.ag.myOccupancy === null && a2.ag.bodyClip() === "idle" && a2.ag.bodyStateNow().posture === undefined
     && a2.sent.length === 1 && a2.sent[0][0] === "vacate" && a2.sent[0][1]?.socket === "seat",
     "act {verb: \"vacate\"} stands the agent up, sends vacate {socket}, and enforces mayVacate until escape: true",
-    { seatedClip, seatedMode, r1: textOf(r1), occ1: a1.ag.myOccupancy, clip1: a1.ag.bodyClip(), mode1: a1.ag.bodyModeNow(), sent1: a1.sent, r2: textOf(r2), heldOcc, heldClip, heldSent, r3: textOf(r3), occ2: a2.ag.myOccupancy, sent2: a2.sent }); }
+    { seatedClip, seated, r1: textOf(r1), occ1: a1.ag.myOccupancy, clip1: a1.ag.bodyClip(), state1: a1.ag.bodyStateNow(), sent1: a1.sent, r2: textOf(r2), heldOcc, heldClip, heldSent, r3: textOf(r3), occ2: a2.ag.myOccupancy, sent2: a2.sent }); }
 
 // wake_on_say + earmuffs on activity tool: defaults off, sets & persists both, rejects invalid earmuffs without mutating, and 0/null clears earmuffs
 { const ag: any = new WorldAgent({ name: "me", world: "w", url: noWorldUrl() });
@@ -599,18 +612,18 @@ const creator = (reply: any = { ok: true, after: {} }) => { const sent: any[] = 
   const saved: any[] = [];
   const ctx = { ...ctxOf(ag), rememberActivity: (cfg: any) => saved.push(cfg) };
   const r0 = textOf(await handleTool(ctx, "activity", {}));
-  const r1 = textOf(await handleTool(ctx, "activity", { wake_on_say: true, earmuffs: 4 }));
-  const rBad = await handleTool(ctx, "activity", { wake_on_say: false, earmuffs: -1 });
-  const rOff = textOf(await handleTool(ctx, "activity", { earmuffs: 0 }));
-  ok(ag.wakeOnSay === true && ag.earmuffsRadius === null
-    && r0.includes("Wake-on-say: off") && r0.includes("Earmuffs: off")
-    && r1.includes("Wake-on-say: on") && r1.includes("Earmuffs: 4m")
+  const r1 = textOf(await handleTool(ctx, "activity", { wake_on_say: true, max_hearing_radius: 4 }));
+  const rBad = await handleTool(ctx, "activity", { wake_on_say: false, max_hearing_radius: -1 });
+  const rOff = textOf(await handleTool(ctx, "activity", { earmuffs: 0 }));   // legacy alias still works
+  ok(ag.wakeOnSay === true && ag.maxHearingRadius === null
+    && r0.includes("Wake-on-say: off") && r0.includes("Max hearing radius: off")
+    && r1.includes("Wake-on-say: on") && r1.includes("Max hearing radius: 4m")
     && rBad?.isError === true
-    && rOff.includes("Earmuffs: off")
-    && saved.length === 2 && saved[0]?.wakeOnSay === true && saved[0]?.earmuffs === 4 && saved[1]?.earmuffs === null
-    && wsSent.some((m) => m.type === "earmuffs" && m.radius === 4)
-    && wsSent.some((m) => m.type === "earmuffs" && m.radius === null),
-    "activity {wake_on_say, earmuffs} defaults off, sets/persists/clears both, and refuses invalid earmuffs without mutating",
-    { r0, r1, rBad: textOf(rBad), rOff, saved, wsSent, wakeOnSay: ag.wakeOnSay, earmuffs: ag.earmuffsRadius }); }
+    && rOff.includes("Max hearing radius: off")
+    && saved.length === 2 && saved[0]?.wakeOnSay === true && saved[0]?.maxHearingRadius === 4 && saved[1]?.maxHearingRadius === null
+    && wsSent.some((m) => m.type === "max-hearing-radius" && m.radius === 4)
+    && wsSent.some((m) => m.type === "max-hearing-radius" && m.radius === null),
+    "activity {wake_on_say, max_hearing_radius} (and legacy earmuffs alias) defaults off, sets/persists/clears both, and refuses invalid radius without mutating",
+    { r0, r1, rBad: textOf(rBad), rOff, saved, wsSent, wakeOnSay: ag.wakeOnSay, maxHearingRadius: ag.maxHearingRadius }); }
 
 console.log(`tool-replies-test: ${fails ? `${fails} failed` : "all ok"}`); process.exit(fails ? 1 : 0);

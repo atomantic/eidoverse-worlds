@@ -36,7 +36,7 @@ const refuser = () => Bun.serve({ port: 0, fetch(req, srv) { return srv.upgrade(
   const p = Bun.spawn(["bun", ENGINE + "tools/tend.ts", "w"], { cwd: ENGINE, env: { ...process.env, PORT: String(server.port), BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" }, stdout: "pipe", stderr: "pipe" });
   const code = await p.exited, err = (await new Response(p.stderr).text()).trim(); server.stop(true);
   check("HR3 tend refused at the hello exits non-zero with refusalWords' answer, not its timeout", code === 1 && err.includes(WORDS) && !/timeout/.test(err), [code, err.slice(0, 200)]); }   // tend's own 10 s timeout says "timeout": no wall clock here (#376 review 29)
-{ const server = refuser(); const { WorldClient } = await import("../../services/captionbot/world.ts"); const { tryUntil } = await import("../gate/wait.ts"); const said: string[] = [];
+{ const server = refuser(); const { WorldClient } = await import("../../services/caption-bot/world.ts"); const { tryUntil } = await import("../gate/wait.ts"); const said: string[] = [];
   const bot = new WorldClient({ url: `ws://127.0.0.1:${server.port}/ws`, token: "", world: "w", actor: "captions", screenId: "screen", log: (m) => said.push(m) });
   bot.connect();
   await tryUntil("the bot says the refusal", () => said.some((m) => m.includes(WORDS)), { ms: 3000, step: 20 });
@@ -46,7 +46,7 @@ const refuser = () => Bun.serve({ port: 0, fetch(req, srv) { return srv.upgrade(
   check("HR3 net.js handles a refused message (live and buffered by the early socket) in refusalWords' terms (source)",
     /noteRefusal\(refusalWords\(msg\)/.test(live) && /msg\?\.type === 'refused'\) noteRefusal\(refusalWords\(msg\)/.test(net), ""); }
 { const net = read("client/lib/net.js"); const at = net.indexOf("if (!replica.adopt(msg))"), body = net.slice(at, net.indexOf("return;", at));
-  check("HR4 a snapshot in a version this page doesn't read: the toast's first line is NEWER_ENGINE (source)", at > 0 && /toast\(`\$\{NEWER_ENGINE\}\\n/.test(body), body.slice(0, 300)); }
+  check("HR4 a snapshot in a version this page doesn't read: the toast begins with NEWER_ENGINE (source)", at > 0 && /toast\(`\$\{NEWER_ENGINE\}/.test(body), body.slice(0, 300)); }
 
 console.log(`[hello-refused-check] ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

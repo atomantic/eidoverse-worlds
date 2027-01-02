@@ -1,33 +1,51 @@
-import { WORLDS_DIR, FRAME_SKIP_BUFFERED } from "./config.ts";
+import { WORLDS_DIR } from "./config.ts";
 import { LIMITS } from "./limits.ts";
-import { sanePose } from "./posecheck.ts";
-import { gateReach, rangeRefusal } from "./reachgate.ts";
-import { stepRangeTrack } from "./rangetrack.ts";
-import { DRAG_SILENCE_MS } from "../shared/protocol/physconst.js";
+import { sanePose } from "./pose-check.ts";
+import { gateReach, poseNow, rangeRefusal } from "./reach-gate.ts";
+import { stepRangeTrack } from "./range-track.ts";
+import { DRAG_SILENCE_MS } from "../shared/protocol/phys-const.js";
 import { currentIncarnation } from "./transport.ts";
 import { isOperator } from "./operators.ts";
 import { directoryFor, foldName, isMinted } from "./directory.ts";
-import { actorOf as actorIdOf, chargeBusy } from "./requestwire.ts";
+import { actorOf as actorIdOf, chargeBusy } from "./request-wire.ts";
 import { qNorm } from "../shared/rot.js";
 import { standingPose } from "../shared/protocol/authority/drive.js";
-import { decide as consentDecide, refusalWords, refusalFix } from "../shared/protocol/consent.js";
+import { bodyWidth, decide as consentDecide, refusalWords, refusalFix } from "../shared/protocol/consent.js";
 import { debugFor, worlds, type World, type Client, authorityNow } from "./world.ts";
-import { stateSampleError, clampBodyScale } from "../shared/presencewire.js";
+import { stateSampleError } from "../shared/presence-wire.js";
 import { screenshots } from "./screenshots.ts";
-import * as video from "./videosources.ts";
-import { REMOVED_VERBS } from "../shared/protocol/verbspec.js";
+import * as video from "./video-sources.ts";
+import { REMOVED_VERBS } from "../shared/protocol/verb-spec.js";
 import { serverBans, saveServerBans, banKey, ADDR_BAN_MS, bansLiftedBy, serverBansText, takePending, notPersisted } from "./moderation.ts";
 import { isOwner } from "../shared/protocol/roles.js";
 import { sha256 } from "../shared/protocol/hash.js";
 import { inspects } from "../shared/protocol/perceive.js";
-import { SHADER_KB } from "../shared/shaderbudget.js";
+import { SHADER_KB } from "../shared/shader-budget.js";
+import { SAMPLE_BYTES, showable } from "../shared/live-edit.js";
+import { isObj } from "../shared/protocol/is.js";
+import { wouldTake } from "../shared/protocol/authority.js";
+import { transformOf } from "../shared/requests.js";
+import { enc } from "../shared/protocol/names.js";
+import { dragOf } from "./range-track.ts";
 
+const UNHEARD_MAX = 1024;
 const ACTOR_ID = /^u-[a-z2-7]{20}(?:[a-z2-7]{4})?$/;
 const liveBodyDefault = (live: any) => live.state?.()?.entities?.["@world"]?.c?.["body-default"] ?? {};
-const dragOf = (a: Client, b: Client, now: number) => { const d = b.gen != null ? a.drags?.get(b.gen) : undefined;
-  return d && d.by === a.gen && now - d.at <= DRAG_SILENCE_MS ? d : null; };
 const dragEnd = (a: Client, b: Client) => { if (b.gen != null) a.drags?.delete(b.gen); if (a.gen != null) b.drags?.delete(a.gen); };
 
+/** A gesture by name says no length: the longest shipped one is 13 s. Any of them eases out for a moment. */
+const NAMED_ANIM_S = 13, EASE_MS = 500;
+/** `c`'s body moves by more than its pose says from now on. */
+function noteAnim(c: Client, now: number, seconds: unknown = NAMED_ANIM_S, loop = false) {
+  const s = Number(seconds);
+  c.playingUntil = Math.max(c.playingUntil ?? 0, loop ? Infinity : now + (Number.isFinite(s) ? s : NAMED_ANIM_S) * 1000 + EASE_MS);
+}
+/** Does `change`, and if `c`'s body may now have a part further from its middle than before (whatever it was that changed), asks
+ *  again about every hand that rests by a place. */
+function widening(c: Client, change: () => void) {
+  const width = () => bodyWidth(c.bounds, poseNow(c)), was = width(); change();
+  if (width() > was) c.world?.regateReaches();
+}
 /** A consent refusal as the relay says it (an `error`): the uniform sentence and the general rule; `refused` lets a browser
  *  say the rule with its own key (client/lib/net.js). */
 const consentError = (to: string, cls: string) => JSON.stringify({ type: "error", error: `${refusalWords(to, cls)}. ${refusalFix(cls)}`, refused: { code: "consent", class: cls, reason: refusalWords(to, cls) } });
@@ -58,11 +76,6 @@ export type MsgCtx = {
 
 const pageLimit = (v: unknown): number => { const n = Number(v ?? LIMITS.PAGE_DEFAULT); return Number.isInteger(n) && n >= 1 ? Math.min(LIMITS.PAGE_MAX, n) : LIMITS.PAGE_DEFAULT; };
 
-/** A moment, not a fact: a socket still holding a backlog skips it rather than queueing another 64 KB. */
-export function relayLossy(w: Pick<World, "clients">, msg: unknown, except?: Client) {
-  const data = JSON.stringify(msg);
-  for (const t of w.clients) if (t !== except && (t.ws.getBufferedAmount?.() ?? 0) <= FRAME_SKIP_BUFFERED) t.ws.send(data);
-}
 const SHADER_WINDOW_MS = 600_000, SHADER_KEYS_MAX = 512;
 const shaderReports = new WeakMap<World, Map<string, number[]>>();
 function admitShaderReport(w: World, c: Client, now = Date.now()): boolean {
@@ -109,9 +122,19 @@ export const MESSAGES: Record<string, (ctx: MsgCtx, msg: any) => void> = {
     });
     ws.send(JSON.stringify({ type: "history", reqId: msg.reqId ?? null, ...r, entries: c.world.sight.chatFor(c, r.entries) }));
   },
+  "max-hearing-radius": ({ c }, msg) => {
+    if (!c.world || c.spectator || (c.surface ?? "world") !== "world") return;
+    c.world.speechGate.setMaxHearingRadius(c, msg.radius ?? null);
+  },
   "earmuffs": ({ c }, msg) => {
     if (!c.world || c.spectator || (c.surface ?? "world") !== "world") return;
-    c.world.speechGate.setEarmuffs(c, msg.radius ?? null);
+    c.world.speechGate.setMaxHearingRadius(c, msg.radius ?? null);
+  },
+  "unheard": ({ c }, msg) => {
+    if (!c.world || c.spectator || (c.surface ?? "world") !== "world") return;
+    const ids = (l: unknown) => (Array.isArray(l) ? l.filter((a: unknown) => typeof a === "string" && ACTOR_ID.test(a)).slice(-UNHEARD_MAX) : []);
+    c.hides = new Set(ids(msg.hidden)); c.unheard = new Set([...c.hides, ...ids(msg.muted)]);
+    if (c.actorId) c.world.log.consentChanged(c.actorId);
   },
   "debug": ({ c, ws, now, expel }, msg) => {
     if (!c.world) return;
@@ -145,13 +168,14 @@ export const MESSAGES: Record<string, (ctx: MsgCtx, msg: any) => void> = {
   },
   "anim": ({ c, ws, now, expel }, msg) => {
     if (!c.world || c.spectator) return;
-    if (msg.stop === true) { c.world.broadcast({ type: "anim", id: c.id, stop: true }, c); return; }
+    if (msg.stop === true) { c.playingUntil = now + EASE_MS; c.world.broadcast({ type: "anim", id: c.id, stop: true }, c); return; }
     if (typeof msg.dur !== "number" || typeof msg.tracks !== "object") return;
     if (JSON.stringify(msg.tracks).length > LIMITS.ANIM_TRACKS_BYTES) {
       ws.send(JSON.stringify({ type: "error", error: "animation too large — keep custom clips small and sparse" }));
       return;
     }
-    relayLossy(c.world, { type: "anim", id: c.id, dur: msg.dur, tracks: msg.tracks, loop: !!msg.loop, replace: msg.replace !== false }, c);
+    widening(c, () => noteAnim(c, now, msg.dur, !!msg.loop));
+    c.world.broadcast({ type: "anim", id: c.id, dur: msg.dur, tracks: msg.tracks, loop: !!msg.loop, replace: msg.replace !== false }, c, { skipSlow: true });   // a moment, not a fact
   },
   "puppet": ({ c, ws, now, expel }, msg) => {
     if (!c.world || c.spectator) return;
@@ -247,7 +271,7 @@ export const MESSAGES: Record<string, (ctx: MsgCtx, msg: any) => void> = {
     if (!c.world.admitCaption(c.actorId ?? c.id, capState === "aborted")) return;
     const capUtt = Number(msg.utt);
     const safeUtt = Number.isSafeInteger(capUtt) && capUtt >= 0 ? capUtt : 0;
-    c.world.speechGate.broadcastCaption(c, { type: "caption", id: c.id, text: capText,
+    c.world.speechGate.broadcastSpeech(c, { type: "caption", id: c.id, text: capText,
       utt: safeUtt,
       ...(capState ? { state: capState } : {}) });
   },
@@ -282,17 +306,12 @@ export const MESSAGES: Record<string, (ctx: MsgCtx, msg: any) => void> = {
       ws.send(JSON.stringify({ type: "error", error: "attest digest mismatch" }));
       return;
     }
-    const performed = JSON.stringify({ type: "performed",
+    const performed = { type: "performed",
       rung: "authorized-claim",
       incarnation: currentIncarnation(),
-      id: c.id, seq, gen: c.gen, surface: c.surface });
-    const logSeq = seq;
-    for (const t of c.world.clients) {
-      if (t === c || (c.actorId && t.actorId === c.actorId) || c.world.speechGate.sayAudible(t.actorId ?? null, logSeq)) {
-        try { t.ws.send(performed); } catch {}
-      }
-    }
-    return;
+      id: c.id, seq, gen: c.gen, surface: c.surface };
+    ws.send(JSON.stringify(performed));
+    c.world.broadcast(performed, c, { to: (t) => (!!c.actorId && t.actorId === c.actorId) || c.world!.speechGate.sayAudible(t.actorId ?? null, seq) });
   },
   "typing": ({ c, ws, now, expel }, msg) => {
     const voiceLeg = c.surface === "voice" && c.auxBound === true;
@@ -300,17 +319,26 @@ export const MESSAGES: Record<string, (ctx: MsgCtx, msg: any) => void> = {
     const st = typeof msg.state === "string" && ["ear", "think", "tool", "mic", "off"].includes(msg.state) ? msg.state : null;
     const tt = presenceTarget(c.world, msg.toActor, typeof msg.to === "string" ? msg.to : "", false).tc;
     const typMsg = { type: "typing", id: c.id, to: tt?.id ?? null, ...(tt?.actorId ? { toActor: tt.actorId } : {}), ...(st ? { state: st } : {}) };
-    if (c.world.speechGate) c.world.speechGate.broadcastTyping(c, typMsg);
-    else c.world.broadcast(typMsg, c);
+    c.world.speechGate.broadcastSpeech(c, typMsg);
   },
   "drag": ({ c, ws, now, expel }, msg) => {
-    if (!c.world || c.spectator) return;
-    // a live drag changes the world: build, and inspect (you can't change what you can't read: perceive.js inspects)
-    { const r = c.world.log!.rightsOf(actorIdOf(c)); if (!r.can.build || !inspects(r)) return; }
-    const q = qNorm(msg.q);
+    if (!c.world || c.spectator || (c.surface ?? "world") !== "world") return;
+    // what a drag shows is the write its release would make, so it is asked the same question: may this person make it, with
+    // every rule a write meets (wouldTake); and only what a drag can change (shared/live-edit.js showable). One value that may
+    // not be shown takes the whole sample with it, as the release's request will be refused whole
+    const live = c.world.log!.live, actor = actorIdOf(c), end = msg.end === true, pose = !Array.isArray(msg.ops);
+    const record = (id: unknown) => { const all = live.state().entities; return typeof id === "string" && Object.hasOwn(all, id) ? all[id].c : null; };
+    // a pose dragged in the view is the transform it stands for, on a thing (never @world)
+    const thing = pose && typeof msg.id === "string" && msg.id !== "@world" ? enc(msg.id) : null, at = thing && record(thing)?.transform;
+    const ops = !pose ? msg.ops : at ? [{ id: thing, comp: "transform", value: transformOf({ ...at, scale3: at.scale }, msg) }] : [];
+    const ok = ops.length > 0 && JSON.stringify(ops).length <= SAMPLE_BYTES
+      && ops.every((o: any) => isObj(o) && showable(record(o.id), o)) && wouldTake(live, actor, ops);
+    if (!ok && !end) return;
     // `end: true` is the last sample of a drag: receivers drop the claim it carried (docs/reference/WIRE.md: a live drag is a claim)
-    const scale = Array.isArray(msg.scale) && msg.scale.length === 3 && msg.scale.every((n: unknown) => typeof n === "number" && Number.isFinite(n) && Math.abs(n) >= 1e-4 && Math.abs(n) <= 1000) ? msg.scale : null;
-    c.world.broadcast({ type: "drag", id: msg.id, pos: msg.pos, yaw: msg.yaw, ...(q ? { q } : {}), ...(scale ? { scale } : {}), ...(msg.end === true ? { end: true } : {}), by: c.id }, c);
+    const last = { ...(end ? { end: true } : {}), by: c.id };
+    if (!ok || !pose) { c.world.broadcast({ type: "drag", ops: ok ? ops.map(({ id, comp, value }: any) => ({ id, comp, value })) : [], ...last }, c, { skipSlow: !end }); return; }
+    const { pos, q, scale } = ops[0].value, said = <T>(k: string, v: T) => (msg[k] !== undefined ? { [k]: v } : {});
+    c.world.broadcast({ type: "drag", id: msg.id, pos, ...(Number.isFinite(msg.yaw) ? { yaw: msg.yaw } : {}), ...(qNorm(msg.q) ? { q } : {}), ...said("scale", scale), ...last }, c, { skipSlow: !end });
   },
   "drive": ({ c, ws }, msg) => {
     if (!c.world || c.spectator || typeof msg.id !== "string") return;
@@ -347,10 +375,8 @@ export const MESSAGES: Record<string, (ctx: MsgCtx, msg: any) => void> = {
     stepRangeTrack(c, pose, now);
     gateReach(c, pose);
     const prevP = c.lastPose?.p;
-    const prevScale = clampBodyScale(c.lastPose?.scale);
-    c.lastPose = pose;
+    widening(c, () => { if (pose.anim) noteAnim(c, now); c.lastPose = pose; });
     c.world.dirty.set(c.id, pose);
-    if (clampBodyScale(pose.scale) !== prevScale) c.world.regateReaches();
     if (c.world.speechGate && (!prevP || prevP[0] !== pose.p[0] || prevP[1] !== pose.p[1] || prevP[2] !== pose.p[2])) {
       c.world.speechGate.onPoseMoved(c);
     }

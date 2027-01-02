@@ -1,12 +1,5 @@
-// A renderer draws only on demand (CONFIG.drawOnDemand): is its FIRST screenshot already warm? Thirty-two crates in a
-// real browser on a ?renderer page. Nothing is drawn while the world loads and warms (the frame loop runs, the
-// draw does not); then every frame system stops, so nothing moves, and the first snapshot (captureFrame) is compared,
-// pixel by pixel, with one taken after warm draws: five draws, each followed by the warm queue settling, so draw
-// batching and shadow casters have come up. It fails if the two differ, if the frame loop drew while idle, or if the
-// first snapshot deferred a shader link (syncgate.js: a deferred link skips its object's draw).
-//   EIDOVERSE_DIR=<library> [SFU_TEST_CHROME=<chrome>] bun bench/first-shot-warm.ts
-//   FIRST_SHOT_WEBGL=1  the WebGL2 backend, for a host whose software WebGPU loses the device on a full draw
-//   TRACE=1             echo the page's console, navigations and crashes
+// Bench: verifies first-frame parity on a ?renderer (drawOnDemand) page against post-warm draws, with zero idle draws or deferred shader links.
+// Usage: EIDOVERSE_DIR=<library> [SFU_TEST_CHROME=<chrome>] [FIRST_SHOT_WEBGL=1] [TRACE=1] bun bench/first-shot-warm.ts
 import { chromium } from "playwright";
 import { existsSync } from "node:fs";
 import { PNG } from "pngjs";
@@ -65,7 +58,7 @@ try {
   const shots = await page.evaluate(async () => {
     const { captureFrame } = await import("/lib/render/capture.js");
     const { renderWorld } = await import("/lib/render/render.js");
-    const { setSystemEnabled, frameDebug } = await import("/lib/render/frameloop.js");
+    const { setSystemEnabled, frameDebug } = await import("/lib/render/frame-loop.js");
     for (const system of frameDebug()) setSystemEnabled(system.name, false);
     const settle = async () => { for (let i = 0; i < 600 && (EW.warm().pending || EW.warm().running); i++) await new Promise((r) => setTimeout(r, 50)); };
     const g = globalThis.__syncGate, deferred0 = g?.deferred ?? 0, linked0 = g?.oneShotLinked ?? 0;

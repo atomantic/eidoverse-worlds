@@ -1,9 +1,10 @@
 import { THREE, renderer, backendName } from '../core.js';
 import { bus, tee } from '../base.js';
 import { clipFor } from '../assets.js';
-import { beginWork, enqueue } from '../render/loadwork.js';
+import { beginWork, enqueue } from '../render/load-work.js';
 import { renderAside } from '../render/render.js';
 
+const refused = new Set();
 const thumbAuth = (token) => (token ? { authorization: `Bearer ${token}` } : {});
 
 async function stampAvatarPerf(name, vrm, token, path) {
@@ -11,7 +12,7 @@ async function stampAvatarPerf(name, vrm, token, path) {
   if (!v || !vrm?.scene) return;
   const key = `ew-perf1-${name}-${v}`;
   if (localStorage.getItem(key)) return;
-  const { statsOf } = await import('../debug/perfscope.js');
+  const { statsOf } = await import('../debug/perf-scope.js');
   const s = statsOf(vrm.scene, name);
   const q = new URLSearchParams({ name, v, perf: JSON.stringify({ tris: s.tris, draws: s.draws, mats: s.mats, alpha: s.alpha, bones: s.bones, texMB: s.texMB }) });
   const r = await fetch(`/thumb?${q}`, { method: 'POST', headers: thumbAuth(token) });
@@ -19,15 +20,21 @@ async function stampAvatarPerf(name, vrm, token, path) {
   if (j?.perf === true) { localStorage.setItem(key, '1'); bus.emit('avatar-perf', { name }); }
 }
 
+function cullNothing(root) {
+  const culled = [];
+  root.traverse((o) => { if (o.frustumCulled) { culled.push(o); o.frustumCulled = false; } });
+  return () => { for (const o of culled) o.frustumCulled = true; };
+}
+
 /** @returns {Promise<boolean>} true when the server holds a portrait after this call (found, or posted); false when it skipped (#225) */
 export async function contributeThumbnail(name, vrm, token = '', { force = false, path = null } = {}) {
   try {
     if (!name) return false;
     try { await stampAvatarPerf(name, vrm, token, path); } catch (e) { console.warn('avatar perf stamp skipped', e); }
-    if (!force && localStorage.getItem(`ew-thumb2-${name}`)) return false;
+    if (!force && (refused.has(name) || localStorage.getItem(`ew-thumb3-${name}`))) return false;
     if (!force) {
       const head = await fetch(`/thumb/${encodeURIComponent(name)}.png`, { method: 'HEAD' });
-      if (head.ok) { localStorage.setItem(`ew-thumb2-${name}`, '1'); return true; }
+      if (head.ok) { localStorage.setItem(`ew-thumb3-${name}`, '1'); return true; }
     }
 
     const size = 256;
@@ -65,8 +72,8 @@ export async function contributeThumbnail(name, vrm, token = '', { force = false
           work.phase('compile');
           const prev = renderer.getRenderTarget();
           renderer.setRenderTarget(rt);
-          const compiled = renderer.compileAsync(vrm.scene, cam, sub);
-          renderer.setRenderTarget(prev);
+          const cullAgain = cullNothing(vrm.scene), compiled = renderer.compileAsync(vrm.scene, cam, sub);
+          cullAgain(); renderer.setRenderTarget(prev);
           return compiled.catch(() => {});
         }, { lane: 'gpu', priority: 0 });
       } finally { work.end(); }
@@ -97,12 +104,17 @@ export async function contributeThumbnail(name, vrm, token = '', { force = false
     cam.position.set(dist * 0.16, height * 0.56, dist);
     cam.lookAt(0, height * 0.5, 0);
 
+    // where the bones are, and what is in view, are worked out once a frame, and the world has had this frame's: without these the
+    // body is drawn where it stands in the world, or not at all
+    const cullAgain = cullNothing(vrm.scene);
+    const moveBones = () => { vrm.scene.updateMatrixWorld(true); vrm.scene.traverse((o) => o.skeleton?.update()); };
     const prevTarget = renderer.getRenderTarget();
     try {
       sub.add(vrm.scene);
       vrm.scene.position.set(0, 0, 0);
       // keep the loader's VRM0 normalization (rotation.y = π), or every VRM0 body is photographed from behind
       vrm.scene.rotation.set(0, vrm.meta?.metaVersion === '0' ? Math.PI : 0, 0);
+      moveBones();
       renderAside(sub, cam, rt);   // never through renderer.render while presenting: a parentless camera rewrites the stereo eyes (render.js)
     } finally {
       renderer.setRenderTarget(prevTarget);
@@ -116,6 +128,7 @@ export async function contributeThumbnail(name, vrm, token = '', { force = false
           home.children.splice(homeIndex, 0, vrm.scene);
         }
       }
+      moveBones(); cullAgain();
     }
 
     const buf = await renderer.readRenderTargetPixelsAsync(rt, 0, 0, size, size);
@@ -145,8 +158,8 @@ export async function contributeThumbnail(name, vrm, token = '', { force = false
     const q = new URLSearchParams({ name, height: height.toFixed(2) });
     if (force) q.set('force', '1');
     const res = await fetch(`/thumb?${q}`, { method: 'POST', body: blob, headers: thumbAuth(token) });
-    localStorage.setItem(`ew-thumb2-${name}`, '1');
-    if (!res.ok) tee(`[thumb] ${name} refused (${res.status})`);
+    if (res.ok) localStorage.setItem(`ew-thumb3-${name}`, '1');
+    else { refused.add(name); tee(`[thumb] ${name} refused (${res.status}): trying again next visit`); }
     return res.ok;
   } catch (e) {
     console.warn('thumbnail contribution skipped', e);

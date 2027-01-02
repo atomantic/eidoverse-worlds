@@ -1,5 +1,6 @@
-import { evalWholeMotion, openPose, qMul, qApply, qAxisAngle, yawOfQuat } from "../shared/motioneval.js";
-import { seatGateCore, applySeatCorrection } from "../shared/seatcore.js";
+import { evalWholeMotion, openPose, qMul, qApply, qAxisAngle, yawOfQuat } from "../shared/motion-eval.js";
+import { seatGateCore, applySeatCorrection } from "../shared/seat-core.js";
+import { quoted } from "../shared/text.js";
 
 export type EffectiveView = {
   /** The folded entity, or undefined when `id` is not a thing (a body, or unknown). */
@@ -48,7 +49,7 @@ const DEFAULT_OFFSET: [number, number, number] = [0, 0, 0];
 /** Marks a refusal on a part-riding socket, so partHint can tell the agent that retrying won't help. */
 export const PART_UNAVAILABLE = "part geometry unavailable here";
 export const partHint = (why: string) => (why.includes(PART_UNAVAILABLE)
-  ? "; asking again won't change that (this door can't place a model's parts), but a point near it will: face {x, z} or move {to: [x, z]} at coordinates beside it"
+  ? "; asking again won't change that (this server can't place a model's parts), but a point near it will: face {x, z} or move {to: [x, z]} at coordinates beside it"
   : "");
 const socketOf = (e: { comp?: Record<string, any> } | undefined) => {
   const s = e?.socket; return s && typeof s === "object" && !Array.isArray(s) ? s : undefined; };
@@ -85,7 +86,7 @@ function resolve(id: string, view: EffectiveView, nowMs: number, depth: number, 
 
   const ownSock = socketOf(e);
   if (ownSock && typeof ownSock.part === "string")
-    return { ok: false, why: `socket "${ownSock.name}" rides part "${ownSock.part}" of ${m?.to ?? "its host"} — ${PART_UNAVAILABLE}`, link: m?.to ?? id };
+    return { ok: false, why: `socket ${quoted(ownSock.name, 80)} rides part ${quoted(ownSock.part, 80)} of ${m?.to ?? "its host"} — ${PART_UNAVAILABLE}`, link: m?.to ?? id };
 
   if (m) {
     if (!m.to || m.to === id) return { ok: false, why: "malformed mount (no parent)", link: id };

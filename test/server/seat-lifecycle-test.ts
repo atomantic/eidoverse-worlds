@@ -30,7 +30,7 @@ import { fileURLToPath } from "node:url";
 import { WorldAgent } from "../../mcpl/agent.ts";
 import { SeatStore } from "../../server/seats.ts";
 import { HANDLERS } from "../../mcpl/tools.ts";
-import { foundWorlds, scratchState, startServer } from "../harness/harness.ts";
+import { createTestWorlds, scratchState, startServer } from "../harness/harness.ts";
 import { suite } from "../gate/suite.ts";
 import { until, tryUntil } from "../gate/wait.ts";
 import { helloOf } from "../../shared/protocol/hello.js";
@@ -50,7 +50,7 @@ const namedToken = "seat-lifecycle-test-bearer";
 writeFileSync(TOKENS, JSON.stringify({ [namedToken]: { id: "seatbot" } }));
 const opStore = () => new SeatStore(OPT, LIB, {}, { patchDir: PATCH });   // the operator's hand on the server's store
 // the world exists before anyone joins (joining never founds one), founded by seatbot's enrolment: it builds the crate as the owner
-foundWorlds(WORLDS, ["seatlab"], "agent:token:seatbot");
+createTestWorlds(WORLDS, ["seatlab"], "agent:token:seatbot");
 const srv = await startServer(
   { ...process.env, WORLDS_DIR: WORLDS, JOIN_TOKEN: DOOR, EIDOVERSE_DIR: LIB, ...scratchState(OPT), PATCH_DIR: PATCH, AGENT_TOKENS_PATH: TOKENS, TRUST_NAMES: "1", SKIP_OPT_SWEEP: "1" },
   SCRATCH, { from: 21000, probe: "/avatars", ms: 30_000, cwd: ROOT, tag: "server" },
@@ -92,7 +92,7 @@ try {
   });
   watcher.onmessage = (ev) => { try { const m = JSON.parse(String(ev.data)); if (m.type === "avatar-profile-updated") watcherEvents.push(m); } catch { /* not ours */ } };
   // the world dir is founded before the child starts, so only the child's own words prove the door is ours
-  const owned = await tryUntil("our child says it serves this port", () => existsSync(CHILD_LOG) && new RegExp(`sequencer on http://\\S+:${PORT}\\b`).test(readFileSync(CHILD_LOG, "utf8")), { ms: 6000 });
+  const owned = await tryUntil("our child says it serves this port", () => existsSync(CHILD_LOG) && new RegExp(`world server on http://\\S+:${PORT}\\b`).test(readFileSync(CHILD_LOG, "utf8")), { ms: 6000 });
   if (!owned || server.exitCode !== null) bail(`our child did not say it serves :${PORT} (or exited) — the listener there is not ours`);
   check("door ownership: our child logged it serves this port, and is still running", true);
 
@@ -163,7 +163,7 @@ try {
     avatar: "eidoverse/assets/vrms/claude.vrm", agentToken: namedToken });
   await ag.connect();
   // the suite's names ride as placeholders (and the crate is labelled crate1: the tools take a label as an id)
-  const { idAliases } = await import("../harness/idalias.ts"); const IDS = idAliases();
+  const { idAliases } = await import("../harness/id-alias.ts"); const IDS = idAliases();
   const areq = async (verb: string, args: any) => IDS.back(await ag!.request(verb, IDS.out(verb, args)));
   // building is door requests (the agent waits for each answer); sitting is presence (the sit tool, nothing logged)
   // the crate stands 2 m off the spawn at (0, 0), so its seats are too: a body set down beside the seat
@@ -177,7 +177,7 @@ try {
   const legacy = await seat("seat-l", "seatL", {});
   check("…and gives it a (legacy) seat", legacy?.ok === true, JSON.stringify(legacy?.refused ?? legacy));
   // the seat-profile correction applies only to a station that authors its support plane, whose body anchors at the
-  // surface (D14: station.anchor 'surface', one enum; shared/seatcore.js socketAnchor).
+  // surface (D14: station.anchor 'surface', one enum; shared/seat-core.js socketAnchor).
   // (two of them: one body per socket, and seatbot is still on seatS when probebot sits below)
   const surface = [await seat("seat-s", "seatS", { anchor: "surface" }), await seat("seat-s2", "seatS2", { anchor: "surface" })];
   check("…and two seats that author their support plane (station.anchor: surface)", surface.every((r) => r?.ok === true), JSON.stringify(surface.map((r) => r?.refused ?? r?.ok)));
@@ -249,7 +249,7 @@ try {
     const re = await fetch(`${BASE}/upload?as=avatar&name=seatprobe&token=${DOOR}`, { method: "POST", body: mutated });
     check("seatprobe bytes re-uploaded (avatar-updated fires)", re.status === 200, `${re.status}`);
     // an agent's verdict changes in two places only (mcpl/agent.ts): the avatar-updated event, which demotes it to pending
-    // at once and then refetches (shared/seatcore.js note), and the roster read of a (re-)join. So the row waits for the
+    // at once and then refetches (shared/seat-core.js note), and the roster read of a (re-)join. So the row waits for the
     // condition and checks it came from the event: the agent is on the socket it had before the upload, so no re-join ran
     // (G6-132; no wall-clock bound, #381 bot review 6)
     const sock = probeAg.ws;

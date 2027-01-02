@@ -16,7 +16,7 @@
 
 import { WorldAgent } from "../../mcpl/agent.ts";
 import { emptyState, foldEntry } from "../../tools/import-v1/fold.js";
-import { diffView } from "../../shared/viewdiff.js";
+import { diffView } from "../../shared/view-diff.js";
 import { emptyView } from "../../shared/protocol/view.js";
 import { makeReplica, wireState, snapshotVersion } from "../../shared/protocol/replica.js";
 import { agentOnDoor } from "../harness/agent-scratch.ts";
@@ -195,7 +195,7 @@ if (!EFF) {
     const part = eff("crate", view(
       { swing: { pos: [0, 0, 0] }, "swing.seat": { pos: [0, -0.83, 0], socket: { name: "seat", part: "plank" } }, crate: { pos: [0, 0, 0] } },
       { "swing.seat": { to: "swing", offset: [0, -0.83, 0] }, crate: { to: "swing.seat" } }), T0);
-    check("part socket: honestly unsupported in slice one", !part.ok && /part "plank"/.test((part as any).why), JSON.stringify(part));
+    check("part socket: honestly unsupported in slice one", !part.ok && /part «plank»/.test((part as any).why), JSON.stringify(part));
 
     const wig = eff("crate", view(
       { ufo: { pos: [0, 0, 0], motion: { type: "wiggle", t0: T0 } }, crate: { pos: [0, 0, 0] } },
@@ -274,7 +274,7 @@ const distOf = (line: string) => { const m = line.match(/:\s*([\d.]+)m\s+(\w+)\s
   await fold(a, { verb: "mount", args: { id: "crate1", to: "swing2", slot: "seat" } });
   const line = crateLine(a.look(T0));
   check("part socket: coordinate withheld, frame named", line.includes("position rides swing2 (seat)") && !/at \(/.test(line), line);
-  check("part socket: the reason is spoken", /part "plank"/.test(line), line);
+  check("part socket: the reason is spoken", /part «plank»/.test(line), line);
 
   await fold(a, { verb: "spawn", args: { id: "ufo1", lib: "models/ufo.glb", pos: [8, 0, 8], yaw: 0 } });
   await fold(a, { verb: "motion", args: { id: "ufo1", type: "wiggle", t0: T0 } });
@@ -296,7 +296,7 @@ const distOf = (line: string) => { const m = line.match(/:\s*([\d.]+)m\s+(\w+)\s
 }
 
 // another body's seat rides its presence frame as a socket id; an older client's {to: host, slot} names that host's
-// socket child of that name (shared/sockbody.js resolveSeat, one release) — and its line says where, by name
+// socket child of that name (shared/socket-body.js resolveSeat, one release) — and its line says where, by name
 {
   const a = offlineAgent();
   await fold(a, { verb: "spawn", args: { id: "swing1", lib: "models/bench.glb", pos: [10, 0, 10], yaw: 0 } });
@@ -306,7 +306,7 @@ const distOf = (line: string) => { const m = line.match(/:\s*([\d.]+)m\s+(\w+)\s
   const old = A.mounts.get("bob")?.to;
   A.notePose("cal", { p: [10, 0, 10], yaw: 0, speed: 0, clip: "sitchair", seat: { to: "swing1.seat" } }, T0);
   check("a presence seat: {to: <socket id>} as sent; the old {to: host, slot} resolves to that socket child", old === "swing1.seat" && A.mounts.get("cal")?.to === "swing1.seat", JSON.stringify([old, A.mounts.get("cal")]));
-  const pl = a.look(T0).split("\n").find((l) => l.includes("- bob:")) ?? "";
+  const pl = a.look(T0).split("\n").find((l) => l.includes("- ⟨bob⟩:")) ?? "";
   check("…and look says where they sit: the thing and its seat's name", /on swing1 \(seat\)/.test(pl), pl);
   a.close();
 }
@@ -416,7 +416,7 @@ console.log("\n━━ B2: no stale fallbacks ━━");
   await fold(a, { verb: "mount", args: { id: "tester", to: "swing2", slot: "seat" } });
   const txt = a.look(T0);
   const head = txt.split("\n")[0];
-  check("own unresolved seat: position unknown, said out loud", head.includes("position unknown") && /part "plank"/.test(head) && head.includes("seated on swing2"), head);
+  check("own unresolved seat: position unknown, said out loud", head.includes("position unknown") && /part «plank»/.test(head) && head.includes("seated on swing2"), head);
   check("no distance/bearing is measured from a ghost", !/\d+\.\d+m /.test(txt), txt.split("\n").find((l) => /\d+\.\d+m /.test(l)));
   check("resolved coordinates still print (facts survive)", txt.includes("[rock1]") && /\[rock1\][^\n]*at \(2\.0, 0\.0, 2\.0\)/.test(txt), txt);
   a.close();

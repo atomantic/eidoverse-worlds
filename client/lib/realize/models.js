@@ -1,25 +1,28 @@
 import { THREE, scene, camera } from '../core.js';
-import { applyScale, entScale } from '../../../shared/scale3.js';
-import { isMineHidden, isolatedOut } from '../edit/myview.js';
+import { applyScale, entScale, scale3 } from '../../../shared/scale3.js';
+import { isMineHidden, isolatedOut } from '../edit/my-view.js';
 import { report, bus } from '../base.js';
 import { loadGLB, retainGLB, releaseGLB, evictIdleProtos, lodRecipeReady, gpuPressure,
-  lodNegotiable, negotiationReady, keepWhenDropped } from '../assets.js';
-import { makeModelQuality, chooseTier } from '../render/lod_policy.js';
+  lodNegotiable, negotiationReady } from '../assets.js';
+import { chooseTier, PRESSURE_AT } from '../render/lod-policy.js';
+import { reportSimplified, clearSimplified } from '../ui/graphics-notice.js';
+import { settings } from '../settings.js';
 import { colliders, fitCollider, removeCollider, reindexCollider, refitCollider } from '../colliders.js';
-import { registerCaster, releaseCaster, requestLight, updateRequest, releaseLight } from '../render/lightrig.js';
-import { makeLightGizmo } from '../render/lightgizmo.js';
-import { lightOf, colliderOf } from '../../../shared/components.js';
-import { entities, bagOf, childrenOf, avatarMounts, findPart, isEditHeld } from '../world.js';
+import { registerCaster, releaseCaster, requestLight, updateRequest, releaseLight } from '../render/light-rig.js';
+import { makeLightGizmo, shapeLightGizmo, dropLightGizmo } from '../render/light-gizmo.js';
+import { lightOf, colliderOf, isMeshBag } from '../../../shared/components.js';
+import { entities, componentMapOf, drawnBagOf, childrenOf, avatarMounts, findPart, isEditHeld } from '../world.js';
 import { restChainMatrix } from '../parts.js';
 import { compKeys } from '../../../shared/protocol/view.js';
 import { encName } from '../../../shared/protocol/names.js';
 import { state, onWorldChange } from '../state.js';
 import { schedule, cancelOwner } from '../render/scheduler.js';
-import { planReconcile, bandForDistance, mountsTouching, collisionOwnedElsewhere, modelOf, offIn, readMesh, meshKeyOf, loadStatus } from './models_field.js';
+import { planReconcile, bandForDistance, mountsTouching, collisionOwnedElsewhere, modelOf, offIn, readMesh, meshKeyOf, loadStatus } from './models-field.js';
 import { prepareMaterial } from '../render/materials.js';
+import { UNDRAWN, holdFarBox } from '../render/far-boxes.js';
 import { discardObject } from '../render/discard.js';
 import { tracked, reserve, regen, untrack, release } from './lifecycle.js';
-import { stillArriving, footprintOf } from '../arrivalnear.js';
+import { stillArriving, footprintOf } from '../arrival-near.js';
 
 import { recordComponents } from '../../../shared/protocol/view.js';
 import { R_BASE, residencyRadiusFor } from '../../../shared/lod-distance.js';
@@ -27,8 +30,8 @@ import { worldPose, ancestors } from '../../../shared/hierarchy.js';
 import { MEMBERSHIP, objectInView } from '../../../shared/protocol/objects.js';
 
 const RETRY_AFTER_MS = 30_000;
-/** Is this entity's model still on its way here (arrivalnear.js stillArriving)?
- *  arrivalhold.js holds a restored body's height while one near it is. A
+/** Is this entity's model still on its way here (arrival-near.js stillArriving)?
+ *  arrival-hold.js holds a restored body's height while one near it is. A
  *  stand-in counts only while the sweep will or may load it: within its
  *  residency radius, or of a size the geom has yet to give, and not while a
  *  failed load backs off (residencySweep). */
@@ -42,7 +45,7 @@ export const modelArriving = (id) => {
 };
 /** A placed model's footprint on the ground, from the geom the server sent for
  *  its model, at its world pose as the renderer places it (worldPose: a child's
- *  record is local to its carrier); unbounded until it has (arrivalnear.js
+ *  record is local to its carrier); unbounded until it has (arrival-near.js
  *  footprintOf), and unbounded for a model with a whole-body motion, or on a
  *  carrier with one, which may have carried it anywhere from its folded pose. Read from the fold, which
  *  holds the motion before the model has loaded. */
@@ -82,23 +85,26 @@ export function boxOf(id) {
   walk(obj);
   return _bx.isEmpty() ? null : [_bx.min.toArray(), _bx.max.toArray()];
 }
+/** A model's box, {size, center}, as the server measured it; null before it has. */
+export const modelSize = (lib) => libGeom.get(lib)?.bbox ?? null;
 function libBox(lib) { const b = libGeom.get(lib)?.bbox; if (!b?.size) return null; const c = b.center ?? [0, b.size[1] / 2, 0]; return [[0, 1, 2].map((i) => c[i] - b.size[i] / 2), [0, 1, 2].map((i) => c[i] + b.size[i] / 2)]; }
 let geomLanded = false;
 let _phGeo = null;
-let _phMat = null;
 
-function makePlaceholder(id, ent, g) {
+function makePlaceholder(id, ent, g, { visible = entDist(ent) > residencyRadius(ent) } = {}) {
   _phGeo ??= new THREE.BoxGeometry(1, 1, 1);
-  _phMat ??= new THREE.MeshBasicNodeMaterial({ color: 0x8a9099, transparent: true, opacity: 0.22, depthWrite: false });
   const grp = new THREE.Group();
-  const mesh = new THREE.Mesh(_phGeo, _phMat);
+  const mesh = new THREE.Mesh(_phGeo, UNDRAWN);
   mesh.scale.set(Math.max(g.bbox.size?.[0] ?? 0.5, 0.05), Math.max(g.bbox.size?.[1] ?? 0.5, 0.05), Math.max(g.bbox.size?.[2] ?? 0.5, 0.05));
   mesh.position.set(...(g.bbox.center ?? [0, 0, 0]));
+  mesh.updateMatrix(); mesh.matrixAutoUpdate = false; mesh.frustumCulled = false;   // never drawn itself, so nothing to work out for it each frame
   mesh.castShadow = mesh.receiveShadow = false;
+  mesh.visible = visible;
   mesh.userData.noWet = true;
   mesh.userData.noCloudShadow = true;
+  mesh.userData.noMaterialOverride = true;   // boxOfStandIn knows it by what it wears
   grp.add(mesh);
-  keepWhenDropped(grp, '@standin');
+  holdFarBox(mesh);
   grp.userData.entityId = id;
   grp.userData.placeholder = true;
   grp.userData.noCamCollide = true;
@@ -122,6 +128,8 @@ function maybePlaceholder(id) {
   syncCompLight(id);
   bus.emit('entity', { id, kind: 'placeholder' });
 }
+
+const boxOfStandIn = (grp) => grp.children.find((c) => c.material === UNDRAWN);
 
 const isPlaceholder = (obj) => Boolean(obj?.userData?.placeholder);
 
@@ -168,9 +176,8 @@ function scheduleLoad(id, ent, gen, tier = null) {
   t0.phase = 'queued';
   t0.loading = true;
   schedule({
-    key: `entity:${id}`, owner: `entity:${id}`, lane: 'net',
-    priority: () => bandForDistance(camWorld().distanceTo(
-      _v.set(...(state.st.entities[id]?.pos ?? [0, 0, 0])))),
+    key: `entity:${id}`, owner: `entity:${id}`,
+    priority: () => bandForDistance(camWorld().distanceTo(foldWorldPos(state.st.entities[id], _v))),
     run: async (signal) => {
       if (signal.aborted || tracked.get(id)?.gen !== gen) return;
       t0.phase = 'loading';
@@ -178,7 +185,7 @@ function scheduleLoad(id, ent, gen, tier = null) {
       await negotiationReady;
       if (signal.aborted) return;
       const want = tier ?? tierFor(ent, null);
-      const obj = await loadGLB(ent.model, { tier: want });
+      const obj = await loadGLB(ent.model, { tier: want, beforeCompile: (o) => bus.emit('before-compile', { id, obj: o }) });
       const cur = state.st.entities[id];
       const t = tracked.get(id);
       if (t?.gen === gen) t.loading = false;
@@ -216,6 +223,7 @@ function scheduleLoad(id, ent, gen, tier = null) {
     if (e?.name === 'AbortError') return;
     t.failedAt = Date.now();
     t.error = 'Could not load this object. Check your connection or try again.';
+    const stand = entities.get(id); if (isPlaceholder(stand)) boxOfStandIn(stand).visible = t.inRange === false;
     bus.emit('materialization', { id });
     report(`realize spawn ${id}`, e);
   });
@@ -230,18 +238,19 @@ function teardownRealized(id, obj, phase) {
   discardObject(obj);
 }
 
+/** What rides `id` stands in the scene, where it is now, until execMount hangs it on the object that takes id's place. */
+function unhangCargo(id) {
+  const cargo = [...(sceneChildren.get(id) ?? [])].filter((k) => entities.get(k)?.userData.mountedTo === id && entities.get(k).parent);
+  for (const k of cargo) { const o = entities.get(k); scene.attach(o); delete o.userData.mountRel; }
+  return cargo;
+}
+
 function realizeModel(id, cur, obj) {
   const stand = entities.get(id);
+  let at = null;   // a riding thing's own place in the world: its new object stands there until the tail mounts it
   if (stand && (isPlaceholder(stand) || stand.userData?.lib)) {
-    const kids = sceneChildren.get(id);
-    if (kids) for (const cid of [...kids]) {
-      const cobj = entities.get(cid);
-      if (cobj?.userData?.mountedTo === id && cobj.parent) {
-        scene.attach(cobj);
-        delete cobj.userData.mountRel;
-      }
-    }
-    if (stand.userData.mountedTo) indexSceneMount(id, null);
+    unhangCargo(id);
+    if (stand.userData.mountedTo) { stand.updateWorldMatrix(true, false); at = stand.matrixWorld.clone(); indexSceneMount(id, null); }
     if (!isPlaceholder(stand)) teardownRealized(id, stand, 'swap');
     (stand.parent ?? scene).remove(stand);
     if (isPlaceholder(stand)) discardObject(stand);
@@ -254,7 +263,8 @@ function realizeModel(id, cur, obj) {
   obj.position.set(...(cur.pos ?? [0, 0, 0]));
   orientObj(obj, cur);
   if (sc) applyScale(obj, sc);
-  obj.userData.base = restOf(obj, cur);
+  if (at) at.decompose(obj.position, obj.quaternion, obj.scale);
+  obj.userData.base = restOf(obj, at ? null : cur);
   entities.set(id, obj);
   scene.add(obj);
   syncParts(id);
@@ -286,7 +296,7 @@ function runPromoteTail(id, obj) {
   const cur = state.st.entities[id];
   if (!cur) return;
   registerCaster(id, obj);
-  if (obj.userData.tier !== 'lod' && !collisionOwnedElsewhere(cur, obj.userData.mountedTo)) {
+  if (obj.userData.tier !== 'lod' && !collisionOwnedElsewhere(cur, ownedByRoot(id, obj))) {
     fitCollider(id, obj, {
       collide: colliderOf(cur), scale: cur.scale || 1,
       lib: shareableLib(id, cur), localFrame: true,
@@ -335,13 +345,18 @@ const create = (id, ent) => (modelOf(ent) ? createModel(id, ent) : createHost(id
 function meshGeometry({ shape, size: [x, y, z] }) {
   const r = x / 2;
   switch (shape) {
-    case 'sphere': return new THREE.SphereGeometry(r, 32, 16).translate(0, r, 0);
+    // Godot's SphereMesh defaults (radial_segments 64, rings 32): at 32 × 16 a metal ball's grazing highlight ran along a
+    // flat facet strip of the silhouette and glittered as the camera moved
+    case 'sphere': return new THREE.SphereGeometry(r, 64, 32).translate(0, r, 0);
     case 'cylinder': return new THREE.CylinderGeometry(r, r, y, 32).translate(0, y / 2, 0);
     case 'capsule': return new THREE.CapsuleGeometry(r, Math.max(0, y - 2 * r), 8, 16).translate(0, y / 2, 0);
     case 'plane': return new THREE.PlaneGeometry(x, z).rotateX(-Math.PI / 2);
     default: return new THREE.BoxGeometry(x, y, z).translate(0, y / 2, 0);
   }
 }
+let drawWhenMade = (_mesh) => {};
+/** What keeps a new part out of the picture until its shaders are made (main.js: render/shader-prewarm.js drawWhenMade). */
+export function setPartGate(fn) { drawWhenMade = fn; }
 function meshMaterial(shape) {
   const mat = new THREE.MeshStandardNodeMaterial({ color: 0x9a9a9a, roughness: 0.8, metalness: 0, ...(shape === 'plane' ? { side: THREE.DoubleSide } : {}) });
   mat.name = 'surface';
@@ -367,7 +382,7 @@ function syncParts(id) {
     part.castShadow = part.receiveShadow = true;
     part.userData = { meshPart: true, meshShape: m.shape, meshSize: m.size, key };
     prepareMaterial(part.material, part);
-    meshParts.set(id, part); changed = true;
+    meshParts.set(id, part); changed = true; drawWhenMade(part);
   } else if (m && part.userData.key !== key) { setMeshShape(part, m); part.userData.key = key; changed = true; }
   if (part && part.parent !== obj) obj.add(part);
   if (ent.socket && typeof ent.socket === 'object' && !Array.isArray(ent.socket)) obj.userData.socket = true; else delete obj.userData.socket;
@@ -379,7 +394,7 @@ function partsChanged(id, obj, ent) {
   if (isPlaceholder(obj) || obj.userData.tier === 'lod' || promoteTail.has(id)) return;
   refitThingOf(id);
   if (obj.userData.empty) { fitThing(id); releaseCaster(id); return; }
-  if (!collisionOwnedElsewhere(ent, obj.userData.mountedTo)) fitCollider(id, obj, { collide: colliderOf(ent), scale: ent.scale || 1, localFrame: true });
+  if (!collisionOwnedElsewhere(ent, ownedByRoot(id, obj))) fitCollider(id, obj, { collide: colliderOf(ent), scale: ent.scale || 1, localFrame: true });
   registerCaster(id, obj);
   bus.emit('entity', { id, kind: 'place' });
 }
@@ -387,11 +402,12 @@ function partsChanged(id, obj, ent) {
 // its collider is fitted over its subtree, and refitted when a part mounts, leaves or reshapes. An empty with no parts
 // has none. userData.part is set at mount and when an object-root comes or goes (rootChanged).
 const isPartNow = (id) => objectInView(state.st.entities, String(id)) !== String(id);
+export const ownedByRoot = (id, obj) => obj?.userData?.part === true && !state.st.entities[objectInView(state.st.entities, String(id))]?.structure;
 const hasParts = (id) => [...(sceneChildren.get(id) ?? [])].some((cid) => entities.get(cid)?.userData?.part === true);
 function fitThing(id) {
   const ent = state.st.entities[id], obj = entities.get(id);
   if (!ent || !obj || isPlaceholder(obj) || obj.userData.tier === 'lod' || promoteTail.has(id)) return;
-  if (collisionOwnedElsewhere(ent, obj.userData.mountedTo) || (obj.userData.empty && !hasParts(id))) { if (colliders.has(id)) removeCollider(id); return; }
+  if (collisionOwnedElsewhere(ent, ownedByRoot(id, obj)) || (obj.userData.empty && !hasParts(id))) { if (colliders.has(id)) removeCollider(id); return; }
   obj.updateMatrixWorld(true);   // its parts as they stand now (a rescale or a move may not have been drawn yet)
   fitCollider(id, obj, { collide: colliderOf(ent), scale: ent.scale || 1, localFrame: true });
   bus.emit('entity', { id, kind: 'place' });
@@ -401,7 +417,8 @@ function rootChanged(id, n = 0) {
   if (n > 64) return;
   const obj = entities.get(id); if (obj && obj.userData.mountedTo != null) { if (isPartNow(id)) obj.userData.part = true; else delete obj.userData.part; }
   for (const cid of sceneChildren.get(id) ?? []) rootChanged(cid, n + 1);
-  if (n === 0) { fitThing(id); const up = obj?.userData.mountedTo; if (up != null) refitThingOf(id, up); }
+  fitThing(id);
+  if (n === 0) { const up = obj?.userData.mountedTo; if (up != null) refitThingOf(id, up); }
 }
 /** The one path when a part changes (mounts, leaves, reshapes, rescales, is retired): its object refits. `up` is what
  *  it hangs under (its object is that one's), for a part already gone from the fold. */
@@ -410,27 +427,20 @@ function refitThingOf(id, up = null) {
   const t = objectInView(state.st.entities, id); if (t !== id) fitThing(t);
 }
 
-/** The Inspector's live preview of a mesh card scrub: the geometry as the field reads now, before release. The fold's
- *  echo (syncParts, keyed) settles it. */
-export function previewMesh(id, m) {
-  const part = meshParts.get(id); const r = readMesh(m); if (!part || !r) return false;
-  setMeshShape(part, r); part.userData.key = null;
-  return true;
-}
-
 // An Empty is invisible, so in edit mode it wears a small pickable wireframe marker (edit/build.js walks up to
 // entityId). Attached only while editing, not hidden: three's raycaster ignores `visible`.
 let editing = false;
 let _emGeo = null;
-let _emMat = null;
-function syncMarker(id) { const g = entities.get(id); if (g && tracked.get(id)?.kind === 'host') setEmptyMarker(g, editing && g.userData.empty === true && !g.userData.socket); }
+let _emMat = null, _emMatPicked = null;
+function syncMarker(id) { const g = entities.get(id); if (g && tracked.get(id)?.kind === 'host') setEmptyMarker(g, editing && g.userData.empty === true && !g.userData.pictured && !g.userData.socket && !compLights.has(id)); }
+const markerOf = (g) => g?.children.find((c) => c.userData?.emptyMarker);
 function setEmptyMarker(g, on) {
-  const cur = g.children.find((c) => c.userData?.emptyMarker);
+  const cur = markerOf(g);
   if (on && !cur) {
     _emGeo ??= new THREE.OctahedronGeometry(0.18);
-    _emMat ??= new THREE.MeshBasicNodeMaterial({ color: 0x66ccff, wireframe: true, transparent: true, opacity: 0.9, depthTest: false });
+    _emMat ??= new THREE.MeshBasicNodeMaterial({ color: 0x66ccff, wireframe: true, transparent: true, opacity: 0.9, depthTest: false }); _emMatPicked ??= new THREE.MeshBasicNodeMaterial({ color: 0x8fe8c8, wireframe: true, depthTest: false, transparent: true });
     const m = new THREE.Mesh(_emGeo, _emMat);
-    m.userData = { emptyMarker: true, perfscopeIgnore: true, noCamCollide: true, noWet: true, noCloudShadow: true };
+    m.userData = { emptyMarker: true, looks: [_emMat, _emMatPicked], perfscopeIgnore: true, noCamCollide: true, noWet: true, noCloudShadow: true };
     m.castShadow = m.receiveShadow = false;
     m.renderOrder = 999;
     g.add(m);
@@ -443,59 +453,71 @@ function dropCompLight(id) {
   const cl = compLights.get(id);
   if (!cl) return;
   releaseLight(cl.key);
-  if (cl.gizmo) { cl.gizmo.parent?.remove(cl.gizmo); cl.gizmo.geometry?.dispose?.(); cl.gizmo.material?.dispose?.(); }
-  compLights.delete(id);
+  if (cl.gizmo) dropLightGizmo(cl.gizmo);
+  compLights.delete(id); syncMarker(id);
 }
 
 
 /** The rig request for a light component: on its realized host, or (no host yet) parked at the fold's world pose
  *  (a child's own pos is its parent's frame), with its q for a spot. */
 export const lightSpec = (id, ent, L, host) => { const w = host ? null : worldPose(state.st.entities, id); return {
-  color: L.color, intensity: L.intensity, range: L.range, decay: L.decay, keep: L.important, dayAware: L.daytime !== 'full',
+  color: L.color, intensity: L.intensity, range: L.range, decay: L.decay, keep: L.important, shadows: L.shadows === true, dayAware: L.daytime !== 'full', bakeMode: L.bakeMode, size: L.size ?? 0, cookie: L.cookie ?? null,
   spot: L.kind === 'spot' ? { angle: L.angle, inner: L.inner } : null,
-  obj: host, pos: host ? null : [...(w?.pos ?? ent.pos ?? [0, 0, 0])], q: host ? null : (w?.q ?? null),
+  obj: host, scale: !host && ent.model == null && !isMeshBag(ent.mesh) ? scale3(entScale(ent)) : null, pos: host ? null : [...(w?.pos ?? ent.pos ?? [0, 0, 0])], q: host ? null : (w?.q ?? null),
 }; };
 const resyncParkedUnder = (id) => { for (const lid of compLights.keys()) if (!entities.has(lid) && (lid === id || ancestors(state.st.entities, lid).includes(id))) syncCompLight(lid); };
-/** A light card's drag, before release: the realized light takes the dragged brightness or range; the fold's value
- *  comes back with the commit (syncCompLight) or the card's restore. */
-export function previewLight(id, patch) {
-  const cl = compLights.get(id), ent = state.st.entities[id], L = ent ? lightOf(ent) : null;
-  if (!cl || !L) return false;
-  updateRequest(cl.key, { ...lightSpec(id, ent, L, entities.get(id) ?? null), ...patch }); return true;
-}
 function syncCompLight(id) {
   const ent = state.st.entities[id];
   const L = ent ? lightOf(ent) : null;
   if (!L || offIn(state.st.entities, id)) { dropCompLight(id); return; }
-  if (L.kind === 'directional') { dropCompLight(id); return; }
   const host = entities.get(id) ?? null;
-  const spec = lightSpec(id, ent, L, host);
   let cl = compLights.get(id);
-  if (!cl) {
-    cl = { key: `complight:${id}` };
-    compLights.set(id, cl);
-    requestLight(cl.key, { ...spec, authored: true, owner: null });
-  } else updateRequest(cl.key, spec);
-  const wantGizmo = !!host?.userData?.empty;
-  if (wantGizmo && cl.gizmo?.parent !== host) {
-    if (!cl.gizmo) cl.gizmo = makeLightGizmo(L.color);
-    host.add(cl.gizmo);
-  } else if (!wantGizmo && cl.gizmo) {
-    cl.gizmo.parent?.remove(cl.gizmo); cl.gizmo.geometry?.dispose?.(); cl.gizmo.material?.dispose?.();
-    delete cl.gizmo;
+  if (L.kind === 'directional') {   // the sun is render/active-sun.js's (shared/zone.js lookOf); here only its gizmo, no rig slot
+    if (!cl) { cl = { key: `complight:${id}` }; compLights.set(id, cl); } else releaseLight(cl.key);
+  } else {
+    const spec = lightSpec(id, ent, L, host);
+    if (!cl) {
+      cl = { key: `complight:${id}` };
+      compLights.set(id, cl);
+      requestLight(cl.key, { ...spec, authored: true, owner: null });
+    } else if (cl.dir) requestLight(cl.key, { ...spec, authored: true, owner: null });
+    else updateRequest(cl.key, spec);
   }
-  cl.gizmo?.material?.color?.set?.(L.color);
+  cl.dir = L.kind === 'directional';
+  syncGizmo(id); syncMarker(id);
 }
+/** A light's shape, seen only while `editing`, as Godot's and Unity's (removed, not hidden: a raycast ignores `visible`): on a
+ *  bare light always, on a thing with a model while it is selected. A selected one shows how far it reaches. */
+let selectedLights = new Set();
+function syncGizmo(id) {
+  const cl = compLights.get(id), host = entities.get(id), ent = state.st.entities[id], L = ent && lightOf(ent), selected = selectedLights.has(id);
+  if (!cl) return;
+  if (!(editing && L && host && (host.userData?.empty || selected))) { if (cl.gizmo) { dropLightGizmo(cl.gizmo); delete cl.gizmo; } return; }
+  cl.gizmo ??= makeLightGizmo(L.color);
+  if (cl.gizmo.parent !== host) host.add(cl.gizmo);
+  shapeLightGizmo(cl.gizmo, L, selected);
+}
+bus.on('selection', (s) => { const was = selectedLights; selectedLights = new Set(s?.ids ?? []); for (const id of new Set([...was, ...selectedLights])) if (compLights.has(id)) syncGizmo(id); });
 
 function applyColliderPref(id) {
   const ent = state.st.entities[id], obj = entities.get(id);
-  if (collisionOwnedElsewhere(ent, obj?.userData?.mountedTo)) { if (colliders.has(id)) removeCollider(id); return; }
+  if (collisionOwnedElsewhere(ent, ownedByRoot(id, obj))) { if (colliders.has(id)) removeCollider(id); return; }
   if (!colliders.has(id) && obj?.userData?.empty && hasParts(id)) { fitThing(id); return; }
   if (!colliders.has(id) && obj && !isPlaceholder(obj) && obj.userData.tier !== 'lod' && !obj.userData.empty) { fitCollider(id, obj, { collide: colliderOf(ent), scale: ent.scale || 1, localFrame: true }); bus.emit('entity', { id, kind: 'place' }); return; }
   const e = colliders.get(id);
   if (!e) return;
   e.pref = colliderOf(state.st.entities[id]);
   refitCollider(id);
+}
+
+function reindexMounted(id, depth = 0) {
+  if (depth > 32) return;
+  const kids = sceneChildren.get(id);
+  if (!kids) return;
+  for (const cid of kids) {
+    if (colliders.has(cid)) reindexCollider(cid);
+    reindexMounted(cid, depth + 1);
+  }
 }
 
 function refreshModel(id, ent) {
@@ -507,7 +529,8 @@ function refreshModel(id, ent) {
     if (ent.scale != null) applyScale(obj, entScale(ent));
     obj.userData.base = restOf(obj, ent);
   }
-  if (!isPlaceholder(obj) && obj.userData.tier !== 'lod') refitCollider(id);
+  if (!isPlaceholder(obj) && obj.userData.tier !== 'lod' && colliders.has(id)) refitCollider(id);
+  else reindexMounted(id);
   if (obj.userData.part) refitThingOf(id);   // a part moved or rescaled inside its object
   bus.emit('entity', { id, kind: 'place' });
 }
@@ -554,21 +577,21 @@ function retire(id) {
 
 function emitCompBag(id) {
   syncCompLight(id);
-  const bag = bagOf(id);
+  const bag = drawnBagOf(id);
   if (bag) for (const type of compKeys(bag)) bus.emit('comp', { id, type, data: bag[type] });
 }
 
 /** comp {type:'hidden', data:true} = not drawn, still there (the collider, the mounts, the log all stand). */
 export function applyHidden(id) {
   const obj = entities.get(id);
-  if (obj) obj.visible = bagOf(id)?.hidden !== true && !isMineHidden(id) && !isolatedOut(id);
+  if (obj) obj.visible = componentMapOf(id)?.hidden !== true && !isMineHidden(id) && !isolatedOut(id);
   else if (standIns.has(id)) placeStandIn(id);
 }
 bus.on('myview', ({ id }) => applyHidden(id));
 
 function onComp(id, type) {
   if (type === 'disabled') { reconcileSubtree(id); bus.emit('disabled-changed', { id }); return; }
-  const data = bagOf(id)?.[encName(type)] ?? null;
+  const data = drawnBagOf(id)?.[encName(type)] ?? null;
   if (type === 'motion' && data == null) restAtBase(id);
   if (type === 'hidden') applyHidden(id);
   if (type === 'light') syncCompLight(id);
@@ -585,7 +608,8 @@ function restAtBase(id) {
   if (!obj || !base) return;
   obj.position.set(...base.pos);
   orientObj(obj, base);
-  reindexCollider(id);
+  if (colliders.has(id)) reindexCollider(id);
+  else reindexMounted(id);
 }
 
 function execMount(id) {
@@ -624,7 +648,9 @@ function execMount(id) {
   child.userData.mountRel = relKey;
   if (isPartNow(id)) child.userData.part = true; else delete child.userData.part;
   indexSceneMount(id, rel.to);
-  removeCollider(id);
+  if (collisionOwnedElsewhere(ent, ownedByRoot(id, child))) { removeCollider(id); reindexMounted(id); }
+  else if (colliders.has(id)) reindexCollider(id);
+  else { fitThing(id); reindexMounted(id); }
   if (left) refitThingOf(id, left);
   if (child.userData.part) refitThingOf(id);
   bus.emit('mount', { id, to: rel.to });
@@ -658,7 +684,8 @@ function placeStandIn(cid) {
   const g = standIns.get(cid); if (!g) return;
   const w = worldPose(state.st.entities, cid); if (!w) return;
   g.position.set(...w.pos); g.quaternion.set(...w.q); applyScale(g, w.scale ?? 1);
-  g.visible = bagOf(cid)?.hidden !== true && !isMineHidden(cid) && !isolatedOut(cid);
+  g.visible = componentMapOf(cid)?.hidden !== true && !isMineHidden(cid) && !isolatedOut(cid);
+  reindexMounted(cid);
 }
 function pruneStandIn(cid) {
   const g = standIns.get(cid);
@@ -686,6 +713,7 @@ function execDismount(id, ent) {
     applyScale(obj, entScale(ent) ?? 1);
     obj.userData.base = restOf(obj, ent);
     fitThing(id);   // an object by itself now (an empty with parts collides as them)
+    reindexMounted(id);
     pruneStandIn(was);
   }
   bus.emit('mount', { id, to: null });
@@ -693,20 +721,23 @@ function execDismount(id, ent) {
 
 let lodRecipe = null;
 lodRecipeReady.then((r) => { lodRecipe = r; }).catch(() => {});
-export const modelQuality = makeModelQuality(globalThis.localStorage);
+// Once short of memory, short for the visit: what eased it is the simpler models, so easing off would load the full ones
+// again, run short again, and never stop.
+let short = false;
+function memoryPressure(quality) {
+  short ||= gpuPressure() >= PRESSURE_AT;
+  if (short && lodRecipe && quality === 'balanced') reportSimplified('memory', { what: 'distant objects', why: 'this device is short on graphics memory' });
+  else clearSimplified('memory');
+  return short ? PRESSURE_AT : 0;
+}
 function tierFor(ent, current = null) {
-  return chooseTier({ dist: entDist(ent), radius: residencyRadius(ent), quality: modelQuality.quality,
-    recipe: lodNegotiable(ent?.model) ? lodRecipe : null, pressure: gpuPressure(), shed: modelQuality.shed, current, scale: ent?.scale ?? 1 });
+  const quality = settings.effective('models.detail');
+  return chooseTier({ dist: entDist(ent), radius: residencyRadius(ent), quality,
+    recipe: lodNegotiable(ent?.model) ? lodRecipe : null, pressure: memoryPressure(quality), current, scale: ent?.scale ?? 1 });
 }
-/** The models⚙ row (edit/skypanel.js binds it): set the resident's dial, and say whether a reduced tier can be asked
- *  from this browser at all. Out of the DOM so test/client/lod-client-test.ts gates it. */
-export function dialModelQuality(v) {
-  const q = modelQuality.setQuality(v);
-  return lodNegotiable('eidoverse/assets/models/any.glb')
-    ? `models: ${q} (yours only)`
-    : `models: ${q} (yours only) — reduced tiers cannot be asked from this browser; everything stays full detail`;
-}
-const canRetier = (id, ent) => canDemote(id, ent);
+
+/** May a stand-in box take its place? It has no named nodes, so what sits on a part keeps the model. */
+const canDemote = (id, ent) => canRetier(id, ent) && !childrenOf(id).some((k) => typeof state.st.entities[k]?.socket?.part === 'string');
 
 const R_HYST = 20;
 const DIAG_DEFAULT = 12;
@@ -746,13 +777,13 @@ function entDist(ent) {
   return d;
 }
 
-function canDemote(id, ent) {
-  if (!ent || !modelOf(ent) || ent.parent) return false;
+/** May its model be swapped for another level's now? What rides it is hung on the new one, and what it rides keeps it. */
+function canRetier(id, ent) {
+  if (!ent || !modelOf(ent)) return false;
   const obj = entities.get(id);
   if (!obj || isPlaceholder(obj) || isEditHeld(id)) return false;
   if (!libGeom.get(ent.model)?.bbox) return false;
   const kids = childrenOf(id);
-  for (const k of kids) { const sk = state.st.entities[k]?.socket; if (!sk || typeof sk.part === 'string' || childrenOf(k).length) return false; }
   for (const rel of avatarMounts.values()) if (rel.to === id || kids.includes(rel.to)) return false;
   const bag = recordComponents(state.st.entities[id]);
   if (bag) {
@@ -765,18 +796,18 @@ function canDemote(id, ent) {
 function demote(id) {
   const ent = state.st.entities[id];
   const obj = entities.get(id);
-  const socks = [...(sceneChildren.get(id) ?? [])].filter((k) => entities.get(k)?.userData?.socket);
-  for (const k of socks) { const so = entities.get(k); scene.attach(so); delete so.userData.mountRel; }
+  const cargo = unhangCargo(id);
   teardownRealized(id, obj, 'demote');
   (obj.parent ?? scene).remove(obj);
-  const grp = makePlaceholder(id, ent, libGeom.get(ent.model));
+  const grp = makePlaceholder(id, ent, libGeom.get(ent.model), { visible: true });
   entities.set(id, grp);
   scene.add(grp);
+  if (ent.parent) execMount(id);
   syncParts(id);
   applyHidden(id);
   syncCompLight(id);
   resStats.demotes++;
-  for (const k of socks) execMount(k);
+  for (const k of cargo) execMount(k);
   bus.emit('entity', { id, kind: 'demote' });
 }
 
@@ -799,6 +830,7 @@ export function residencySweep() {
       bus.emit('materialization', { id });
     }
     t.inRange = inRange;
+    if (isPlaceholder(obj) && !inRange) boxOfStandIn(obj).visible = true;   // stays drawn when it comes into range, until its model lands or fails
     if (obj && !isPlaceholder(obj) && d > R + R_HYST) {
       if (canDemote(id, ent)) demote(id);
     } else if (obj && !isPlaceholder(obj) && !t.loading && obj.userData.lib) {
@@ -848,7 +880,7 @@ export const residencyDebug = () => {
     if (obj?.userData?.tier === 'lod') lod++;
     if (obj?.userData?.tierAsked === 'lod') lodAsked++;
   }
-  return { real, standins, loading, waiting, lod, lodAsked, quality: modelQuality.quality, recipe: lodRecipe, ...resStats, rBase: R_BASE, rHyst: R_HYST };
+  return { real, standins, loading, waiting, lod, lodAsked, quality: settings.effective('models.detail'), recipe: lodRecipe, ...resStats, rBase: R_BASE, rHyst: R_HYST };
 };
 
 function reconcileSubtree(id) {
@@ -931,14 +963,15 @@ export function initModelsRealizer() {
     const obj = entities.get(id); if (!obj || !obj.parent || obj.parent.isScene) return;
     scene.attach(obj); delete obj.userData.mountedTo; delete obj.userData.mountRel; indexSceneMount(id, null);
   });
+  bus.on('pictured', syncMarker);
   bus.on('build-mode', (on) => {
     editing = !!on;
     for (const id of tracked.keys()) syncMarker(id);
+    for (const id of [...compLights.keys()]) syncGizmo(id);
   });
   bus.on('pose-revert', ({ id, only = null }) => {
     const ent = state.st.entities[id]; const obj = entities.get(id);
     if (!ent || !obj) return;
-    if (meshParts.has(id) && (!only || only.includes('mesh'))) { meshParts.get(id).userData.key = null; syncParts(id); }
     if (only && only.every((k) => k === 'mesh')) return;
     if (obj.userData.mountedTo && ent.parent) {
       if (typeof ent?.socket?.part === 'string') { delete obj.userData.mountRel; execMount(id); bus.emit('entity', { id, kind: 'place' }); return; }

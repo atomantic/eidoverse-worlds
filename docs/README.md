@@ -12,11 +12,12 @@ The page [TERMS](TERMS.md) gives the name of each part, and the older names that
 
 ## Guides — using a world
 
-[BUILDING](guide/BUILDING.md) · [SCRIPTS](guide/SCRIPTS.md) · [MODDING-UI](guide/MODDING-UI.md) · [BODY-STATE](guide/BODY-STATE.md) · [SHADERS](guide/SHADERS.md) · [INSTANCES](guide/INSTANCES.md)
+[BUILDING](guide/BUILDING.md) · [LOOK](guide/LOOK.md) · [SCRIPTS](guide/SCRIPTS.md) · [MODDING-UI](guide/MODDING-UI.md) · [BODY-STATE](guide/BODY-STATE.md) · [SHADERS](guide/SHADERS.md) · [INSTANCES](guide/INSTANCES.md) ·
+[hear-a-change](examples/hear-a-change.ts) (a program that hears a lamp change)
 
 ## Operator — running a server
 
-[RUNNING-A-SERVER](operator/RUNNING-A-SERVER.md) · [TRANSLATING-OLD-WORLDS](operator/TRANSLATING-OLD-WORLDS.md) · [KTX2-ENCODER](operator/KTX2-ENCODER.md) ·
+[RUNNING-A-SERVER](operator/RUNNING-A-SERVER.md) · [OPENING-TO-STRANGERS](operator/OPENING-TO-STRANGERS.md) (before people you don't know come in) · [TRANSLATING-OLD-WORLDS](operator/TRANSLATING-OLD-WORLDS.md) · [KTX2-ENCODER](operator/KTX2-ENCODER.md) ·
 [NATIVE-LOGIN](operator/NATIVE-LOGIN.md) · [REMOTE-SCREENSHOTS](operator/REMOTE-SCREENSHOTS.md) · [SFU-OPERATOR](operator/SFU-OPERATOR.md) ·
 [LIVE-EVENT-RUNBOOK](operator/LIVE-EVENT-RUNBOOK.md)
 
@@ -35,7 +36,7 @@ The page [TERMS](TERMS.md) gives the name of each part, and the older names that
 [DESIGN](../DESIGN.md) (why the built system is shaped as it is) · [ROADMAP](design/ROADMAP.md) (what DESIGN's ideas still need) · [PHYSICS-DIRECTION](design/PHYSICS-DIRECTION.md) · [AVATAR-DIRECTION](design/AVATAR-DIRECTION.md) ·
 [NON-HUMANOID-BODY-CONTRACT](design/NON-HUMANOID-BODY-CONTRACT.md) ·
 [SCHOOLS](design/SCHOOLS.md) · [RENDERER-SEAM](design/RENDERER-SEAM.md) · [LOCAL-INFERENCE-STACK](design/LOCAL-INFERENCE-STACK.md) · [SFU-SPEC](design/SFU-SPEC.md) ·
-[AWARENESS-ROADMAP](design/AWARENESS-ROADMAP.md) · [OVERHAUL-CHARTER](design/OVERHAUL-CHARTER.md)
+[AWARENESS-ROADMAP](design/AWARENESS-ROADMAP.md) · [OVERHAUL-CHARTER](design/OVERHAUL-CHARTER.md) · [STORED-GI-BAKE](design/STORED-GI-BAKE.md) · [REFLEX-DECISIONS](design/REFLEX-DECISIONS.md)
 
 ## Decisions — dated records, superseded rather than edited
 
@@ -57,6 +58,6 @@ The page [TERMS](TERMS.md) gives the name of each part, and the older names that
 ## Local READMEs
 
 [shared](../shared/README.md) · [defs](../defs/README.md) · [patched](../patched/README.md) ·
-[import-v1](../tools/import-v1/README.md) · [water](../tools/water/README.md) · [seatlab](../bench/seatlab/README.md) ·
+[import-v1](../tools/import-v1/README.md) · [water](../tools/water/README.md) · [seatlab](../bench/seat-lab/README.md) ·
 [projector](../deploy/projector/README.md) · [client](../client/README.md) · [mcpl](../mcpl/README.md) · [test](../test/README.md) ·
 [test fixtures](../test/fixtures/README.md) · [v1-worlds fixtures](../test/fixtures/v1-worlds/README.md) · [replay fixtures](../spec/fixtures/replay/README.md)

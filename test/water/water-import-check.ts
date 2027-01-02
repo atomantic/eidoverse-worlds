@@ -12,7 +12,7 @@ import { ENGINE, scratch } from "../gate/common.ts";
 import { readLogBytes, appendDurable, putBlobFile } from "../../server/durable.ts";
 import { custodyAt, modLogAt } from "../../server/custody.ts";
 import { labClock, pinned } from "../gate/clock.ts";
-import { LAB_CATALOGUE, MODELS as LAB_MODELS } from "../harness/labmodels.js";
+import { LAB_CATALOGUE, MODELS as LAB_MODELS } from "../harness/lab-models.js";
 
 const MAIN = "ccd5c53fa";   // upstream main (#281's merge): its shared/water.js is the reference reader
 let pass = 0, fail = 0;
@@ -49,8 +49,8 @@ C("G3c", "each of main's three routes is a climb child of its host: main's path 
     return a && JSON.stringify(a.components.climb) === JSON.stringify({ points: m.path, reach: m.radius, speed: m.speed }) && a.components.label === m.name; })
   && JSON.stringify(creates.find((a) => a.id === "$water-scenery")?.components.collider) === JSON.stringify({ shape: "mesh", enabled: false }), climbs);
 const envMain = manifest.verbs.find((v) => v.verb === "comp" && v.args.type === "environment").args.data, setOf = (k) => ops.find((o) => o.verb === "set" && o.args.id === "@world" && o.args.component === k)?.args.value;
-C("G3e", "main's environment: @world.spawn and bounds as main's (min.y 2 m under the floor when the floor lies below it: #248), @world.sky.gradient, @world.terrain flat at main's floor (no floor thing), a directional sun and a child naming a derived dust document, uploaded with the batch (translate-v1@34); ambient listed as unmapped (the motes fit the effect limits since translate-v1@38); vehicle probes listed with what becomes of them (FATES; minY/maxY and water speed are mapped since translate-v1@29, R 10-28 item 50)",
-  JSON.stringify(setOf("spawn")) === JSON.stringify({ pos: envMain.spawn }) && JSON.stringify(setOf("bounds")) === JSON.stringify({ min: [envMain.bounds.min[0], Math.min(envMain.bounds.min[1], envMain.floor - 2), envMain.bounds.min[2]], max: envMain.bounds.max }) && !!setOf("sky")?.gradient
+C("G3e", "main's environment: @world.spawn and bounds as main's (min.y 2 m under the floor when the floor lies below it: #248), @world.sky.color, @world.terrain flat at main's floor (no floor thing), a directional sun and a child naming a derived dust document, uploaded with the batch (translate-v1@34); ambient listed as unmapped (the motes fit the effect limits since translate-v1@38); vehicle probes listed with what becomes of them (FATES; minY/maxY and water speed are mapped since translate-v1@29, R 10-28 item 50)",
+  JSON.stringify(setOf("spawn")) === JSON.stringify({ pos: envMain.spawn }) && JSON.stringify(setOf("bounds")) === JSON.stringify({ min: [envMain.bounds.min[0], Math.min(envMain.bounds.min[1], envMain.floor - 2), envMain.bounds.min[2]], max: envMain.bounds.max }) && setOf("sky")?.color?.stops?.length === 2
   && JSON.stringify(setOf("terrain")) === JSON.stringify({ kind: "flat", height: envMain.floor }) && !creates.some((a) => a.components.hidden === true && a.components.mesh?.shape === "box" && !a.components.collider?.blocks) && creates.some((a) => a.components.light?.kind === "directional") && creates.some((a) => /^sha256:/.test(a.components.particles?.effect) && a.components.parent?.to === "$water-terrain") && dry.uploads?.length === 1
   && JSON.stringify(dry.unmapped.map(({ becomes, ...u }) => u)) === JSON.stringify([{ component: "environment", id: "water-terrain", fields: ["sky.ambient"], as: "water-terrain imported:environment" },
     { component: "vehicle", id: "water-submarine", fields: ["probes"], as: "water-submarine imported:vehicle" }])
@@ -98,7 +98,7 @@ C("G4", "a real authority takes the whole batch: every create and set, its place
   const MATH0 = await import(ENGINE + "shared/protocol/authority/math.js"); const s0 = w.state(), t0 = s0.entities[sub].c.transform, H = D.withCatalogue(w, () => MATH0.ownAabb(s0, sub));
   const rise = t0.pos[1] - H.min[1], tall = H.max[1] - H.min[1], drive = (y) => { clock.advance(1000); return D.request(w, "olive", "drive", { id: sub, pos: [t0.pos[0], y, t0.pos[2]], q: t0.q }); };
   const lowY = m.minY + rise + 1, highY = m.maxY - tall + rise - 1;
-  const SL = await import(ENGINE + "shared/protocol/simlayer.js"), steps: any = {};
+  const SL = await import(ENGINE + "shared/protocol/sim-layer.js"), steps: any = {};
   const board = (y, k) => { steps[`off${k}`] = call("move", { to: [t0.pos[0] + 20, y, t0.pos[2]], teleport: true }); steps[`set${k}`] = call("set", { id: sub, component: "transform", value: { ...t0, pos: [t0.pos[0], y, t0.pos[2]] } });
     const hp = SL.worldPose(w.state(), DRV0.helmOf(w.state(), sub)).pos; steps[`go${k}`] = call("move", { to: [hp[0] + 1, hp[1], hp[2]], teleport: true }); steps[`use${k}`] = call("use", { id: sub, action: "drive" }); };
   const DRV0 = await import(ENGINE + "shared/drive.js");
@@ -127,7 +127,7 @@ C("G4", "a real authority takes the whole batch: every create and set, its place
     const r = { walls }; at(m.minY + 0.5); r.useLow = board(); r.toMin = drive(m.minY + 0.1); r.belowMin = drive(m.minY - 0.4); leave();
     at(m.maxY - 0.5); r.useHigh = board(); r.toMax = drive(m.maxY - 0.1); r.aboveMax = drive(m.maxY + 0.4);
     return { hull, said: Object.fromEntries(Object.entries(r).map(([k, v]) => [k, v.ok ? "ok" : `${v.refused?.code} ${v.refused?.blocker ?? ""}`])), good: r.useLow.ok && r.toMin.ok && r.belowMin.refused?.code === "solid" && r.useHigh.ok && r.toMax.ok && r.aboveMax.refused?.code === "solid" }; };
-  const SLw = await import(ENGINE + "shared/protocol/simlayer.js");
+  const SLw = await import(ENGINE + "shared/protocol/sim-layer.js");
   const up = band([0, 0, 0, 1]), flip = band([1, 0, 0, 0]);   // upright: the box reaches above the origin; upside down: below it
   C("G4o", "with the hull measured, the origin keeps main's band exactly: driven to 0.1 m inside minY and maxY it is taken, 0.4 m past either it is refused solid, upright (the box above its origin) and upside down (below)",
     up.good && flip.good && up.hull?.above > 0.3 && flip.hull?.below > 0.3, { up, flip }); }

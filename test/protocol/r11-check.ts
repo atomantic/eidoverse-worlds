@@ -24,7 +24,7 @@ import { readLogBytes, appendDurable, putBlobFile } from "../../server/durable.t
 import { custodyAt, modLogAt } from "../../server/custody.ts";
 import { labClock, pinned } from "../gate/clock.ts";
 import { suite } from "../gate/suite.ts";
-import { LAB_CATALOGUE, MODELS as LAB_MODELS } from "../harness/labmodels.js";
+import { LAB_CATALOGUE, MODELS as LAB_MODELS } from "../harness/lab-models.js";
 
 const argv = process.argv.slice(2);
 const opt = (k: string) => { const i = argv.indexOf(`--${k}`); return i >= 0 ? argv[i + 1] : undefined; };
@@ -32,14 +32,14 @@ const opt = (k: string) => { const i = argv.indexOf(`--${k}`); return i >= 0 ? a
 // [name, file under the tree, find, replace, rows]
 const MUTANTS: [string, string, string, string, string[]][] = [
   // C1–C3, C6's mutants RETIRED with their rows (recut A2; #260 390); C4 is held by this one
-  ["the door doesn't take the retired words", "shared/protocol/verbspec.js", ", delegate: { type: \"any\", doc: \"retired\" }", ", delegateX: { type: \"any\", doc: \"retired\" }", ["C5"]],
+  ["the door doesn't take the retired words", "shared/protocol/verb-spec.js", ", delegate: { type: \"any\", doc: \"retired\" }", ", delegateX: { type: \"any\", doc: \"retired\" }", ["C5"]],
   ["a stored table migrates only narrower: a pause still refuses", "shared/protocol/consent.js", "return t.paused || modes.includes(\"deny\") ? \"refuse\"", "return modes.includes(\"deny\") ? \"refuse\"", ["C4"]],
   ["a stored table migrates only narrower: a closed cell still refuses", "shared/protocol/consent.js", "return t.paused || modes.includes(\"deny\") ? \"refuse\"", "return t.paused ? \"refuse\"", ["C4"]],
-  ["a seated declaration says nothing", "mcpl/tools.ts", "and grants nothing${seated}`); }", "and grants nothing`); }", ["B1"]],
+  ["a seated declaration says nothing", "mcpl/tools.ts", "it grants nothing${seated}", "it grants nothing", ["B1"]],
   ["a declaration dropped", "mcpl/ping-wire.ts", "const d = typeof declares === \"string\" && declares ? { declares } : {};", "const d = {};", ["B2"]],
-  ["the consent code's old words", "shared/protocol/refusalcodes.js", "(touch, pose, shove, displace…)", "(touch, pose, shove, move…)", ["D1"]],
+  ["the consent code's old words", "shared/protocol/refusal-codes.js", "(touch, pose, shove, displace…)", "(touch, pose, shove, move…)", ["D1"]],
   ["move's old name order", "AGENTS.md", "a thing by id (its entrance, else beside it), a place's name or label, a thing's label or handle,", "a thing (id, label or handle: its entrance, else beside it), a place's name or label,", ["D2"]],
-  ["occupy takes pose again", "mcpl/tools.ts", ", action: { type: \"string\" } }, required: [\"to\"] } },", ", action: { type: \"string\" }, pose: { type: \"string\" } }, required: [\"to\"] } },", ["D3"]],
+  ["occupy takes pose again", "mcpl/tools.ts", "or by what it does: sit, ride, drive…\" } }", "or by what it does: sit, ride, drive…\" }, pose: { type: \"string\" } }", ["D3"]],
   ["CONTROL (no-op: must stay green)", "shared/protocol/authority/gate.js", "export function seniorOwnerOf(w) { const st = w.state(); let best = null, at = Infinity;", "export function  seniorOwnerOf(w) { const st = w.state(); let best = null, at = Infinity;", []],
 ];
 if (argv.includes("--mutants")) await runMutants("r11-check", MUTANTS, {
@@ -53,8 +53,8 @@ D.fixtureIds?.(true);
 const F = await import(TREE + "shared/protocol/fold.js");
 const C = await import(TREE + "shared/protocol/consent.js");
 const SR = await import(ENGINE + "tools/import-v1/shapes.js");
-const VS = await import(TREE + "shared/protocol/verbspec.js");
-const RC = await import(TREE + "shared/protocol/refusalcodes.js");
+const VS = await import(TREE + "shared/protocol/verb-spec.js");
+const RC = await import(TREE + "shared/protocol/refusal-codes.js");
 if (D.setScriptDuty) D.setScriptDuty({ maxMs: 1e9 });
 const ONLY = opt("only")?.split(",") ?? null;
 const root = scratch("r11");
@@ -109,20 +109,20 @@ const cases: Case[] = [
       return { doc: /move and touch/.test(doc) && /allow, block and unlist/.test(doc) && !/delegate|switch|asks? /.test(doc), r: show(r), r2: show(r2) }; },
     good: (o) => o.doc && [o.r, o.r2].every((x) => /^refused shape/.test(x) && /two gates/.test(x)) },
   // ---------------- B: the agent's body (stern L1, L2) ----------------
-  { id: "B1", what: "(stern L1) on a seat, anim {bodyMode: stand} never takes you off it (body-mode grants nothing): the reply says you're still on it and to vacate; the tool's text says the same", async run() {
-      const TL = await import(TREE + "mcpl/tools.ts"); let detached = false, mode: any = null;
+  { id: "B1", what: "(stern L1) on a seat, anim {posture: stand} never takes you off it (a posture grants nothing): the reply says you're still on it and to vacate; the tool's text says the same", async run() {
+      const TL = await import(TREE + "mcpl/tools.ts"); let detached = false;
       const ag: any = { myOccupancy: { to: "seat1" }, socketName: () => "the bench", anims: [], clip: "sitchair", target: null,
-        set bodyMode(m: any) { mode = m; }, get bodyMode() { return mode ?? "stand"; }, bodyModeNow: () => "sit", restClip: () => "sitchair", setOccupant: () => { detached = true; } };
-      const r = await TL.HANDLERS.anim(ag, { bodyMode: "stand" }, {}); const txt = r?.content?.[0]?.text ?? "";
+        posture: null, restClip: () => "sitchair", setOccupant: () => { detached = true; } };
+      const r = await TL.HANDLERS.anim(ag, { posture: "stand" }, {}); const txt = r?.content?.[0]?.text ?? "";
       const desc = TL.TOOLS.find((t: any) => t.name === "anim")?.description ?? "";
-      return { txt: txt.slice(0, 400), detached, desc: /on a seat, vacate/.test(desc) && !/to stand up, declare bodyMode stand, or walk\)/.test(desc) }; },
+      return { txt: txt.slice(0, 400), detached, desc: /on a seat, vacate/.test(desc) && !/to stand up, ask for posture stand, or walk\)/.test(desc) }; },
     good: (o) => /still on /.test(o.txt) && /vacate/.test(o.txt) && !o.detached && o.desc },
-  { id: "B2", what: "(stern L2, §6a rule 3) the agent reads no kind from another's declaration: a ping from someone who declares `ai` carries `declares: \"ai\"` as sent, nobody gets chat:from-agent, and the agent's files hold no `declares === \"agent\"`", async run() {
+  { id: "B2", what: "(stern L2, §6a rule 3) the agent reads another's declaration through shared/declares.js only: a ping from someone who declares `ai` carries `declares: \"ai\"` as sent and chat:from-agent, one from someone who declared nothing carries neither, and the agent's files hold no `declares === \"agent\"`", async run() {
       const PW = await import(TREE + "mcpl/ping-wire.ts"); const P = (kind: string) => ({ ts: 1, kind, who: "digi", text: "touches your head_top (left hand)" });
       const a = PW.pingDelivery(P("touch"), "ai"), b = PW.pingDelivery(P("touch"), null);
       const src = fs.readdirSync(fs.existsSync(TREE + "mcpl") ? TREE + "mcpl" : ENGINE + "mcpl").filter((f) => /^agent(-[a-z]+)?\.ts$/.test(f)).map((f) => readText("mcpl/" + f)).join("\n"), net = readText("mcpl/net-server.ts");   // the agent and its pieces
       return { a: JSON.stringify(a), b: JSON.stringify(b), cmp: /declares === "agent"/.test(src), isAgent: /isAgent\(/.test(src + net), declOf: /declaresOf\(/.test(net) }; },
-    good: (o) => /"declares":"ai"/.test(o.a) && !/from-agent/.test(o.a) && !/declares/.test(o.b) && !/from-agent/.test(o.b) && !o.cmp && !o.isAgent && o.declOf },
+    good: (o) => /"declares":"ai"/.test(o.a) && /from-agent/.test(o.a) && !/declares/.test(o.b) && !/from-agent/.test(o.b) && !o.cmp && !o.isAgent && o.declOf },
   // ---------------- R: renames ----------------
   { id: "R1", what: "(stern L3, p2) renameFields: a stored grabbable.pose (or a station's) null is a removal (no anim: null the schema refuses); a grip's fingers null likewise (no grasp: null)", run() {
       const g = SR.renameFields("grabbable", { pose: null, grips: { h: { pos: [0, 0, 0], fingers: null } } }), st = SR.renameFields("station", { action: "sit", pose: null });
@@ -135,9 +135,9 @@ const cases: Case[] = [
   { id: "D2", what: "(claims R3) AGENTS.md's move row tries names in the order tools.ts does: a thing by id, a place's name or label, a thing's label or handle, then a participant", run() {
       const ag = readText("AGENTS.md"); const row = ag.split("\n").find((l) => l.startsWith("| `move {to")) ?? ""; return { ok: /a thing by id[^|]*, a place's name or label, a thing's label or handle[^|]*, then a participant/.test(row) }; },
     good: (o) => o.ok },
-  { id: "D3", what: "(claims R4) occupy has no `pose` arg (a station's poses menu is reserved: the arg could only be refused); the browser's /seatpose, the same dead menu, is gone with chooseSeatPose", run() {
-      const tl = readText("mcpl/tools.ts"); const row = tl.split("\n").find((l) => l.includes('{ name: "occupy"')) ?? ""; const reg = readText("client/lib/ui/commands/registry.js"), h = readText("client/lib/ui/commands/handlers.js"), lb = readText("client/lib/player/localbody.js");
-      return { schema: /pose: \{ type/.test(row), handler: /a\.pose != null && body\.poses/.test(tl), seatpose: /seatpose/.test(reg + h), choose: /chooseSeatPose/.test(h + lb) }; },
+  { id: "D3", what: "(claims R4) occupy has no `pose` arg (a station's poses menu is reserved: the arg could only be refused); the browser's /seatpose, the same dead menu, is gone with chooseSeatPose", async run() {
+      const tl = readText("mcpl/tools.ts"); const takes = (await import(TREE + "mcpl/tools.ts")).TOOLS.find((t: any) => t.name === "occupy").inputSchema.properties; const reg = readText("client/lib/ui/commands/registry.js"), h = readText("client/lib/ui/commands/handlers.js"), lb = readText("client/lib/player/local-body.js");
+      return { schema: "pose" in takes, handler: /a\.pose != null && body\.poses/.test(tl), seatpose: /seatpose/.test(reg + h), choose: /chooseSeatPose/.test(h + lb) }; },
     good: (o) => !o.schema && !o.handler && !o.seatpose && !o.choose },
   { id: "D4", what: "(docs pass) replies and help in today's words: travel names anims and body-mode (not held pose and posture); ragdoll and live-pose replies name anim; /pushable says everyone (not a stranger); no sockets.<slot>|pose", run() {
       const net = readText("mcpl/net-server.ts"), tl = readText("mcpl/tools.ts"), reg = readText("client/lib/ui/commands/registry.js"), ag = readText("AGENTS.md");

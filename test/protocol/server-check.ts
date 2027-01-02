@@ -36,9 +36,9 @@ const asHeld = (c: any, st: any) => { const r = c.of("your-rights").at(-1)?.righ
 import { viewState } from "../../shared/protocol/view.js";
 import { enc } from "../../shared/protocol/names.js";
 import { worldPose } from "../../shared/hierarchy.js";
-import { idAliases } from "../harness/idalias.ts";
+import { idAliases } from "../harness/id-alias.ts";
 import { scratchState, startServer as startServerIn } from "../harness/harness.ts";
-import { shellWord } from "../../server/oldworlds.ts";
+import { shellWord } from "../../server/old-worlds.ts";
 import { suite } from "../gate/suite.ts";
 import { helloOf } from "../../shared/protocol/hello.js";
 const IDS = idAliases();
@@ -87,7 +87,7 @@ async function startServer(tree: string, worlds: string, opt: string, tag: strin
   throw new Error(`${tag} server didn't come up (exit ${p.exitCode}): ${tail(s.errPath)}${tail(s.logPath)}`);
 }
 
-// G4-130: every server this suite starts; S* reads all their logs at the end (server.ts and requestwire.ts say "failed server-side")
+// G4-130: every server this suite starts; S* reads all their logs at the end (server.ts and request-wire.ts say "failed server-side")
 const started: { tag: string; log: string }[] = [];
 const serverFailures = () => started.flatMap(({ tag, log }) => [log, log + ".err"].filter((f) => fs.existsSync(f))
   .flatMap((f) => fs.readFileSync(f, "utf8").split("\n").filter((l) => /failed server-side/.test(l)).map((l) => `${tag}: ${l.slice(0, 200)}`)));
@@ -102,7 +102,7 @@ async function client(port: number, world: string, id: string, extra: any = {}) 
   await tryUntil(`${id}'s join is answered`, () => msgs.some((m) => m.type === "snapshot" || m.type === "error"), { ms: 3000, step: 50 });
   const c = {
     id, ws, msgs, snapshot: msgs.find((m) => m.type === "snapshot"),
-    // R 10-17: the suite's names for things ride as placeholders and minted ids (test/harness/idalias.ts)
+    // R 10-17: the suite's names for things ride as placeholders and minted ids (test/harness/id-alias.ts)
     req: (verb: string, args: any = {}) => new Promise<any>((res) => { const rid = `${id}-${++n}`; waiters.set(rid, (r: any) => res(IDS.back(r))); ws.send(JSON.stringify({ type: "request", id: rid, verb, args: IDS.out(verb, args) })); setTimeout(() => { if (waiters.delete(rid)) res({ ok: false, refused: { code: "timeout" } }); }, 6000); }),
     send: (m: any) => ws.send(JSON.stringify(m)),
     of: (type: string) => msgs.filter((m) => m.type === type),
@@ -180,7 +180,7 @@ bob.send({ type: "verb", verb: "remove", args: { id: "cup" } }); await pause("an
 { const vr = await new Promise((res) => { const rid = "raw-1"; const on = (ev) => { const m = JSON.parse(String(ev.data)); if (m.type === "reply" && m.id === rid) { bob.ws.removeEventListener("message", on); res(m.reply); } }; bob.ws.addEventListener("message", on); bob.send({ type: "request", id: rid, tool: "remove", args: { id: "cup" } }); });
   ok(vr?.ok === false && readLog(fs.readFileSync(path.join(W4, "garden", "world.jsonl"))).length === headBefore && bob.ws.readyState === 1,
     "S3 an old-style request (a v1 verb message, or a request in the old {tool} spelling with no verb) writes nothing, and the connection stays up", vr); }
-{ const { editOps } = await import("../../shared/editschema.js");
+{ const { editOps } = await import("../../shared/edit-schema.js");
   const r = editOps({ pos: [0, 0.75, 0], q: [0, 0, 0, 1], scale: 1, model: "test/cup.glb" }, "cup", { "flags.guard": true });
   ok(!r.ops.length && /merged into `lock`/.test(r.errors.join(" ")), "S3 the old guard flag is refused by name by the shared planner every surface plans with: guard merged into lock (§7 Locks)", r); }
 ok((await vic.req("create", { id: "vics", model: "test/cup.glb" })).refused?.code === "rights", "S3 a basic-role participant's create is refused (rights)");
@@ -306,8 +306,8 @@ ok([ann, bob, vic].every((c) => c.of("snapshot").length === 1), "S4 no resync wa
   await tryUntil("the agent's say is on disk", saidOnDisk, { ms: 2000, step: 50 });
   ok(await saidOnDisk(), "S5d the agent's say reaches a world's log (as a request, spelled by the agent)");
   const wh = await H5.world_history(ag, { limit: 20 }, {} as any, "world_history");
-  ok(!wh.isError && /Bob: set /.test(wh.content[0].text) && /say "hello, Ann"|hello, Ann/.test(wh.content[0].text), "S5d world_history in a world reads the log (acts and says), not v1's chat-only history", wh.content[0].text.slice(0, 400));
-  // S5e: the agent at a thing's sockets (shared/sockbody.js; its seats are socket children): look says what each does;
+  ok(!wh.isError && /⟨Bob⟩: set /.test(wh.content[0].text) && /say "hello, Ann"|hello, Ann/.test(wh.content[0].text), "S5d world_history in a world reads the log (acts and says), not v1's chat-only history", wh.content[0].text.slice(0, 400));
+  // S5e: the agent at a thing's sockets (shared/socket-body.js; its seats are socket children): look says what each does;
   // occupy picks by action/socket, asks the authority (who), and keeps to how the seat lets you go (leaveBy) and whether
   // it takes you from another (fromSeat)
   const { addSocket } = await import("../../shared/requests.js");
@@ -325,7 +325,7 @@ ok([ann, bob, vic].every((c) => c.of("snapshot").length === 1), "S4 no resync wa
   await tryUntil("the agent sees the lantern is grabbable", () => ag.entities.get(IDS.of("lantern"))?.grabbable, { ms: 2000, step: 50 });
   const lk2 = (await H5.look(ag, {}, {} as any, "look")).content[0].text;
   const lh = ag.handle(IDS.of("lantern"));   // look reads a thing by its handle (R 10-17)
-  ok(lk2.split("\n").some((l) => l.includes(`[${lh}]`) && /Take the lantern \(anyone may pick it up;[^\n]*use while held: light;[^\n]*goes home when let go\)/.test(l) && l.includes(`act {verb: "grab", args: {id: "${lh}"}}`)), "S5g look says a grabbable thing can be picked up, by whom, what using it does and where it goes", lk2.split("\n").filter((l) => /lantern/.test(l)));
+  ok(lk2.split("\n").some((l) => l.includes(`[${lh}]`) && /«Take the lantern» \(anyone may pick it up;[^\n]*use while held: light;[^\n]*goes home when let go\)/.test(l) && l.includes(`act {verb: "grab", args: {id: "${lh}"}}`)), "S5g look says a grabbable thing can be picked up, by whom, what using it does and where it goes", lk2.split("\n").filter((l) => /lantern/.test(l)));
   ok(["throne", "box", "rumble"].every((n) => !!seatId(n) && !lk.includes(seatId(n)!)) && /Things \(\d+\)/.test(lk), "S5e look lists the seats under the carriage by name, never as things of their own (nor as things it carries)", lk.split("\n").filter((l) => /carriage|empty|throne/.test(l)));
   const thId = await H5.occupy(ag, { to: seatId("throne") }, {} as any, "occupy");
   ok(thId.isError && /rights/.test(thId.content[0].text) && !ag.myOccupancy, "S5e occupy takes a socket's own id too (the throne's: the authority still refuses a builder)", thId.content[0].text);
@@ -353,7 +353,7 @@ ok([ann, bob, vic].every((c) => c.of("snapshot").length === 1), "S4 no resync wa
   ok((await ann.req("kick", { who: KIM, reason: "the secret reason" })).ok, "CM1 (Ann kicks Kim, with a reason)");
   await tryUntil("both bystanders are told of the kick, and Kim is told why", () => vic.of("moderated").length > nB && spec.of("moderated").length > nS && kim.of("error").length, { ms: 3000, step: 50 });   // both bystanders, not just vic (waiting on vic alone raced under load)
   const ml = vic.of("moderated").at(-1);
-  ok(ml?.text === "Ann removed Kim from this world" && spec.of("moderated").at(-1)?.text === ml?.text, "CM1 bystanders see \"Ann removed Kim\" (v1 showed it; the port told nobody)", vic.of("moderated").slice(nB));
+  ok(ml?.text === "⟨Ann⟩ removed ⟨Kim⟩ from this world" && spec.of("moderated").at(-1)?.text === ml?.text, "CM1 bystanders see \"Ann removed Kim\" (v1 showed it; the port told nobody)", vic.of("moderated").slice(nB));
   ok(!/secret/.test(JSON.stringify([...vic.msgs, ...ann.msgs, ...spec.msgs].filter((m) => m.type === "moderated"))) && /secret reason/.test(kim.of("error").at(-1)?.error ?? "") && !kim.of("moderated").length,
     "CM1 …not the reason (that's the person's, and the moderator log's); the person removed gets it, and no bystander line", kim.of("error").at(-1));
   // …and a kick the authority accepts for someone who isn't here (a raw id: the agent skips whois for one) tells nobody anything
@@ -377,16 +377,16 @@ ok([ann, bob, vic].every((c) => c.of("snapshot").length === 1), "S4 no resync wa
   { const da = await client(srv.port, "garden", "Dana", REPLICA); const db = await client(srv.port, "garden", "Dev", REPLICA);
     // Dana builds as garden's newcomer role: a world founded since R 10-21 starts with builder (G4-130: setting it again was a no-op)
     ok(heldBy(ann)?.st?.entities?.["@world"]?.c?.["default-role"]?.role === "builder", "(DR setup) garden's newcomers build (its founding default-role)", heldBy(ann)?.st?.entities?.["@world"]?.c?.["default-role"]);
-    const mk = await da.req("create", { id: "drg", model: "test/cup.glb", place: { at: [2, 2] } });
+    const mk = await da.req("create", { id: "drg", model: "test/cup.glb", place: { at: [2, 2] } }), far = await da.req("create", { id: "drf", model: "test/cup.glb", place: { at: [6, 6] } });
     const k0 = db.msgs.length; da.send({ type: "drag", id: IDS.of("drg"), pos: [2.5, 0, 2], yaw: 0 });
     await tryUntil("Dev is sent the first sample", () => db.msgs.slice(k0).some((m) => m.type === "drag" && m.id === IDS.of("drg")), { ms: 2000, step: 20 }); da.send({ type: "drag", id: IDS.of("drg"), pos: [3, 0, 2], yaw: 0, end: true });
     await tryUntil("Dev is sent both drag samples", () => db.msgs.slice(k0).filter((m) => m.type === "drag" && m.id === IDS.of("drg")).length >= 2, { ms: 2000 });
     // G6-125: a barrier, not the old 400 ms: the relay is synchronous, so a second copy of either sample would reach Dev before
     // a later drag of Dana's does
-    da.send({ type: "drag", id: "dr1-barrier", pos: [0, 0, 0], yaw: 0, end: true });
-    const fenced = await tryUntil("Dev is sent Dana's later drag", () => db.msgs.slice(k0).some((m) => m.type === "drag" && m.id === "dr1-barrier"), { ms: 2000, step: 20 });
+    da.send({ type: "drag", id: IDS.of("drf"), pos: [6, 0, 7], yaw: 0, end: true });
+    const fenced = await tryUntil("Dev is sent Dana's later drag", () => db.msgs.slice(k0).some((m) => m.type === "drag" && m.id === IDS.of("drf")), { ms: 2000, step: 20 });
     const got = db.msgs.slice(k0).filter((m) => m.type === "drag" && m.id === IDS.of("drg"));
-    ok(mk?.ok && !!fenced && got.length === 2 && got[0].by === "Dana" && !got[0].end && got[1].by === "Dana" && got[1].end === true, "DR1 a drag reaches the others with by (the dragger's name) and its last sample carries end", { mk: mk?.ok, got });
+    ok(mk?.ok && far?.ok && !!fenced && got.length === 2 && got[0].by === "Dana" && !got[0].end && got[1].by === "Dana" && got[1].end === true, "DR1 a drag reaches the others with by (the dragger's name) and its last sample carries end", { mk: mk?.ok, got });
     await ann.req("delete", { id: "@world", component: "default-role" });   // the later rows expect no default-role: a newcomer holds the basic role (CM4's whois)
     await bye(da, db); }
   // ---- RN: the rename cooldown is judged on the name a person will actually wear ----
@@ -428,13 +428,13 @@ ok([ann, bob, vic].every((c) => c.of("snapshot").length === 1), "S4 no resync wa
   const back = await client(srv.port, "garden", "Zed", REPLICA);
   ok(!back.snapshot && back.of("error").some((m) => /banned/.test(m.error)), "CM4 …and Zed can't come back", back.msgs.map((m) => m.type)); back.close();
   await tryUntil("Vic is told of the ban", () => vic.of("moderated").length > nb2, { ms: 3000, step: 50 });
-  ok(vic.of("moderated").at(-1)?.text === "Oz banned Zed from this world", "CM4 …bystanders were told", vic.of("moderated").slice(nb2));
+  ok(vic.of("moderated").at(-1)?.text === "⟨Oz⟩ banned ⟨Zed⟩ from this world", "CM4 …bystanders were told", vic.of("moderated").slice(nb2));
   const wi = HANDLERS.whois ? await HANDLERS.whois(oz, { name: "zed" }, {} as any, "whois") : { isError: true, content: [{ type: "text", text: "(no whois tool)" }] };
   ok(!wi.isError && new RegExp(`${ZED}: basic here, not here, BANNED`).test(T(wi)), "CM4 the agent's whois tool reads it back", T(wi));
   const kk = await HANDLERS.act(oz, { verb: "kick", args: { who: "Zed" } }, {} as any, "act");
   ok(kk.isError && /isn't here/.test(T(kk)), "CM4 kicking someone absent says they aren't here", T(kk));
   const ub = await HANDLERS.act(oz, { verb: "unban", args: { who: "Zed" } }, {} as any, "act");
-  ok(!ub.isError && !!(await tryUntil("Vic is told Oz lifted the ban on Zed", () => vic.of("moderated").some((m) => m.text === "Oz lifted the ban on Zed"), { ms: 3000, step: 50 })), "CM4 …and unban by name works, told to bystanders", [T(ub), vic.of("moderated").slice(-2)]);
+  ok(!ub.isError && !!(await tryUntil("Vic is told Oz lifted the ban on Zed", () => vic.of("moderated").some((m) => m.text === "⟨Oz⟩ lifted the ban on ⟨Zed⟩"), { ms: 3000, step: 50 })), "CM4 …and unban by name works, told to bystanders", [T(ub), vic.of("moderated").slice(-2)]);
   const nU = vic.of("moderated").length; const again = await HANDLERS.act(oz, { verb: "unban", args: { who: "Zed" } }, {} as any, "act");
   // (#376 cold read) and the agent is told nothing changed, not "done"
   ok(!again.isError && /nothing changed/.test(T(again)) && !/: done/.test(T(again)), "CM4 (Oz unbans Zed again) and is told nothing changed: there was no ban to lift", T(again));
@@ -442,11 +442,11 @@ ok([ann, bob, vic].every((c) => c.of("snapshot").length === 1), "S4 no resync wa
   ok(vic.of("moderated").length === nU, "CM4 …a second unban changes nothing, and tells nobody anything", vic.of("moderated").slice(nU));
   // (#376 review 33) two moderators lift the same ban at once: one lift is told, the other (recorded: false) tells nobody
   ok(!(await HANDLERS.act(oz, { verb: "ban", args: { who: "Zed", reason: "again" } }, {} as any, "act")).isError, "CM4c (Oz bans Zed again)");
-  await tryUntil("Vic is told of the second ban", () => vic.of("moderated").some((m, i) => i >= nU && /banned Zed/.test(m.text)), { ms: 3000, step: 50 });
+  await tryUntil("Vic is told of the second ban", () => vic.of("moderated").some((m, i) => i >= nU && /banned ⟨Zed⟩/.test(m.text)), { ms: 3000, step: 50 });
   const nC = vic.of("moderated").length;
   const [annU, ozU] = await Promise.all([ann.req("unban", { who: ZED }), HANDLERS.act(oz, { verb: "unban", args: { who: "Zed" } }, {} as any, "act")]);
   ok((await vic.req("whois", { name: "Ann" })).ok, "(CM4c) Vic's round trip after the two unbans is answered");
-  const lifts = vic.of("moderated").slice(nC).filter((m) => /lifted the ban on Zed/.test(m.text));
+  const lifts = vic.of("moderated").slice(nC).filter((m) => /lifted the ban on ⟨Zed⟩/.test(m.text));
   // the authority side holds every run: both answered ok, exactly one lifted (the other recorded nothing)
   const noop = [annU?.recorded === false, /nothing changed/.test(T(ozU)) && /nothing to lift/.test(T(ozU))];
   ok(annU?.ok && !ozU.isError && noop.filter(Boolean).length === 1 && lifts.length === 1, "CM4c two unbans of one ban at once: both answered, one lifted it, and the lift is told once",
@@ -465,7 +465,7 @@ ok([ann, bob, vic].every((c) => c.of("snapshot").length === 1), "S4 no resync wa
   ok(/Vic's create \$?vics2 was refused \(rights\)/.test(T(wd)), "CM5 …and the agent's world_debug reads it", T(wd).slice(0, 300));
   // CM6 the agent's history: verbs and before reach the authority; a refused attempt isn't there; a v1 entry its own verb
   const wh = await HANDLERS.world_history(oz, { verbs: ["say"], limit: 3 }, {} as any, "world_history");
-  ok(!wh.isError && /Zed: say "hi, I'm Zed"/.test(T(wh)) && T(wh).split("\n").filter((l) => /^#\d+/.test(l)).every((l) => / say /.test(l)), "CM6 world_history {verbs: ['say']} returns only says (verbs never reached the authority)", T(wh));
+  ok(!wh.isError && /⟨Zed⟩: say "hi, I'm Zed"/.test(T(wh)) && T(wh).split("\n").filter((l) => /^#\d+/.test(l)).every((l) => / say /.test(l)), "CM6 world_history {verbs: ['say']} returns only says (verbs never reached the authority)", T(wh));
   const whc = await HANDLERS.world_history(oz, { verbs: ["create"], limit: 50 }, {} as any, "world_history");
   ok(!whc.isError && !/Vic: /.test(T(whc)), "CM6 a refused create isn't in the history (a refusal appends nothing)", T(whc).slice(-500));
   const first = Number(/#(\d+)/.exec(T(wh))?.[1]);
@@ -483,10 +483,9 @@ ok([ann, bob, vic].every((c) => c.of("snapshot").length === 1), "S4 no resync wa
   let asked: any = null, whd: any = null; { const req = oz.request.bind(oz); oz.request = async (verb: string, args: any) => { const r = await req(verb, args); if (verb === "history") asked = { limit: args?.limit, got: r?.entries?.length }; return r; };
     whd = await HANDLERS.world_history(oz, {}, {} as any, "world_history"); oz.request = req; }
   ok(asked?.limit === 50 && asked?.got === 50 && /more before/.test(T(whd)), "CM6g a page is 50 by default (the tool asks the authority for 50 entries, gets 50, and says there are more before)", { asked, rows: seqs(T(whd)).length });
-  // SWEEP-3 G1a: body_state still says posture (main's name for the clip), beside bodyMode and clip
   const bst = JSON.parse(T(await HANDLERS.body_state(oz, {}, {} as any, "body_state")));
-  ok("posture" in bst && bst.posture === bst.clip && "bodyMode" in bst, "CM6p body_state carries posture, a twin of clip", JSON.stringify({ posture: bst.posture, clip: bst.clip, bodyMode: bst.bodyMode }));
-  ok(typeof historyLine === "function" && historyLine({ seq: 9, ts: 0, actor: "ann", kind: "request", verb: "imported", body: { verb: "comp", args: { id: "x", type: "label", data: "old" }, from: 4 } }) === `#9 ann: comp {"id":"x","type":"label","data":"old"} (imported from the old log, #4)`, "CM6 an imported entry prints the verb and args it was written with, not `legacy {}`");
+  ok(bst.support === "ground" && bst.posture === null && typeof bst.clip === "string", "CM6p body_state says what holds the body up, its posture (null: ordinary) and its clip, each on its own", JSON.stringify({ support: bst.support, posture: bst.posture, clip: bst.clip }));
+  ok(typeof historyLine === "function" && historyLine({ seq: 9, ts: 0, actor: "ann", kind: "request", verb: "imported", body: { verb: "comp", args: { id: "x", type: "label", data: "old" }, from: 4 } }) === `#9 ⟨ann⟩: comp {"id":"x","type":"label","data":"old"} (imported from the old log, #4)`, "CM6 an imported entry prints the verb and args it was written with, not `legacy {}`");
   // CM7 look speaks door terms: no world_verb, no comp {…}, no dismount
   ok((await ann.req("create", { id: "bell", model: "test/cup.glb", components: { reactions: { ring: { kind: "set", component: "label", value: "rung" } }, lock: true }, place: { at: [3, 3] } })).ok, "CM7 (Ann makes a bell that rings, locked)");
   await tryUntil("Oz holds the bell", () => oz.entities.has(IDS.of("bell")), { ms: 3000, step: 50 });
@@ -637,7 +636,7 @@ ok([ann, bob, vic].every((c) => c.of("snapshot").length === 1), "S4 no resync wa
   const fenced = await tryUntil("Ann is sent her own later say", () => a.of("log").slice(n).flatMap((m) => m.entries).some((e) => e?.kind === "say" && e.body?.text === "sp3 barrier"), { ms: 2000, step: 20 });
   const launched = a.of("log").slice(n).flatMap((m) => m.entries).filter((e) => e?.kind === "physics" && e.verb === "launch" && e.body?.id === IDS.of("ball"));
   ok(!!fenced && launched.length === 1 && a.of("holds").at(-1)?.holds?.[IDS.of("ball")] === undefined, "SP3 Bob leaves holding it: it's dropped into the world (a launch), and nobody holds it", [launched.length, a.of("holds").at(-1)]);
-  // wait until the authority has it at rest: the authority's clock is the wall clock made monotonic (server/livehost.ts), so a
+  // wait until the authority has it at rest: the authority's clock is the wall clock made monotonic (server/live-host.ts), so a
   // wall clock that steps back (seen under load) stalls physics time for as long (never reorders it)
   let wr = null; await tryUntil("the authority has it at rest", async () => { wr = await a.req("wait", {}); return !Object.keys(wr?.inFlight ?? {}).length; }, { ms: 10_000, step: 500 });
   let k = null; await tryUntil("Cy's fold agrees with the authority's rest", () => (k = heldBy(c))?.sim?.checks?.agree >= 1, { ms: 4000, step: 100 }); // (the rest's log reaching Cy)
@@ -655,9 +654,9 @@ ok([ann, bob, vic].every((c) => c.of("snapshot").length === 1), "S4 no resync wa
   ok(mk.ok && answers.length === 60 && !answers.includes("timeout") && answers.every((x) => x === "ok" || x === "rate"), "MR1 30 sets and 30 history reads, back to back: 60 answers (run, or refused 'rate'), never silence", answers.join(" "));
   await pause("the next rows start in a fresh message window", 1100); }
 await bye(ann, bob, vic, spec);
-// ================= CB: the captioner bot (services/captionbot/world.ts) through a real server: the authority's caption tool, the
+// ================= CB: the captioner bot (services/caption-bot/world.ts) through a real server: the authority's caption tool, the
 // screen's captioners list, the server-stamped leg generation, a duplicate read as a receipt (CB-R) =================
-{ const { WorldClient } = await import("../../services/captionbot/world.ts");
+{ const { WorldClient } = await import("../../services/caption-bot/world.ts");
   const own = await client(srv.port, "garden", "Ann", REPLICA);
   ok((await own.req("create", { id: "screen1", model: "test/table.glb", place: { at: [6, 6] } })).ok, "CB (setup) a screen");
   const logs: string[] = [];
@@ -778,6 +777,10 @@ srv.proc.kill();
   await b.req("move", { to: [0, 0, 0.5] }); const g1 = await b.req("grab", { id: "ball" }); const g2 = await b.req("grab", { id: "torch" });
   ok(g1.ok && g2.ok, "SK Bob holds the ball and the torch", [g1.refused, g2.refused]);
   await b.req("move", { to: [0, 0, 2] });   // presence, not logged (recorded: false): saved before its reply
+  const dee = await client(srvA.port, "crash", "Dee", REPLICA); dee.send({ type: "pose", pose: { p: [0, 0, 1], yaw: 0, speed: 0, clip: "idle" } }); await dee.req("help"); dee.close();
+  const slept = () => { try { return Object.values(JSON.parse(fs.readFileSync(path.join(W4, "crash", "poses.json"), "utf8"))) as any[]; } catch { return []; } };
+  for (let i = 0; i < 50 && !slept().length; i++) await pause("Dee's place is saved", 100);
+  ok(slept().length === 1 && Array.isArray(slept()[0]?.p), "SK0 where somebody stood as they left is on disk by the next tick, with no clean stop", slept());
   srvA.proc.kill(9); await srvA.proc.exited; a.ws.close(); b.ws.close();   // SIGKILL: no leave, no drop, no clean close
   const before = readLog(fs.readFileSync(path.join(W4, "crash", "world.jsonl"))).length;
   const srvB = await startServer(ENGINE, W4, OPT, "sk2");

@@ -13,7 +13,7 @@ import { tryUntil } from "../gate/wait.ts";
 const root = scratch("resetrace");
 process.env.WORLDS_DIR = path.join(root, "w"); process.env.OPT_DIR = path.join(root, "opt"); process.env.SKIP_OPT_SWEEP = "1";
 fs.mkdirSync(process.env.WORLDS_DIR, { recursive: true });
-const { foundWorld, WorldLog } = await import("../../server/worldlog.ts");
+const { foundWorld, WorldLog } = await import("../../server/world-log.ts");
 const { World } = await import("../../server/world.ts");
 let pass = 0, fail = 0;
 const ok = (c, what, d?) => { if (c) pass++; else { fail++; console.log(`  FAIL ${what}${d !== undefined ? " — " + JSON.stringify(d).slice(0, 300) : ""}`); } };
@@ -45,7 +45,7 @@ if (process.platform !== "win32") { foundWorld(path.join(process.env.WORLDS_DIR,
   ok(threw > 0 && arch7 && !err7 && !sw.log.retired && entries.includes("world.jsonl") && sw.log.requestSync("olive", "say", { text: "after" })?.ok === true,
     "RR7 a sync that fails after the swap: the reset stands (its archive returned), the world takes writes, nothing is retired", { threw, err: String(err7?.message ?? err7), entries }); }
 // RR6: a failure after the fresh log is in place has erased the world; the owner is told it was, not that nothing changed
-{ const { REQUEST_MESSAGES } = await import("../../server/requestwire.ts");
+{ const { REQUEST_MESSAGES } = await import("../../server/request-wire.ts");
   const { owner } = foundWorld(path.join(process.env.WORLDS_DIR, "reopen"), "reopen", "olive");
   const rw = new World("reopen"); rw.openLog = () => { throw new Error("injected: the fresh log won't open"); };
   (await import("../../server/world.ts")).worlds.set("reopen", rw);   // registered, as getWorld leaves a loaded world
@@ -65,7 +65,7 @@ if (process.platform !== "win32") { foundWorld(path.join(process.env.WORLDS_DIR,
     "RR6 the fresh log doesn't open after the reset swapped it: the owner is told the world was erased and opens at the next join (who to ask if not), and that there is nothing more to erase right now; everyone present reloads, and the next join opens the fresh world from disk, never the erased one from memory", { e, archived, gone, fresh, casts: casts.map((m) => m.type) }); }
 // RR6b: once the fresh log is open the reset stands: a failure starting the fresh world's scripts (it has none) is the
 // server log's, and everyone present is told of the reset as usual
-{ const { REQUEST_MESSAGES } = await import("../../server/requestwire.ts"); const { WorldScripts } = await import("../../server/scripts.ts");
+{ const { REQUEST_MESSAGES } = await import("../../server/request-wire.ts"); const { WorldScripts } = await import("../../server/scripts.ts");
   const { owner } = foundWorld(path.join(process.env.WORLDS_DIR, "scripted"), "scripted", "olive");
   const sw = new World("scripted"); const sync = WorldScripts.prototype.sync;
   const sent = []; const c = { id: "olive", world: sw, actorId: owner, spectator: false, ws: { send: (d) => sent.push(JSON.parse(d)) } }; sw.clients.add(c);
@@ -78,7 +78,7 @@ if (process.platform !== "win32") { foundWorld(path.join(process.env.WORLDS_DIR,
 // ---- SR: a connection superseded (or closed) while its request awaits never writes (review of PR #260: the old tab's
 // request still committed). The await is held INSIDE the real WorldLog.request, at its first await (this.standing, before
 // warm), so only a recheck after the awaits catches the change; the wire handler is the real REQUEST_MESSAGES.request.
-{ const { REQUEST_MESSAGES } = await import("../../server/requestwire.ts");
+{ const { REQUEST_MESSAGES } = await import("../../server/request-wire.ts");
   const { owner } = foundWorld(path.join(process.env.WORLDS_DIR, "tabs"), "tabs", "olive");
   const tw = new World("tabs");
   const real = WorldLog.prototype.request;
@@ -120,7 +120,7 @@ if (process.platform !== "win32") { foundWorld(path.join(process.env.WORLDS_DIR,
 // ---- PR (house 6340433633; bot review of #260, #10): a reset that fails at the last step. The old log is linked into the archive and
 // the fresh one renamed OVER it, so a failure (or a crash) there leaves the old world in place and live. A world whose log an older
 // server's failed reset already moved aside (no world.jsonl) takes no writes, and resetting again finishes the erase.
-{ const { REQUEST_MESSAGES } = await import("../../server/requestwire.ts");
+{ const { REQUEST_MESSAGES } = await import("../../server/request-wire.ts");
   const dir = path.join(process.env.WORLDS_DIR, "half"); const { owner } = foundWorld(dir, "half", "olive");
   fs.writeFileSync(path.join(dir, "poses.json"), "{}");
   const hw = new World("half"); const before = fs.readFileSync(path.join(dir, "world.jsonl"), "utf8");
@@ -186,8 +186,13 @@ const comps = (hw) => hw.log.live.state().entities["@world"]?.c ?? {};
   fs.openSync = function (p, ...a) { const fd = o.open.call(fs, p, ...a); fds.set(fd, String(p)); return fd; };
   fs.fsyncSync = function (fd) { const f = fds.get(fd) ?? ""; if (f.startsWith(pp)) order.push(`sync ${f}`); return o.sync.call(fs, fd); };
   fs.renameSync = function (a, b) { if (String(b) === pp) order.push(`rename ${a}`); return o.rename.call(fs, a, b); };
-  try { hw.log.rememberPose("u-p", { at: [1, 2, 3] }, (p) => p); } finally { Object.assign(fs, { openSync: o.open, fsyncSync: o.sync, renameSync: o.rename }); }
+  try { for (const id of ["u-o", "u-p"]) hw.log.rememberPose(id, { at: [1, 2, 3] }, (p) => p); hw.log.savePoses(); hw.log.savePoses(); } finally { Object.assign(fs, { openSync: o.open, fsyncSync: o.sync, renameSync: o.rename }); }
   const ren = order.findIndex((e) => e.startsWith("rename ")), tmp = ren >= 0 ? order[ren].slice(7) : null;   // the file renamed onto poses.json
-  ok(ren > 0 && order.slice(0, ren).includes(`sync ${tmp}`) && JSON.parse(fs.readFileSync(pp, "utf8"))["u-p"]?.at?.[2] === 3, "DW1 remembered poses: the new file is synced before it replaces the old", { order }); }
+  ok(ren > 0 && order.slice(0, ren).includes(`sync ${tmp}`) && JSON.parse(fs.readFileSync(pp, "utf8"))["u-p"]?.at?.[2] === 3, "DW1 remembered poses: the new file is synced before it replaces the old", { order });
+  ok(order.filter((e) => e.startsWith("rename ")).length === 1, "DW1b …once for everybody who left since the last tick", { order });
+  // a join is told which says were redacted from what the log keeps, and a redaction since the last join is among them
+  hw.log.requestSync("olive", "say", { text: "gone soon" }); const seq = hw.log.live.entries.findLastIndex((e) => e.kind === "say"), was = hw.log.redactedSaySeqs();
+  hw.log.live.append({ kind: "redaction", actor: "system", body: { values: [{ seq }] } });
+  ok(seq > 0 && was.length === 0 && hw.log.redactedSaySeqs().join() === String(seq), "DW2 a say redacted after one join is named to the next", { seq, was, now: hw.log.redactedSaySeqs() }); }
 fs.rmSync(root, { recursive: true, force: true });
 console.log(`[reset-race-check] ${pass} passed, ${fail} failed`); process.exit(fail ? 1 : 0);

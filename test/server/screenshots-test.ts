@@ -858,6 +858,7 @@ test("Slice 1a: private-booth speech never reaches an unprivileged renderer and 
     clients: new Set([speaker, outsider, renderer]),
     log: { seq: 1, live: { state: () => boothState }, may: () => false },
     isAdmin: () => false,
+    broadcast: (m: any, _from: any, { to = (_: any) => true }: any = {}) => { if (to(renderer)) sentToRenderer.push(m); },
     sight: { inspects: () => false, perceives: () => true },
     rangePosOf: (c: any) => c.lastPose?.p ?? null,
     rangePosPairOf: (c: any) => (c.lastPose?.p ? [c.lastPose.p] : []),
@@ -866,7 +867,7 @@ test("Slice 1a: private-booth speech never reaches an unprivileged renderer and 
   // Speaker inside private booth (inOut=0) sends live caption + text say: neither outsider nor unprivileged bodiless renderer hears it
   expect(gate.evalSpeech("u-alice", "alice", [0, 0, 0], outsider, "text").audible).toBe(false);
   expect(gate.evalSpeech("u-alice", "alice", [0, 0, 0], renderer, "text").audible).toBe(false);
-  gate.broadcastCaption(speaker, { type: "caption", id: "alice", text: "secret inside booth", utt: 1, state: "streaming" });
+  gate.broadcastSpeech(speaker, { type: "caption", id: "alice", text: "secret inside booth", utt: 1, state: "streaming" });
   expect(sentToRenderer).toHaveLength(0);
   // Behavioral Nameplate proof (I.M. review): real Nameplate draws a bubble normally and draws ZERO bubbles when CONFIG.renderer is true.
   const prevDoc = (globalThis as any).document;
@@ -1138,13 +1139,13 @@ test("Slice 1: server HTTP routes (/inference/budget live renderer gpu, /inferen
   expect(unauthStop.status).toBe(401);
 
   // 3) Signed-in non-operator asking GET /screenshot?follow=<someone else> (on-demand OR per-wake) gets 403 (I.M. review)
-  const { hnSessions } = await import("../../server/auth.ts");
+  const { identitySessions } = await import("../../server/auth.ts");
   const { worlds } = await import("../../server/world.ts");
   const { setLoadedWorlds } = await import("../../server/access.ts");
   setLoadedWorlds(() => worlds);
   const sid = "a".repeat(64);
   const wname = "shot-auth-parity-test";
-  hnSessions.set(sid, { sub: "human:alice", name: "alice", scopes: ["worlds:join"], exp: Date.now() + 60_000 } as any);
+  identitySessions.set(sid, { sub: "human:alice", name: "alice", scopes: ["worlds:join"], exp: Date.now() + 60_000 } as any);
   const mockAlice = { id: "alice_self", account: "human:alice", spectator: false, ws: { readyState: 1, send() {} } } as any;
   const mockImpostorName = { id: "alice", account: "human:bob", spectator: false, ws: { readyState: 1, send() {} } } as any;
   const mockImpostorAcct = { id: "human:alice", account: "human:charlie", spectator: false, ws: { readyState: 1, send() {} } } as any;
@@ -1213,7 +1214,7 @@ test("Slice 1: server HTTP routes (/inference/budget live renderer gpu, /inferen
     expect(keyRes.od).not.toBe(401);
     expect(keyRes.od).not.toBe(403);
   } finally {
-    hnSessions.delete(sid);
+    identitySessions.delete(sid);
     worlds.delete(wname);
   }
 });

@@ -29,14 +29,14 @@
 //       mid mesh-scrub puts back the move, not the scrubbed geometry (MM52), and so does a cancelled gizmo drag's hold (MM53); a gizmo press that never moves writes nothing over an older
 //       refused preview (MM80), nor does one whose objectChange leaves the pose as it was (MM84, MM85); a thing grabbed with a selected ancestor
 //       moves that ancestor, which carries it, whichever was selected first, by a mesh drag or a gizmo turn (MM69–MM71); a click that
-//       doesn't travel still selects, or Shift-toggles, the pressed thing (MM72, MM73), and leaves a selection made before its release (MM81); the
+//       doesn't travel still selects, or Shift-picks, the pressed thing (MM72, MM73), and leaves a selection made before its release (MM81); the
 //       primary stays the pressed thing through such a press and drag, never the ancestor (MM74, MM75); a gizmo move does as its turn (MM76); the gizmo's lead is held
 //       from demotion (MM77); a mesh rotate led by the ancestor turns it (MM78), and Esc puts it back, its box with it (MM79); a gizmo turn of two things
 //       in world axes turns them as one about their shared centre, for Bob too (MM86), and with individual origins picked from the
 //       rotate tool's right-click menu (MM87) each turns in place (MM88); a gizmo turn or resize of two things mirrored on Y keeps
 //       them mirrored on Y (MM90); adding to the selection mid-drag cancels it, mesh and gizmo (MM91); every thing a gizmo drag
 //       moves is held from demotion (MM92); a mesh drag pressed on a thing that can't take it moves nothing and says so (MM93);
-//       a selection change before the travel drops the press (MM94); a selection of over 2×MAX_GROUP shows no unmeasured box
+//       a selection change before the travel drops the press (MM94); in a selection of over 2×MAX_GROUP every meshless thing is marked
 //       (MM95); the shared-centre handles follow a thing becoming editable with the selection unchanged (MM96); a refused press
 //       whose selection changed before the travel drops without a hint (MM97)
 // The writes go through the real edit code (build.js, gizmo.js, multi-move.js, edit/panels.js); gestures are driven at
@@ -373,11 +373,11 @@ try {
     check("MM45 …and the gizmo's redo put the chair's label back", await redone("redo me too"), disk().entities[NODE.get("mm-chair")]?.c.label);
     await page(`const W = await import('/lib/edit/writes.js'); const OP = await import('/shared/requests.js'); return (await W.sendOps([OP.unset('mm-chair', 'label')], { what: 'unlabel the chair' })).ok;`);
     { const tf51 = () => JSON.stringify(["mm-box", "mm-tbl"].map((n) => disk().entities[NODE.get(n)]?.c.transform ?? null));
-      const n51 = myActs().length, before51 = tf51();
+      const n51 = myActs().length, before51 = tf51(), at51 = ["mm-box", "mm-tbl"].map((n) => disk().entities[NODE.get(n)].c.transform);
       await midCancel("MM51 Alt+R (a scale reset) mid-drag cancels the drag (the box and the table back where the log has them, every sample ended, no move written), then resets",
-        () => key("KeyR", { altKey: true }), () => true, (x) => x.e.verb !== "batch" || (x.e.body?.args?.requests?.length ?? 0) <= 1);
+        () => key("KeyR", { altKey: true }), () => true, (x) => (x.e.body?.args?.requests ?? []).every((r) => at51.some((t) => t.pos.every((v, i) => Math.abs(v - r.args.value.pos[i]) < 1e-6))));   // the reset's own act leaves every place as it was
       const resets = myActs().slice(n51).filter((x) => x.e.verb !== "undo").length;
-      check("MM51 …and the reset went ahead after the drag ended, with one act for each thing it reset", resets > 0, { resets, acts: actsSince(n51) });
+      check("MM51 …and the reset went ahead after the drag ended, as one act for the two", resets === 1, { resets, acts: actsSince(n51) });
       await page(`const W = await import('/lib/edit/writes.js'); for (let k = 0; k < ${resets}; k++) await W.undo(); return true;`);
       await waitDisk(() => tf51() === before51, 6000);
       await onRecord("mm-box"); await onRecord("mm-tbl"); await frames(3); await settle(); }
@@ -568,7 +568,7 @@ try {
         check(label, !!at && JSON.stringify(ids) === JSON.stringify(want.map((n) => NODE.get(n))) && myActs().length === n0, { at, ids, want: want.map((n) => NODE.get(n)), acts: actsSince(n0) });
       };
       await clickRow("MM72 the lamp selected, then its desk: a click on the lamp that doesn't travel selects just the lamp (not the desk its drag would move)", ["mm-lamp", "mm-desk"], false, ["mm-lamp"]);
-      await clickRow("MM73 the desk selected, then its lamp: a Shift-click on the lamp that doesn't travel takes the lamp out of the selection", ["mm-desk", "mm-lamp"], true, ["mm-desk"]);
+      await clickRow("MM73 the desk selected, then its lamp: a Shift-click on the lamp that doesn't travel makes the lamp the active one and takes nothing out", ["mm-desk", "mm-lamp"], true, ["mm-lamp", "mm-desk"]);
       {
         await frame("mm-desk", 3);
         const at = rides ? await ownPress("mm-lamp", null) : null;
@@ -580,10 +580,10 @@ try {
         const ids = await evalJson(`import('/lib/edit/selection.js').then((m) => m.selection().ids)`);
         check("MM81 a press on the lamp that never travels, the chair selected elsewhere before its release: the chair stays selected",
           !!at && pressed && JSON.stringify(ids) === JSON.stringify([NODE.get("mm-chair")]), { at, pressed, ids }); }
-      await page(`const { bus } = await import('/lib/base.js'); const { sceneSelected } = await import('/lib/scenegraph.js');
+      await page(`const { bus } = await import('/lib/base.js'); const { sceneSelected } = await import('/lib/scene-graph.js');
         if (!globalThis.__primWatch) { globalThis.__primWatch = true; bus.on('selection', () => { if (globalThis.__prims) __prims.push(sceneSelected()); }); } return true;`);
       const primsFrom = () => page(`globalThis.__prims = []; return true;`), primsSeen = (): Promise<string[]> => page(`const p = globalThis.__prims; globalThis.__prims = null; return p;`);
-      const primary = () => evalJson(`import('/lib/scenegraph.js').then((m) => m.sceneSelected())`);
+      const primary = () => evalJson(`import('/lib/scene-graph.js').then((m) => m.sceneSelected())`);
       { await frame("mm-desk", 3);
         const at = rides ? await ownPress("mm-lamp", null) : null;
         await page(`(await import('/lib/edit/build.js')).setTool('move'); (await import('/lib/edit/selection.js')).set(['mm-lamp', 'mm-desk']); return true;`); await frames(2);
@@ -677,7 +677,7 @@ try {
           await evalJson(`(() => { const c = globalThis.__gizmo().controls; c.dispatchEvent({ type: 'dragging-changed', value: true });
             return import('/lib/core.js').then((k) => { const o = c.object, T = k.THREE; if (!o) return false; ${how}; o.updateMatrixWorld(true); c.dispatchEvent({ type: 'objectChange' }); return true; }); })()`);
           await frames(3); await gizmoUp(); const wrote = await waitDisk(() => myActs().length > n0, 4000); await frames(3); await caughtUp();
-          return { okM, on, wrote, n0, a: tf("mm-mira"), b: tf("mm-mirb"), sel: await evalJson(`import('/lib/scenegraph.js').then((m) => m.sceneSelected())`), gizmo: await evalJson(`({ a: globalThis.__gizmo?.().attached ?? null, m: globalThis.__gizmo?.().mode ?? null })`) }; };
+          return { okM, on, wrote, n0, a: tf("mm-mira"), b: tf("mm-mirb"), sel: await evalJson(`import('/lib/scene-graph.js').then((m) => m.sceneSelected())`), gizmo: await evalJson(`({ a: globalThis.__gizmo?.().attached ?? null, m: globalThis.__gizmo?.().mode ?? null })`) }; };
         const t = await gizmoAct("rotate", "o.quaternion.premultiply(new T.Quaternion().setFromAxisAngle(new T.Vector3(0, 1, 0), Math.PI / 6))");
         check("MM90 a gizmo group turn of two things mirrored on Y (scale 0.3,-0.3,0.3): each stays mirrored on Y and its written turn is the 30° turn about Y (no 180° folded in)",
           okM && t.on && t.wrote && ["mm-mira", "mm-mirb"].every((n) => near(sc(n), [0.3, -0.3, 0.3], 1e-3) && turnOf(tf(n)?.q ?? [0, 0, 0, 1], R30) < 1e-3), t);
@@ -751,15 +751,15 @@ try {
           const requests = Array.from({ length: 2 * M.MAX_GROUP + 2 }, (_, i) => ({ verb: 'create', args: { id: '$m95' + i, components: { transform: { pos: [${sx} + (i % 6) * 0.6, 0, ${sz} - 9 - Math.floor(i / 6) * 0.6], q: [0, 0, 0, 1], scale: [1, 1, 1] } } } }));
           const r = await m.sendRequest('batch', { requests }); return r.ok ? (r.refs ?? []).map((x) => x.id) : [JSON.stringify(r.refused ?? r)];`);
         await waitFor(`import('/lib/world.js').then((w) => ${JSON.stringify(made95)}.every((id) => w.entities.get(id)))`, 12000);
-        const o95 = await page(`const w = await import('/lib/world.js'), T = (await import('/lib/core.js')).THREE, Sel = await import('/lib/edit/selection.js'), M = await import('/lib/edit/multi-move.js');
+        const o95 = await page(`const w = await import('/lib/world.js'), Sel = await import('/lib/edit/selection.js'), M = await import('/lib/edit/multi-move.js');
           (await import('/lib/edit/build.js')).setTool('move');
           const ids = ${JSON.stringify(made95)}; Sel.set(ids);
           const marks = (await import('/lib/edit/build.js')).selectionMarks();
-          const emptyThings = ids.filter((id) => new T.Box3().setFromObject(w.entities.get(id)).isEmpty()).length;
-          const out = { n: ids.length, cap: M.MAX_GROUP, shown: marks.filter((m) => m.how === 'box').length, emptyShown: marks.filter((m) => m.box.isEmpty()).length, emptyThings };
+          const green = ids.filter((id) => w.entities.get(id).children.some((c) => c.userData.emptyMarker && c.material === c.userData.looks[1])).length;
+          const out = { n: ids.length, cap: M.MAX_GROUP, green, boxes: marks.filter((m) => m.how === 'box').length };
           Sel.clear(); return out;`);
-        check("MM95 a selection of more than twice MAX_GROUP things with no mesh marks every one with a box, none of them empty",
-          o95.n > 2 * o95.cap && o95.shown === o95.n && o95.emptyShown <= o95.emptyThings, o95);
+        check("MM95 in a selection of more than twice MAX_GROUP things with no mesh, every one's octahedron takes the selection's colour, and none has a box as well",
+          o95.n > 2 * o95.cap && o95.green === o95.n && o95.boxes === 0, o95);
         await page(`await (await import('/lib/edit/writes.js')).del(${JSON.stringify(made95)}); return true;`);
         await frames(3); }
       {

@@ -1,28 +1,31 @@
 import { THREE, camera, scene } from '../core.js';
-import { report, angleDelta, CONFIG } from '../base.js';
+import { report, angleDelta, CONFIG, bus } from '../base.js';
 import { makeAvatar, makeCapsuleAvatar } from '../avatar/avatar.js';
-import { onceAnimOf } from '../../../shared/onceanim.js';
+import { onceAnimOf } from '../../../shared/once-anim.js';
 import { avatarMounts, setBodySeat } from '../world.js';
-import { driveOccupied, releaseOccupied } from '../avatar/occupybody.js';
+import { driveOccupied, releaseOccupied } from '../avatar/occupy-body.js';
 import { declareOccupyState, clearOccupyState } from './occupants.js';
-import { applyRemoteReach, noteReachEvents } from './reachnet.js';
-import { syncClipPhase } from '../avatar/poseclips.js';
-import { applyWingFoldPresence } from '../../../shared/wingpresence.js';
+import { applyRemoteReach, noteReachEvents } from './reach-net.js';
+import { syncClipPhase } from '../avatar/pose-clips.js';
+import { applyWingFoldPresence } from '../../../shared/wing-presence.js';
 import { poseChannels, setOwn } from '../../../shared/humanoid.js';
-import { applyPresenceWire, applyStalledWire, applyVoiceWire, applyBodyWire, sampleTime } from '../../../shared/presencewire.js';
-import { applyRemoteXR, resetFingers } from '../xr/xrbody.js';
-import { distanceGuard, intrudesDistanceGuard } from './distanceguard.js';
+import { applyPresenceWire, applyStalledWire, applyVoiceWire, applyBodyWire, sampleTime } from '../../../shared/presence-wire.js';
+import { applyRemoteXR, resetFingers } from '../xr/xr-body.js';
+import { distanceGuard, intrudesDistanceGuard } from './distance-guard.js';
+import { isHidden } from '../hidden.js';
+import { plainPose } from '../../../shared/hidden.js';
 
 export const remotes = new Map();
 
-const loadBody = (id, path) => CONFIG.params.has('capsule') ? Promise.reject(new Error('?capsule=1: body loads refused')) : makeAvatar(id, path);
-import { noteLateness, interpDelay } from './interpdelay.js';
+const HIDDEN_BODY = 'hidden';
+const loadBody = (r, path) => path === HIDDEN_BODY ? Promise.resolve(makeCapsuleAvatar(r.id, { hidden: true })) : CONFIG.params.has('capsule') ? Promise.reject(new Error('?capsule=1: body loads refused')) : makeAvatar(r.id, path, { posture: () => r.buf.at(-1)?.clip });
+import { noteLateness, interpDelay, sendWait } from './interp-delay.js';
 const BUF_MAX = 12;
 
-export { noteServerTime, serverNow } from '../serverclock.js';
-import { serverNow } from '../serverclock.js';
+export { noteServerTime, serverNow } from '../server-clock.js';
+import { serverNow } from '../server-clock.js';
 import { climbAt } from './climb.js';
-import { DEFAULT_BODY } from '../../../shared/avatardefs.js';
+import { DEFAULT_BODY } from '../../../shared/avatar-defs.js';
 
 const gens = new Map();
 
@@ -39,10 +42,11 @@ function retryBody(r) {
   retryTimer(async () => {
     if (remotes.get(id) !== r) return;
     try {
-      const av = await loadBody(id, path);
+      const av = await loadBody(r, path);
       if (remotes.get(id) !== r) { av.dispose(); return; }
       r.avatar?.dispose();
       r.avatar = av;
+      r.lastPose = null;   // the new body wears no pose yet
       r.capsuleFor = null;
       r.retries = 0;
       if (r.buf.length) applyImmediate(r);
@@ -54,8 +58,10 @@ function retryBody(r) {
   }, RETRY_BACKOFF_MS[Math.min(n, RETRY_BACKOFF_MS.length - 1)]);
 }
 
-export async function ensureRemote(id, avatarPath, meta = {}) {
+export async function ensureRemote(id, wears, meta = {}) {
   const existing = remotes.get(id);
+  wears ||= existing?.wears;
+  const avatarPath = isHidden(id) ? HIDDEN_BODY : wears;
   const keepStalled = existing && !meta.authority && meta.stalled === undefined ? !!existing.stalled : !!meta.stalled;
   const keepPresence = existing && !meta.authority && meta.presence === undefined ? existing.presence : meta.presence;
   if (existing) {
@@ -64,10 +70,11 @@ export async function ensureRemote(id, avatarPath, meta = {}) {
       remotes.delete(id);
       existing.avatar?.dispose();
     } else {
+      existing.wears = wears;
       if (meta.authority) {
         existing.avatar?.resetTransients?.();
         const fresh = {
-          id, avatar: existing.avatar, avatarPath: existing.avatarPath,
+          id, avatar: existing.avatar, avatarPath: existing.avatarPath, wears,
           loading: false, declares: meta.declares ?? existing.declares ?? null,
           gen: (gens.get(id) ?? 0) + 1,
           buf: [], lastClip: 'idle', lodAcc: 0, lodTick: 0, speakingUntil: 0,
@@ -82,7 +89,7 @@ export async function ensureRemote(id, avatarPath, meta = {}) {
         if (!fresh.avatar) {
           fresh.loading = true;
           try {
-            const av = await loadBody(id, fresh.avatarPath || DEFAULT_BODY).catch((e) => { report(`avatar ${id}`, e); fresh.capsuleFor = fresh.avatarPath || DEFAULT_BODY; return makeCapsuleAvatar(id); });
+            const av = await loadBody(fresh, fresh.avatarPath || DEFAULT_BODY).catch((e) => { report(`avatar ${id}`, e); fresh.capsuleFor = fresh.avatarPath || DEFAULT_BODY; return makeCapsuleAvatar(id); });
             if (remotes.get(id) !== fresh) { av.dispose(); return fresh; }
             fresh.avatar = av;
             if (fresh.buf.length) applyImmediate(fresh);
@@ -98,9 +105,9 @@ export async function ensureRemote(id, avatarPath, meta = {}) {
     }
   }
   const r = {
-    id, avatar: null, avatarPath, loading: true, declares: meta.declares ?? null,
+    id, avatar: null, avatarPath, wears, loading: true, declares: meta.declares ?? null,
     gen: (gens.get(id) ?? 0) + 1,
-    buf: [],
+    buf: meta.authority ? [] : (existing?.buf.slice(-1).map((s) => asShown(avatarPath, s)) ?? []),
     lastClip: 'idle',
     lodAcc: 0, lodTick: 0,
     speakingUntil: 0,
@@ -110,13 +117,18 @@ export async function ensureRemote(id, avatarPath, meta = {}) {
   gens.set(id, r.gen);
   remotes.set(id, r);
   try {
-    r.avatar = await loadBody(id, avatarPath || DEFAULT_BODY).catch((e) => { report(`avatar ${id}`, e); r.capsuleFor = avatarPath || DEFAULT_BODY; return makeCapsuleAvatar(id); });
+    r.avatar = await loadBody(r, avatarPath || DEFAULT_BODY).catch((e) => { report(`avatar ${id}`, e); r.capsuleFor = avatarPath || DEFAULT_BODY; return makeCapsuleAvatar(id); });
     if (remotes.get(id) !== r) { r.avatar.dispose(); return r; }
     if (r.buf.length) applyImmediate(r);
   } catch (e) { report(`avatar ${id}`, e); }
   r.loading = false;
   return r;
 }
+
+const asShown = (path, pose) => (path === HIDDEN_BODY ? plainPose(pose) : pose);
+bus.on('hidden', () => {
+  for (const r of [...remotes.values()]) if ((r.avatarPath === HIDDEN_BODY) !== isHidden(r.id)) { bus.emit('participant-teardown', r.id); ensureRemote(r.id, r.wears, { declares: r.declares }); }
+});
 
 /** Remove a body. Idempotent; with `expected`, only if that record still owns the id, so a predecessor's late
  *  cleanup cannot delete the successor. Returns the dropped record, or null. */
@@ -130,14 +142,29 @@ export function dropRemote(id, expected) {
   return r;
 }
 
+const IDLE_ANCHOR_GAP_MS = 250;
+const IDLE_ANCHOR_LEAD_MS = 100;
+
 /** Feed one presence sample. `t` is the server stamp when available. */
 export function pushPose(id, pose, t) {
   const r = remotes.get(id);
   if (!r || !pose) return;
+  pose = asShown(r.avatarPath, pose);
   const stamp = sampleTime(pose, typeof t === 'number' ? t : serverNow());
   const last = r.buf[r.buf.length - 1];
   if (last && stamp <= last.t) return;
-  r.late = noteLateness(r.late ?? null, serverNow() - stamp);
+  // After an idle gap (suppressed motionless poses), anchor `last` just before `stamp` so the first movement step
+  // interpolates over ~100 ms instead of jumping across a multi-second span in one drawn frame.
+  if (last && stamp - last.t > IDLE_ANCHOR_GAP_MS) {
+    const anchorT = stamp - IDLE_ANCHOR_LEAD_MS;
+    const anchor = { ...last, t: anchorT };
+    delete anchor.anim;
+    if (Number.isFinite(last.clipTime) && last.clipRate !== 0) {
+      anchor.clipTime = last.clipTime + ((anchorT - last.t) / 1000) * (last.clipRate ?? 1);
+    }
+    r.buf.push(anchor);
+  }
+  r.late = noteLateness(r.late ?? null, serverNow() - stamp + sendWait(r.buf.map((s) => s.t), stamp));
   r.buf.push({ ...pose, t: stamp });
   setBodySeat(id, pose.seat ?? null);
   while (r.buf.length > BUF_MAX) r.buf.shift();
@@ -163,7 +190,7 @@ function applyPose(r, a, b, k) {
     if (r.lastPose != null) { r.lastPose = null; r.avatar.clearPose(); }
     return;
   }
-  if (!pa || pa === pb) {
+  if (!pa || pa === pb || k >= 1) {   // a held pose, whose two samples are different objects, is set once
     if (r.lastPose !== pb) { r.lastPose = pb; r.avatar.setPose(pb); }
     return;
   }
@@ -194,7 +221,7 @@ function blendXR(xa, xb, k) {
 function applyXRPresence(r, a, b, k) {
   const xb = b?.xr;
   if (!xb) {
-    if (r.xrOn) { r.xrOn = false; r.xrSample = null; if (r.xrHookAv) { r.xrHookAv.onBeforeVrmUpdate = null; resetFingers(r.xrHookAv.vrm); } r.xrHookAv = null; }
+    if (r.xrOn) { r.xrOn = false; r.xrSample = null; if (r.xrHookAv) { r.xrHookAv.onBeforeVrmUpdate = null; r.xrHookAv.trackedArms = null; resetFingers(r.xrHookAv.vrm); } r.xrHookAv = null; }
     return;
   }
   r.xrOn = true;
@@ -319,7 +346,7 @@ export function updateRemotes(dt, now = performance.now(), viewer = null) {
         r.avatar.setLimp(false);
         r.lastClip = seated.clip;
         const d = r.avatar.root.position.distanceTo(eye);
-        const every = Math.round((d < LOD_NEAR ? 1 : d < LOD_MID ? 2 : 4) * lodBias);
+        const every = r.avatar.meeting?.() ? 1 : Math.round((d < LOD_NEAR ? 1 : d < LOD_MID ? 2 : 4) * lodBias);
         r.lodAcc += dt;
         r.lodTick = (r.lodTick + 1) % Math.max(1, every);
         if (r.lodTick === 0) { r.avatar.update(r.lodAcc, now); r.lodAcc = 0; }
@@ -365,7 +392,7 @@ export function updateRemotes(dt, now = performance.now(), viewer = null) {
     }
 
     const d = r.avatar.root.position.distanceTo(eye);
-    const every = Math.round((d < LOD_NEAR ? 1 : d < LOD_MID ? 2 : 4) * lodBias);
+    const every = r.avatar.meeting?.() ? 1 : Math.round((d < LOD_NEAR ? 1 : d < LOD_MID ? 2 : 4) * lodBias);
     r.lodAcc += dt;
     r.lodTick = (r.lodTick + 1) % Math.max(1, every);
     if (r.lodTick === 0) { r.avatar.update(r.lodAcc, now); r.lodAcc = 0; }
@@ -376,7 +403,7 @@ export function updateRemotes(dt, now = performance.now(), viewer = null) {
 /** Mark someone as currently speaking, so other bodies turn to look at them. */
 export function noteSpeaking(id, ms = 4000) {
   const r = remotes.get(id);
-  if (r) r.speakingUntil = performance.now() + ms;
+  if (r && r.avatarPath !== HIDDEN_BODY) r.speakingUntil = performance.now() + ms;
 }
 
 let _gazeAt = 0;

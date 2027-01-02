@@ -1,6 +1,6 @@
 // hierarchy-test — the scene tree as a pure function of the world view
 // (shared/hierarchy.js), checked against the REAL
-// door (a scratch world, test/harness/scratchworld.ts, read back through
+// door (a scratch world, test/harness/scratch-world.ts, read back through
 // shared/protocol/view.js viewState) and against three.js composing Object3Ds the
 // way the renderer does.
 //
@@ -21,9 +21,9 @@
 // replaced by the door's `set parent` loop refusal; a body sitting down is presence, not a mount.
 import * as THREE from '../../client/node_modules/three/build/three.module.js';
 import { treeRows, treeOf, cycleRefusal, parentOps, worldPose, localOf, childrenOf, kindHint, ancestors } from '../../shared/hierarchy.js';
-import { inspectSchema, editOps, fieldAt, describeSchema } from '../../shared/editschema.js';
+import { inspectSchema, editOps, fieldAt, describeSchema } from '../../shared/edit-schema.js';
 import { qNorm, qFromYaw, qHeading } from '../../shared/rot.js';
-import { scratchWorld, flat } from '../harness/scratchworld.ts';
+import { scratchWorld, flat } from '../harness/scratch-world.ts';
 import { enc } from '../../shared/protocol/names.js';
 import { suite } from "../gate/suite.ts";
 
@@ -49,10 +49,10 @@ console.log('tree building from a world\'s view');
   const W = D.view().entities;
   const rows = treeRows(W);
   const shape = rows.map((r: any) => `${'  '.repeat(r.depth)}${r.id}`).join('|');
-  check('nesting: chair, marker, porch and table are roots; lamp under table; bulb under lamp', shape === 'chair|marker|porch|table|  lamp|    bulb', shape);
+  check('nesting: chair, the founded key light, marker, porch and table are roots; lamp under table; bulb under lamp', shape === 'chair|key-light|marker|porch|table|  lamp|    bulb', shape);
   check('a row counts its children (the disclosure)', rows.find((r: any) => r.id === 'table').kids === 1 && rows.find((r: any) => r.id === 'bulb').kids === 0);
   const folded = treeRows(W, { collapsed: new Set(['table']) }).map((r: any) => r.id).join(',');
-  check('folding a parent hides its subtree', folded === 'chair,marker,porch,table', folded);
+  check('folding a parent hides its subtree', folded === 'chair,key-light,marker,porch,table', folded);
   check('…and the folded row says closed', treeRows(W, { collapsed: new Set(['table']) }).find((r: any) => r.id === 'table').open === false);
   const m = (q: string) => (id: string) => id.includes(q);
   const hit = treeRows(W, { collapsed: new Set(['table', 'lamp']), matches: m('bulb') });

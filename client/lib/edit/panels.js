@@ -1,59 +1,59 @@
-import * as OP from '../../../shared/requests.js';
-import { worldHistoryRows, historyView, HISTORY_MODES, mergeHistory } from './historyrows.js';
-import { creditLine } from '../../../shared/libcredits.js';
+import { worldHistoryRows, historyView, HISTORY_MODES, mergeHistory } from './history-rows.js';
+import { creditLine } from '../../../shared/lib-credits.js';
 import { THREE } from '../core.js';
 import { bus, CONFIG } from '../base.js';
-import { serverNow } from '../serverclock.js';
-import { entities, bagOf, avatarMounts, drawnModelOf, objectNameOf } from '../world.js';
+import { serverNow } from '../server-clock.js';
+import { entities, componentMapOf, avatarMounts, drawnModelOf, objectNameOf } from '../world.js';
 import { compEntries, compKeys } from '../../../shared/protocol/view.js';
 import { hasLevel } from '../../../shared/protocol/perceive.js';
 import { requestDebug, sendRequest, replica, net } from '../net.js';
 import { flashHint, html } from '../ui/ui.js';
-import { openGripEditor } from './gripedit.js';
-import { makeSchemaFrame, resolveDelta, resolveDeltaEach, getScrubFeel, setScrubFeel, SCRUB_SPEEDS } from './fieldpanels.js';
-import { registerXRPanel, xrPanelsShown } from '../xr/xrpanels.js';
-import { sceneSelected, sceneSelect } from '../scenegraph.js';
+import { openGripEditor } from './grip-edit.js';
+import { makeSchemaFrame, resolveDelta, resolveDeltaEach, sharedRow, DIFFERS, getScrubFeel, setScrubFeel, SCRUB_SPEEDS } from './field-panels.js';
+import { registerXRPanel, xrPanelsShown } from '../xr/xr-panels.js';
+import { sceneSelected, sceneSelect } from '../scene-graph.js';
 const OCC_ROW = 'occupant:';
 import * as Sel from './selection.js';
-import { latestRead } from './latestread.js';
+import { latestRead } from './latest-read.js';
 import { backoff } from './backoff.js';
 import { state, onWorldChange } from '../state.js';
 import { treeRows, kindHint, ancestors } from '../../../shared/hierarchy.js';
-import { handleOf } from '../../../shared/thingref.js';
-import { refreshOutline, setRemoveHook, holdGhost, getTool as transformTool, setTool as setTransformTool, setSeePickFilter, workspaceMode, refuseWrite } from './build.js';
-import { armSocketPlacement, socketArmed, cancelSocketArm } from './socketedit.js';
+import { handleOf } from '../../../shared/entity-ref.js';
+import { setRemoveHook, holdGhost, getTool as transformTool, setTool as setTransformTool, setSeePickFilter, workspaceMode, refuseWrite } from './build.js';
+import { armSocketPlacement, socketArmed, cancelSocketArm } from './socket-edit.js';
 import { defsRegistry } from '../defs.js';
-import { WORLD_ID, describeWorld, worldPick, worldChoice } from '../../../shared/worldentity.js';
-import { WEATHERS } from '../../../shared/forecast.js';
-import { openNewScript, mayScript } from './scriptcard.js';
-import { structureTools, currentTool as structureTool, setTool as setStructureTool, newBuilding } from './structure_ui.js';
+import { WORLD_ID, describeWorld, worldPick, worldChoice } from '../../../shared/world-entity.js';
+import { WEATHERS, effectiveSky } from '../../../shared/forecast.js';
+import { openNewScript, mayScript } from './script-card.js';
+import { structureTools, currentTool as structureTool, setTool as setStructureTool, newBuilding } from './structure-ui.js';
 import { starterModels } from './catalog.js';
-import { spawnAhead } from '../xr/worldquad.js';
+import { spawnAhead } from '../xr/world-quad.js';
 import { libLabels, modelName } from '../assets.js';
-import { offIn } from '../realize/models_field.js';
+import { offIn } from '../realize/models-field.js';
 import { materializationStatus, retryMaterialization } from '../realize/models.js';
-import { schemaFor, commitEdit, commitMany, planEdit, keepView, setEditHooks, endGesture, foldRecord, mayShape, mayGround } from './inspect.js';
-import { channels, fieldAt, ADD_WORDS, libLabel } from '../../../shared/editschema.js';
-import { askCenter, confirmCenter } from './confirmcenter.js';
-import { frontOf, addOnFace } from '../facemedia.js';
-import { lightCasting } from '../render/lightgizmo.js';
+import { schemaFor, commitEdit, commitEach, commitMany, setEditHooks, endGesture, foldRecord, mayShape, mayGround } from './inspect.js';
+import { channels, fieldAt, ADD_WORDS, libLabel, absentWord } from '../../../shared/edit-schema.js';
+import { askCenter, confirmCenter } from './confirm-center.js';
+import { frontOf, addOnFace } from '../face-media.js';
+import { lightCasting } from '../render/light-gizmo.js';
 import { myState, frameOn } from '../player/controller.js';
-import { reindexCollider } from '../colliders.js';
 import * as Edits from './writes.js';
-import { isMineHidden, toggleMineHidden, showAllMine, myHiddenCount } from './myview.js';
+import { isMineHidden, toggleMineHidden, showAllMine, myHiddenCount } from './my-view.js';
 import { agoWords, touchWords } from '../../../shared/protocol/refusal.js';
 import { recordComponents } from '../../../shared/protocol/view.js';
 import { RANK, lockWord } from '../../../shared/protocol/roles.js';
-import { KEYHINTS, withKeys } from './keyhints.js';
-import { called } from '../ui/plainwords.js';
+import { KEYHINTS, withKeys, MOD, SHIFT, modKey, altKey } from './key-hints.js';
+import { keyLabel } from '../../../shared/input.js';
+import { called } from '../ui/entity-names.js';
+
+const EDIT_KEY = keyLabel('panel:edit') || 'B';
 
 const _wp = new THREE.Vector3();
-const round = (v, dp = 3) => +(+v).toFixed(dp);
 
 const FOLD_LS = 'ew-insp-fold';
 let folds = {};
 try { folds = JSON.parse(localStorage.getItem(FOLD_LS) || '{}'); } catch { }
-const foldKey = (id) => (id === WORLD_ID ? WORLD_ID : `${bagOf(id)?.model ?? '?'}`);
+const foldKey = (id) => (id === WORLD_ID ? WORLD_ID : `${componentMapOf(id)?.model ?? '?'}`);
 const isOpen = (id, g) => !(folds[foldKey(id)]?.[g]);
 function toggleFold(id, g) {
   const k = foldKey(id); folds[k] ??= {}; folds[k][g] = !folds[k][g];
@@ -90,6 +90,12 @@ export function openWorldCard(key) {
   if (key) scrollToEnvCard(key);   // as the Hierarchy's environment row does (G2-067)
 }
 const openEnvCard = (key) => { const g = `c:${key}`; if (!isOpen(WORLD_ID, g)) toggleFold(WORLD_ID, g); };
+/** Create ▸ Environment ▸ Sky or Eanpa sky: a world with no sky gets that one, and the sky's card opens either way. */
+export function createSky(system) {
+  if (state.st.sky == null) { const r = commitEdit(WORLD_ID, 'sky.system', system); if (r.errors?.length) flashHint(r.errors.join(' · '), 5000, 'attn'); }
+  else flashHint('This world already has a sky. Its kind is on this card.', 5000);
+  openWorldCard('sky');
+}
 /** After the repaint, the world card's header for `key` scrolled into view. */
 const scrollToEnvCard = (key) => { const title = schemaFor(WORLD_ID)?.sections?.list?.find((x) => x.key === key)?.title ?? key; requestAnimationFrame(() => cardHeader(title)?.scrollIntoView?.({ block: 'nearest' })); };
 const cardHeader = (title) => [...document.querySelectorAll('[data-frame="inspector"] .sp-group')].find((b) => b.textContent.replace(/^[▸▾]\s*/, '').trim().startsWith(title));
@@ -104,36 +110,37 @@ function loadWorldDefs() {
 }
 const worldName = () => replica.st?.entities?.['@world']?.c?.about?.name || CONFIG.world || 'World';
 const worldRowFields = () => ({ t: 'list', k: 'wsel', rows: [{ id: WORLD_ID, icon: 'globe', kind: 'World', label: worldName(), sub: describeWorld(state.st, serverNow(), { presets: skyPresets, clock: false }), active: worldSel(),
-  title: 'the world itself: its sky, weather, rules and settings. Click to edit them in the Inspector.' }, ...envRows()] });
+  title: 'The world itself: sky, weather, rules, and settings. Click to edit in Inspector.' }, ...envRows()] });
 const ENV = [
-  { key: 'sky', label: 'Sky', icon: 'sun', gone: 'a plain clear sky' },
-  { key: 'weather', label: 'Weather', icon: 'sparkle', gone: 'clear weather (a forecast stops too)' },
+  { key: 'sky', label: 'Sky', icon: 'sun', gone: 'no sky (the dark)' },
   { key: 'terrain', label: 'Terrain', icon: 'mountains', gone: 'the default flat ground' },
   { key: 'grass', label: 'Grass', icon: 'plant', gone: 'no grass' },
+  { key: 'environment', label: 'Environment', icon: 'lightbulb', gone: 'plain look (no custom fog, glow, or ambient light)' },
 ];
-const wxOf = () => state.st.sky?.weather ?? state.st.sky?.override?.weather ?? null;
+const hasWeather = () => state.st.sky?.system !== 'skymesh';   // the default sky has none
+const wxOf = () => (hasWeather() && state.st.sky ? effectiveSky(state.st.sky, serverNow()).weather ?? null : null);   // a forecast's too
 function removeEnv(key) {
   const e = ENV.find((x) => x.key === key); if (!e) return;
   const path = key === 'grass' ? 'grass.mow' : `${key}.remove`;
   const r = commitEdit(WORLD_ID, path, true);
-  flashHint(r.errors?.length ? r.errors.join(' · ') : `${e.label} removed: ${e.gone} (Ctrl+Z brings it back)`, r.errors?.length ? 5000 : 2600, r.errors?.length ? 'attn' : undefined);
+  flashHint(r.errors?.length ? r.errors.join(' · ') : `${e.label} removed: ${e.gone} (${modKey('Z')} undoes)`, r.errors?.length ? 5000 : 2600, r.errors?.length ? 'attn' : undefined);
   repaintAll();
 }
 function envRows() {
   const mayLook = mayShape() !== false, mayTerrain = mayGround() !== false;
-  return ENV.filter((e) => (e.key === 'weather' ? wxOf() && wxOf() !== 'clear' : state.st[e.key] != null)).map((e) => { const may = e.key === 'terrain' ? mayTerrain : mayLook; return {
+  return ENV.filter((e) => state.st[e.key] != null).map((e) => { const may = e.key === 'terrain' ? mayTerrain : mayLook; return {
     id: `env:${e.key}`, icon: e.icon, label: e.label, indent: true, active: worldSel() && envFocus() === e.key,
-    sub: e.key === 'weather' ? wxOf() : undefined,
-    title: `the world's ${e.label.toLowerCase()}: click to edit it in the Inspector${may ? `; ✕ removes it (${e.gone})` : ''}`,
+    sub: e.key === 'sky' && wxOf() !== 'clear' ? wxOf() ?? undefined : undefined,
+    title: `World ${e.label.toLowerCase()} — click to edit in Inspector${may ? `; ✕ removes (${e.gone})` : ''}`,
     actions: may ? [{ k: 'envdel', label: '✕', danger: true, hover: true, title: `remove: ${e.gone}` }] : [] }; });
 }
-const HOPTS = { ids: 'show ids', kinds: 'show kinds', comps: 'list components' };
-let hopts = { ids: false, kinds: false, comps: false, only: null };
+const HOPTS = { ids: 'show ids', idsFirst: 'ids first', kinds: 'show kinds', comps: 'list components' };
+let hopts = { ids: false, idsFirst: false, kinds: false, comps: false, only: null };
 const ONLY = {
   all: { label: 'show every row', test: null },
   off: { label: 'only switched off', none: 'is switched off', test: (id, w) => w[id]?.disabled === true },
   mine: { label: 'only hidden in my view', none: 'is hidden in your view', test: (id) => isMineHidden(id) },
-  locked: { label: 'only locked', none: 'is locked', test: (id) => !!bagOf(id)?.lock },
+  locked: { label: 'only locked', none: 'is locked', test: (id) => !!componentMapOf(id)?.lock },
 };
 try { Object.assign(hopts, JSON.parse(localStorage.getItem('ew.hierarchy.view') ?? '{}')); } catch { }
 const saveHopts = () => { try { localStorage.setItem('ew.hierarchy.view', JSON.stringify(hopts)); } catch { } };
@@ -150,16 +157,16 @@ function completeRefPick(targetId) {
   repaintAll();
   return true;
 }
-/** Every selected id, primary first, live things only. */
+const inWorld = (id) => !!state.st.entities?.[id];
+/** Every selected thing still in the world, the active one first: one switched off, or still loading, has no object and stays selected. */
 export function selection() {
   const s = Sel.selection();
-  return s.kind === 'things' ? s.ids.filter((id) => entities.get(id)) : [];
+  return s.kind === 'things' ? s.ids.filter(inWorld) : [];
 }
-const removable = () => { const s = Sel.selection(); return s.kind === 'things' ? s.ids.filter((id) => state.st.entities?.[id]) : []; };
 let hAnchor = null;
 function rangeSelect(id, add) {
-  const rows = visibleRows.filter((r) => entities.get(r));
-  const from = [hAnchor, Sel.active()].find((a) => a != null && rows.includes(a) && Sel.isSelected(a));
+  const rows = visibleRows.filter(inWorld);
+  const from = [hAnchor, Sel.primary()].find((a) => a != null && rows.includes(a) && Sel.isSelected(a));
   const i = rows.indexOf(from), j = rows.indexOf(id);
   if (i < 0 || j < 0) { sceneSelect(id); hAnchor = id; return true; }
   const run = i <= j ? rows.slice(i, j + 1) : rows.slice(j, i + 1).reverse();
@@ -167,8 +174,7 @@ function rangeSelect(id, add) {
   return true;
 }
 function extendSelection(id) {
-  if (!entities.get(id)) return;
-  Sel.toggle(id);
+  if (inWorld(id)) Sel.toggle(id);
 }
 let behaviors = [];
 const running = (b) => b.status === 'active' || b.status === 'asleep';
@@ -277,7 +283,7 @@ function readOnlyInspectorFields(id = sceneSelected()) {
 
 function badgesFor(id) {
   const out = [];
-  for (const [type, data] of compEntries(bagOf(id))) {
+  for (const [type, data] of compEntries(componentMapOf(id))) {
     if (type === 'lock' || type === 'hidden' || type === 'label') continue;
     if (type === 'motion' || type.startsWith('motion:')) out.push(`${type}(${data?.type ?? '…'})`);
     else if (type === 'reactions') out.push(`${type}(${Object.keys(data ?? {}).join(',')})`);
@@ -289,6 +295,7 @@ function badgesFor(id) {
 }
 
 let claimsByOthers = {};
+bus.on('edit-dropped', repaintAll);   // a field may still show what was refused
 bus.on('claims', (c) => { claimsByOthers = c ?? {}; repaintAll(); });
 function hierarchyFields() {
   if (isSeeView()) return readOnlyHierarchyFields();
@@ -300,9 +307,9 @@ function hierarchyFields() {
   const world = state.st.entities ?? {};
   const sel = sceneSelected();
   const q = filter.trim().toLowerCase();
-  const nameOnly = (id) => { const c = bagOf(id); const l = c?.label; return typeof l === 'string' && l ? l : typeof c?.socket?.name === 'string' ? c.socket.name : null; };
+  const nameOnly = (id) => { const c = componentMapOf(id); const l = c?.label; return typeof l === 'string' && l ? l : typeof c?.socket?.name === 'string' ? c.socket.name : null; };
   const shownName = (id) => nameOnly(id) ?? (drawnModelOf(id) ? String(objectNameOf(id)) : (kindHint(world[id]) || 'thing'));
-  const labelOf = (id) => { const l = shownName(id); return hopts.ids ? `${l}  (${id})` : l; };
+  const idOf = (id) => (hopts.ids ? { idText: id, idFirst: hopts.idsFirst } : {});   // drawn dim beside the name (widgets.js)
   const twinOf = (() => { if (hopts.ids) return () => null; const all = Object.keys(world).filter((k) => k !== WORLD_ID); const groups = new Map();
     for (const k of all) { const key = `${world[k]?.parent?.to ?? ''}\u0000${shownName(k).trim().toLowerCase()}`; groups.set(key, (groups.get(key) ?? 0) + 1); }
     return (id) => (groups.get(`${world[id]?.parent?.to ?? ''}\u0000${shownName(id).trim().toLowerCase()}`) > 1 ? `#${handleOf(id, all)}` : null); })();
@@ -311,12 +318,12 @@ function hierarchyFields() {
   const matches = q || only ? (id) => (!q || textHit(id)) && (!only || only(id, world)) : null;
   const underOk = (id) => !only || only(id, world);
   const occupantsOf = (id) => (occupants.get(id) ?? []).map((r) => ({ id: `${OCC_ROW}${r}`, match: (q ? r.toLowerCase().includes(q) : !only) && underOk(id) }));
-  const compsOfRow = (id) => (hopts.comps ? compKeys(bagOf(id)).filter((k) => k !== 'label').sort().map((k) => ({ id: `comp:${id}:${k}`, match: (q ? k.toLowerCase().includes(q) : !only) && underOk(id) })) : []);
+  const compsOfRow = (id) => (hopts.comps ? compKeys(componentMapOf(id)).filter((k) => k !== 'label').sort().map((k) => ({ id: `comp:${id}:${k}`, match: (q ? k.toLowerCase().includes(q) : !only) && underOk(id) })) : []);
   const underOf = (id) => [...occupantsOf(id), ...compsOfRow(id)];
   const rows = treeRows(world, { collapsed: { has: isFolded }, matches, extra: underOf }).map((t) => {
     if (t.extra && t.id.startsWith('comp:')) return { id: t.id, label: t.id.slice(t.id.lastIndexOf(':') + 1), depth: t.depth, noDrag: true, dim: true, title: `a component of ${t.id.slice(5, t.id.lastIndexOf(':'))}: click to select it` };
     if (t.extra) return { id: t.id, label: `🧍 ${t.id.slice(OCC_ROW.length)}`, depth: t.depth, noDrag: true };
-    const id = t.id; const bag = bagOf(id) ?? {};
+    const id = t.id; const bag = componentMapOf(id) ?? {};
     const badges = hopts.kinds ? badgesFor(id) : [];
     const off = offIn(world, id);
     const status = !off ? materializationStatus(id) : null;
@@ -329,10 +336,10 @@ function hierarchyFields() {
     if (off && !selfOff) badges.push('off (above)');
     const bpLink = world[id]?.['copy-of'];
     const sub = bpLink && typeof bpLink === 'object' ? `${kindHint(world[id])} · ${bpLink.hash ? `${bpLink.name ?? 'blueprint'} copy` : `part ${bpLink.part}`}` : kindHint(world[id]);
-    let heldBy = null; for (let p = world[id]?.parent?.to, n = 0; p && n < 32 && !heldBy; p = world[p]?.parent?.to, n++) if (bagOf(p)?.lock) heldBy = p;
+    let heldBy = null; for (let p = world[id]?.parent?.to, n = 0; p && n < 32 && !heldBy; p = world[p]?.parent?.to, n++) if (componentMapOf(p)?.lock) heldBy = p;
     const title = [nameOnly(id) ? `${nameOnly(id)}  (id ${id})` : `id ${id}`, sub].filter(Boolean).join(' — ');
-    return { id, label: labelOf(id), ...(hopts.kinds ? { sub } : {}), title, depth: t.depth, active: id === sel, multi: id !== sel && Sel.isSelected(id), badges, locked: !!bag.lock, mine: isMineHidden(id),
-      ...(bag.lock ? { lockLevel: lockWord(lockStrengthOf(id), bagOf('@world') ?? {}) } : {}), ...(heldBy && !bag.lock ? { heldBy, heldByLabel: labelOf(heldBy) } : {}),
+    return { id, label: shownName(id), ...idOf(id), ...(hopts.kinds ? { sub } : {}), title, depth: t.depth, active: id === sel, multi: id !== sel && Sel.isSelected(id), badges, locked: !!bag.lock, mine: isMineHidden(id),
+      ...(bag.lock ? { lockLevel: lockWord(lockStrengthOf(id), componentMapOf('@world') ?? {}) } : {}), ...(heldBy && !bag.lock ? { heldBy, heldByLabel: hopts.ids ? `${shownName(heldBy)} (${heldBy})` : shownName(heldBy) } : {}),
       lockable: Edits.mayLift() && (!bag.lock || mayLiftLevel(id)),   // only someone with `build` locks and unlocks (writes.js mayLift; spec/PROTOCOL.md §7 Locks); a lock above your rank isn't yours to lift
       enabled: !selfOff, ...(off ? { off: true } : {}),
       kids: t.kids, open: t.open, ...(t.dim ? { dim: true } : {}) };
@@ -340,17 +347,17 @@ function hierarchyFields() {
   for (const r of rows) {
     if (String(r.id).startsWith(OCC_ROW) || String(r.id).startsWith('comp:')) continue;
     const mounted = !!world[r.id]?.parent;
-    const lab = bagOf(r.id)?.label;
+    const lab = componentMapOf(r.id)?.label;
     r.rename = typeof lab === 'string' ? lab : '';
     r.menu = [
       { k: 'rename', label: 'rename  (F2)' },
       { k: 'find', label: 'find  (F)' },
-      { k: 'duplicate', label: 'duplicate  (Ctrl+D)', title: KEYHINTS.duplicate.before },
+      { k: 'duplicate', label: `duplicate  (${modKey('D')})`, title: KEYHINTS.duplicate.before },
       { k: 'attach', label: arming === r.id ? 'cancel parent pick' : 'parent to…' },
       ...(mounted ? [{ k: 'detach', label: 'unparent' }] : []),
       ...(r.lockable === false ? [] : [{ k: 'lock', label: r.locked ? 'unlock' : 'lock in place' }]),
       { k: 'myhide', label: r.mine ? 'show in my view (only you)' : 'hide in my view (only you)' },
-      { k: 'hide', label: bagOf(r.id)?.hidden === true ? 'make visible to everyone' : 'make invisible to everyone' },
+      { k: 'hide', label: componentMapOf(r.id)?.hidden === true ? 'make visible to everyone' : 'make invisible to everyone' },
       { k: 'off', label: world[r.id]?.disabled === true ? 'switch on' : 'switch off (for everyone)' },
       { k: 'remove', label: 'remove  (X)', danger: true },
     ];
@@ -364,12 +371,12 @@ function hierarchyFields() {
         { k: 'fold:all-open', label: '  expand all' }, { k: 'fold:all-shut', label: '  collapse all' }] },
     ...(myHiddenCount() ? [{ t: 'btn', k: 'myshowall', label: `${myHiddenCount()} hidden in your view · show all`, bar: true, hint: 'things you hid with the eye: only your view, nobody else is affected' }] : []),
     worldRowFields(),
-    { t: 'tree', k: 'sel', rows, settle: enabledSettle, rootDrop: 'drop here: no parent', empty: q ? `nothing matches "${filter}"` : only ? `nothing ${ONLY[hopts.only].none}` : 'nothing placed yet — press B in the world to place things' },
+    { t: 'tree', k: 'sel', rows, settle: enabledSettle, rootDrop: 'drop here: no parent', empty: q ? `nothing matches "${filter}"` : only ? `nothing ${ONLY[hopts.only].none}` : `Nothing placed yet — use ${EDIT_KEY} in the world to place things` },
   ];
 }
 function myHide(id) {
   const on = toggleMineHidden(id);
-  flashHint(on ? html`${thingName(id)} hidden in <b>your</b> view only: not drawn, not clickable, still solid. Nobody else is affected` : `${thingName(id)} shown again`, 2400);
+  flashHint(on ? html`${thingName(id)} hidden in <b>your</b> view only (still solid; others still see it)` : `${thingName(id)} shown again`, 2400);
   repaintAll();
 }
 function hierarchyDispatch(action, payload, _field, opts = {}) {
@@ -387,13 +394,16 @@ function hierarchyDispatch(action, payload, _field, opts = {}) {
   }
   let sel = sceneSelected();
   switch (action) {
-    case 'hopt:ids': case 'hopt:kinds': case 'hopt:comps': { const k = action.slice(5); hopts[k] = !hopts[k]; saveHopts(); repaintAll(); return; }
+    case 'hopt:ids': case 'hopt:idsFirst': case 'hopt:kinds': case 'hopt:comps': { const k = action.slice(5); hopts[k] = !hopts[k];
+      if (k === 'idsFirst' && hopts.idsFirst) hopts.ids = true;
+      if (!hopts.ids) hopts.idsFirst = false;
+      saveHopts(); repaintAll(); return; }
     case 'honly:all': case 'honly:off': case 'honly:mine': case 'honly:locked': { const k = action.slice(6); hopts.only = k === 'all' ? null : k; saveHopts(); repaintAll(); return; }
     case 'myhide': myHide(payload); return;
-    case 'enable': { const id = payload?.id ?? payload; if (id) setEnabled(id, payload?.on ?? state.st.entities[id]?.disabled === true); return; }
+    case 'enable': { const id = payload?.id ?? payload; if (id) setEnabled([id], payload?.on ?? state.st.entities[id]?.disabled === true); return; }
     case 'myshowall': { const n = showAllMine(); flashHint(`${n} shown again`, 2000); repaintAll(); return; }
     case 'wsel': {
-      if (arming || armingRef) { arming = null; armingRef = null; flashHint('the world is not a thing to point at — pick a thing; a drop on the root strip unparents', 4000); break; }
+      if (arming || armingRef) { arming = null; armingRef = null; flashHint('Pick a thing, not the world; drop on the root strip to unparent.', 4000); break; }
       const env = String(payload ?? '').startsWith('env:') ? String(payload).slice(4) : null;
       if (env) openEnvCard(env);
       selectWorld(env);
@@ -421,17 +431,17 @@ function hierarchyDispatch(action, payload, _field, opts = {}) {
     case 'attach': {
       if (arming === payload) { arming = null; flashHint('attach cancelled', 3000); break; }
       arming = payload ?? sel;
-      if (arming) { sceneSelect(arming); flashHint(html`now click <b>${arming}</b>'s new parent — a row here, or the thing itself in the world`, 5000); }
+      if (arming) { sceneSelect(arming); flashHint(html`Click <b>${arming}</b>'s new parent in the list or world`, 5000); }
       break;
     }
     case 'detach': reparent(payload ?? sel, null); break;
-    case 'remove': { const ids = payload && !Sel.isSelected(payload) ? [payload] : removable(); if (ids.length) removeMany(ids); break; }
+    case 'remove': { const ids = payload && !Sel.isSelected(payload) ? [payload] : selection(); if (ids.length) removeMany(ids); break; }
     case 'drop': reparent(payload?.id, payload?.onto); break;
     case 'filter': filter = String(payload ?? ''); break;
     case 'open': { const id = typeof payload === 'object' ? payload?.id : payload, deep = typeof payload === 'object' && !!payload?.deep;
       const was = isFolded(id); for (const k of deep ? [id, ...descendantsOf(id)] : [id]) setFolded(k, !was); saveFolds(); break; }
     case 'fold:all-open': case 'fold:all-shut': { const shut = action.endsWith('shut'); for (const k of Object.keys(state.st.entities ?? {})) setFolded(k, shut); saveFolds(); repaintAll(); return; }
-    case 'hide': { const id = payload ?? sel; if (id) commitEdit(id, 'flags.hidden', bagOf(id)?.hidden !== true); break; }
+    case 'hide': { const id = payload ?? sel; if (id) commitEdit(id, 'flags.hidden', componentMapOf(id)?.hidden !== true); break; }
     case 'off': { const id = payload ?? sel; if (id) commitEdit(id, 'flags.disabled', state.st.entities[id]?.disabled !== true); break; }
     case 'duplicate': duplicate(payload ?? sel); break;
     case 'step': {
@@ -458,7 +468,7 @@ function duplicate(id) {
   const rec = foldRecord(id); const obj = entities.get(id);
   if (!rec || !obj) return;
   const n = (dupCount.get(id) ?? 0) + 1; dupCount.set(id, n);
-  const nudge = n === 2 && !rec?.['copy-of'] ? html` · copies are <b>independent</b>: for copies a newer version can be offered to, <b>Save as blueprint</b> and place them from Build ▸ Blueprints` : '';
+  const nudge = n === 2 && !rec?.['copy-of'] ? html` · copies are <b>independent</b>; use <b>Save as blueprint</b> for updatable copies` : '';
   const since = Sel.mark();
   Edits.duplicate(id).then((r) => { const nid = r.ok && r.refs?.[0]?.id; if (!nid) return;
     const out = Edits.idOut(nid); flashHint(html`<b>${called(out)}</b> — a copy of ${called(id)}${nudge}`, nudge ? 8000 : 4000); setTimeout(() => { if (entities.has(out) && Sel.mark() === since) sceneSelect(out); }, 400); });
@@ -466,26 +476,28 @@ function duplicate(id) {
 
 const lockStrength = new Map(), lockAsk = backoff();
 const lockStrengthOf = (id) => {
-  if (!bagOf(id)?.lock) return RANK.builder;
+  if (!componentMapOf(id)?.lock) return RANK.builder;
   if (!lockStrength.has(id)) { const ask = {}; lockStrength.set(id, ask);
     const again = () => setTimeout(() => { if (lockStrength.get(id) === ask) { lockStrength.delete(id); repaintAll(); } }, lockAsk.next());
-    sendRequest('inspect', { id }).then((r) => { if (lockStrength.get(id) !== ask) return; if (!r?.ok) return again();
+    ask.over = sendRequest('inspect', { id }).then((r) => { if (lockStrength.get(id) !== ask) return; if (!r?.ok) return again();
       const k = r.lock?.rank; lockAsk.reset(); lockStrength.set(id, Number.isFinite(k) ? k : RANK.builder); repaintAll(); }).catch(again); }
   const k = lockStrength.get(id); return Number.isFinite(k) ? k : RANK.builder; };
+/** How strong these locks are, known before anything is decided by it: a promise. One whose answer fails is judged as a builder's. */
+const lockStrengthsKnown = (ids) => Promise.all(ids.map((id) => { lockStrengthOf(id); return lockStrength.get(id)?.over; }));
 const myRank = () => (Number.isFinite(net.myRights?.rank) ? net.myRights.rank : RANK[net.myRights?.role] ?? RANK.builder);
 const lockerOf = (id) => authorityInspect(id)?.touched?.lock?.by ?? null;
 const mayLiftLevel = (id) => myRank() >= lockStrengthOf(id);
 async function toggleLock(id) {
-  const lk = bagOf(id)?.lock;
+  const lk = componentMapOf(id)?.lock;
   if (!Edits.mayLift()) { flashHint('only builders and owners can lock or unlock things here'); return; }
   if (!lk) { Edits.lock(id, true); return; }
   const lockNow = () => sendRequest('inspect', { id }).then((r) => (r?.ok ? r.touched?.lock ?? null : null), () => null);
   const asked = await lockNow();
-  const by = asked?.by ?? lockerOf(id), word = lockWord(lockStrengthOf(id), bagOf('@world') ?? {});
+  const by = asked?.by ?? lockerOf(id), word = lockWord(lockStrengthOf(id), componentMapOf('@world') ?? {});
   if (by && by !== net.you) {
-    const yes = await confirmCenter({ title: 'Unlock it?', body: `${Edits.nameOf(by)} locked this (${word} may lift it). Unlocking lets anyone who may build here move or remove it; History shows who unlocked it.`, ok: 'Unlock', cancel: 'Keep it locked' });
+    const yes = await confirmCenter({ title: 'Unlock it?', body: `${Edits.nameOf(by)} locked this (${word} may unlock). Unlocking lets builders edit or delete it; History logs the unlock.`, ok: 'Unlock', cancel: 'Keep it locked', safe: true });
     if (!yes) return;
-    if (!bagOf(id)?.lock) return;
+    if (!componentMapOf(id)?.lock) return;
     if ((await lockNow())?.seq !== asked?.seq) return toggleLock(id);
   }
   Edits.lock(id, false);
@@ -501,61 +513,34 @@ function findSelected() {
 const RESET = { pos: { 'pos.x': 0, 'pos.y': 0, 'pos.z': 0 }, rot: { 'rot.x': 0, 'rot.y': 0, 'rot.z': 0 }, scale: { 'pos.sx': 1, 'pos.sy': 1, 'pos.sz': 1 } };
 const RESET_Q = { 'rot.qx': 0, 'rot.qy': 0, 'rot.qz': 0, 'rot.qw': 1 };
 function resetTransform(what) {
-  const ids = selection(); if (!ids.length) { flashHint('select something first: Alt+G resets its translate, Alt+E rotate, Alt+R scale, Ctrl+G all three', 3500); return; }
-  const want = what === 'all' ? { ...RESET.pos, ...RESET.rot, ...RESET.scale } : RESET[what]; if (!want) return;
-  for (const id of ids) {
+  const ids = selection(); if (!ids.length) { flashHint(`Select something first (${altKey('G')} position, ${altKey('E')} rotation, ${altKey('R')} scale, ${modKey('G')} all)`, 3500); return; }
+  const want = what === 'all' ? { ...RESET.pos, ...RESET.rot, ...RESET.scale } : RESET[what], word = `${{ all: 'transform', pos: 'translate', rot: 'rotate', scale: 'scale' }[what]} reset`; if (!want) return;
+  commitMany(ids, (id) => {
     const have = new Set(channels(schemaFor(id)).map((c) => c.key));
     const wantHere = 'rot.x' in want && !have.has('rot.x') ? { ...want, ...RESET_Q } : want;
-    const edits = Object.fromEntries(Object.entries(wantHere).filter(([k]) => have.has(k)));
-    if (Object.keys(edits).length) commitMany(id, edits, what === 'all' ? 'transform reset' : `${{ pos: 'translate', rot: 'rotate', scale: 'scale' }[what]} reset`);
-  }
-  flashHint(`${what === 'all' ? 'transform' : { pos: 'translate', rot: 'rotate', scale: 'scale' }[what]} reset${ids.length > 1 ? ` on ${ids.length} things` : ''} — Ctrl+Z undoes`, 2200);
+    return Object.fromEntries(Object.entries(wantHere).filter(([k]) => have.has(k)));
+  }, word);
+  flashHint(`${word}${ids.length > 1 ? ` on ${ids.length} things` : ''} — ${modKey('Z')} undoes`, 2200);
 }
 
 let painted = [];
-let gesture = null;
-function endPoseScrub() { if (gesture?.gen) Edits.putBack(gesture.gen, [gesture.id]); gesture = null; }
 
-function drivenBy(id, obj) {
-  if (obj?.userData?.mountedTo) return null;
-  const m = bagOf(id)?.motion;
-  return m?.type && !m.part ? 'motion' : null;
-}
-function restPose(id, obj) {
-  const rec = foldRecord(id);
-  return rec
-    ? { pos: (rec.pos ?? [0, 0, 0]).map((v) => round(v)), yaw: round(rec.yaw ?? 0, 4), scale: round(rec.scale ?? 1) }
-    : { pos: [round(obj.position.x), round(obj.position.y), round(obj.position.z)], yaw: round(obj.rotation.y, 4), scale: round(obj.scale?.x ?? 1) };
-}
-
+/** Several things: the cards of one, with what they all have. A value that differs shows — and typing sets every one. */
 function multiFields(ids) {
-  const act = ids.includes(Sel.active()) ? Sel.active() : ids[0];
-  const order = [act, ...ids.filter((x) => x !== act)];
-  const schemas = order.map((id) => schemaFor(id));
-  const chans = schemas.map((sc) => new Map(channels(sc).map((c) => [c.key, c])));
-  const others = order.slice(1).map(thingName);
+  const [act, ...rest] = ids, others = rest.map((x) => schemaFor(x)), schema = schemaFor(act);
+  const all = (test) => { const n = ids.filter(test).length; return { on: n === ids.length, some: n > 0 && n < ids.length }; };
+  const off = all((id) => state.st.entities[id]?.disabled !== true), mine = all(isMineHidden), lk = all((id) => !!componentMapOf(id)?.lock), some = 'Some are, some aren\'t. ';
   const f = [
+    { ...enabledBox(act), value: off.on, mixed: off.some, hint: `${off.some ? some : ''}Toggle all ${ids.length} things on or off for everyone.` },
     { t: 'info', label: '', vrLabel: 'selection', value: thingName(act), bar: true, cls: 'sp-title' }, idHandleRow(act),
-    { t: 'info', label: '', value: `+ ${ids.length - 1} more`, bar: true, cls: 'sp-more', hint: `also selected: ${others.join(', ')}` },
-    { t: 'info', label: '', value: 'typing sets every one · Ctrl-click to drop one · one undo' },
+    { t: 'info', label: '', value: `+ ${rest.length} more`, bar: true, cls: 'sp-more', hint: `Also selected: ${rest.map(thingName).join(', ')}. Edits apply to all in one undo; ${MOD}-click to deselect.` },
+    { t: 'btn', k: 'myhide', icon: mine.on ? 'eyeOff' : 'eye', label: '', on: mine.on, bar: true, deskOnly: true, cls: 'sp-iconbtn sp-mine', hint: `${mine.some ? some : ''}${mine.on ? 'Show' : 'Hide'} all ${ids.length} in your view only.` },
+    { t: 'btn', k: 'hlock', icon: lk.on ? 'lock' : 'lockOpen', label: '', on: lk.on, bar: true, deskOnly: true, cls: 'sp-iconbtn', hint: `${lk.some ? some : ''}${lk.on ? 'Unlock' : 'Lock'} all ${ids.length}.` },
   ];
-  f.push({ t: 'group', k: 'channels', label: 'Channels (shared)', open: true });
-  for (const c of chans[0].values()) {
-    const all = chans.map((m) => m.get(c.key)).filter(Boolean);
-    if (all.length !== ids.length) continue;
-    const mixed = all.some((x) => Math.abs(x.value - c.value) > 1e-9);
-    f.push({ ...c, k: `ch:${c.key}`, label: c.group === 'pos' ? c.label : `${c.group} · ${c.label ?? c.k}`, compact: true, mixed,
-      disabled: all.some((x) => x.disabled), driven: undefined, hint: mixed ? '— : it differs across the selection; typing sets every one' : c.hint });
-  }
-  f.push({ t: 'group', k: 'flags', label: 'Flags', open: true });
-  for (const k of ['lock', 'hidden']) {
-    const vals = ids.map((id) => bagOf(id)?.[k] === true);
-    const on = vals.every(Boolean), mixed = vals.some(Boolean) && !on;
-    f.push({ t: 'check', k: `ed:flags.${k}`, label: k === 'lock' ? 'locked in place' : 'hidden', value: on, mixed, hint: mixed ? '— : some are, some aren\'t; checking sets every one' : undefined });
-  }
+  if (schema.sections) pushCards(f, schema, act, { others });
   f.push({ t: 'btn', k: 'remove', label: `remove ${ids.length}`, danger: true, vrOnly: true });
-  painted = f;
-  return f;
+  painted = filterFields(f, ifilter);
+  return painted;
 }
 
 let ifilter = '';
@@ -586,28 +571,31 @@ function cardRow(schema, id, addr) {
   return r;
 }
 function pushCards(f, schema, id, opts = {}) {
-  const { locked = false, afterTransform = [], away = null } = opts;
-  const touched = id !== WORLD_ID ? authorityInspect(id)?.touched ?? {} : {};
+  const { locked = false, afterTransform = [], away = null, others = null } = opts;   // others: the schemas of the other things selected (multiFields); a card shows where each has its like
+  const touched = id !== WORLD_ID && !others ? authorityInspect(id)?.touched ?? {} : {};
   for (const sec of schema.sections.list) {
     if (sec.type === 'Parent' && !opts.withParent) continue;
+    if (others && [schema, ...others].some((sc) => !sc.sections?.list.some((x) => x.type === sec.type && wireOf(x) === wireOf(sec) && x.present !== false))) continue;
+    const before = f.length;
     const key = `c:${sec.key ?? sec.type}`;
     const prov = sec.present !== false ? touchLine(touched[wireOf(sec)]) : null;
-    const acts = sec.removable && sec.key ? [{ k: `ed:remove.${sec.key}`, icon: 'x', title: `remove ${sec.title}`, danger: true }] : [];
+    const acts = sec.removable && sec.key && !others ? [{ k: `ed:remove.${sec.key}`, icon: 'x', title: `remove ${sec.title}`, danger: true }] : [];
     const dot = sec.trusted ? 'trusted' : sec.draft ? 'draft' : (sec.key && String(sec.key).includes('/') ? 'foreign' : null);
     const isCard = sec.type !== 'Transform';
-    f.push({ t: 'group', k: key, ...(isCard ? { card: true } : {}), actions: acts, ...(dot ? { dot } : {}), label: `${sec.title}${locked && sec.type === 'Transform' ? ' 🔒' : ''}${sec.present === false ? (sec.type === 'Parent' ? ' · none' : ' · default') : ''}`, ...(away && sec.type === 'Transform' ? away : {}), hint: `${prov ? `${prov}\n` : ''}${sec.summary} — ${sec.category} · engine record ${(sec.hash ?? 'draft').slice(0, 12)}${sec.status ? ` · ${sec.status}${sec.status === 'trial' ? ' (its shape may change during the alpha)' : ''}` : ''}${sec.part ? ` · part: ${sec.part}` : ''}`, open: isOpen(id, key), ...(prov ? { prov } : {}) });
-    for (const [label, value] of sec.info ?? []) f.push({ t: 'info', label, value });
+    f.push({ t: 'group', k: key, ...(isCard ? { card: true } : {}), actions: acts, ...(dot ? { dot } : {}), label: `${sec.title}${locked && sec.type === 'Transform' ? ' 🔒' : ''}${sec.present === false ? ` · ${absentWord(sec.type)}` : ''}`, ...(away && sec.type === 'Transform' ? away : {}), hint: `${prov ? `${prov}\n` : ''}${sec.summary} — ${sec.category} · ${(sec.hash ?? 'draft').slice(0, 12)}${sec.status ? ` · ${sec.status}${sec.status === 'trial' ? ' (may change in alpha)' : ''}` : ''}${sec.part ? ` · part: ${sec.part}` : ''}`, open: isOpen(id, key), ...(prov ? { prov } : {}) });
+    if (!others) for (const [label, value] of sec.info ?? []) f.push({ t: 'info', label, value });
     const quat = [];
     for (const addr of sec.fields) {
-      const r = cardRow(schema, id, addr); if (!r || r.alias) continue;
+      let r = cardRow(schema, id, addr); if (r && others) r = sharedRow(r, others.map((sc) => fieldAt(sc, addr))); if (!r || r.alias) continue;
       if (r.row === 'quat' || addr === 'rot.order') quat.push(r); else f.push(r);
     }
     if (quat.length && sec.quatOpen && (isOpen(id, key) || ifilter.trim())) {
       const qk = `${key}:quat`;
-      f.push({ t: 'group', k: qk, label: 'Advanced', hint: 'rotation order and the quaternion (the rotation as it is stored: four numbers that never gimbal-lock) — rarely needed until rigs', open: isOpen(id, qk) });
+      f.push({ t: 'group', k: qk, label: 'Advanced', hint: 'Rotation order and stored quaternion (avoids gimbal lock; rarely needed outside rigs).', open: isOpen(id, qk) });
       f.push(...quat);
     }
-    if (sec.removable && sec.key) f.push({ t: 'btn', k: `ed:remove.${sec.key}`, label: `remove ${sec.title}`, danger: true, vrOnly: true });
+    if (others && f.length === before + 1) f.pop();   // nothing in it they can share
+    if (sec.removable && sec.key && !others) f.push({ t: 'btn', k: `ed:remove.${sec.key}`, label: `remove ${sec.title}`, danger: true, vrOnly: true });
     if (sec.type === 'Transform' && afterTransform.length) f.push(...afterTransform);
   }
 }
@@ -618,7 +606,7 @@ function worldFields() {
     { t: 'info', label: 'name', value: worldName(), hint: 'the world itself: its sky, weather, ground and grass are its components' },
     { t: 'info', label: 'id', value: WORLD_ID, dim: true, hint: 'the world entity\'s permanent id: agents and scripts name it @world' },
   ];
-  if (mayShape() === false) f.push({ t: 'info', label: '', value: mayGround() === false ? 'shaping the world needs editWorld (an owner\'s; an owner can grant it to a role), and the ground needs build — read-only for you' : 'the sky, weather and grass need editWorld (an owner\'s; an owner can grant it to a role) — read-only for you; the ground is yours to shape' });
+  if (mayShape() === false) f.push({ t: 'info', label: '', value: mayGround() === false ? 'World settings require editWorld and terrain requires build — read-only for you.' : 'Sky, weather, and grass require editWorld (read-only); you can still edit terrain.' });
   pushCards(f, schema, WORLD_ID);
   if (!state.st.terrain) {
     const at = f.findIndex((x) => x.t === 'info' && /no terrain authored/.test(String(x.value ?? '')));
@@ -655,16 +643,16 @@ function lastChange(id) {
   return v.created ? `made by ${Edits.nameOf(v.by)} · ${ago(v.ts)}` : `${Edits.nameOf(v.by)} · ${sec?.title ?? comp} · ${ago(v.ts)}`;
 }
 
-const thingName = (id) => { const l = bagOf(id)?.label; return typeof l === 'string' && l ? l : (drawnModelOf(id) ? String(objectNameOf(id)) : (kindHint(state.st.entities?.[id]) || 'thing')); };
+const thingName = (id) => { const l = componentMapOf(id)?.label; return typeof l === 'string' && l ? l : (drawnModelOf(id) ? String(objectNameOf(id)) : (kindHint(state.st.entities?.[id]) || 'thing')); };
 const enabledBox = (id) => { const on = state.st.entities[id]?.disabled !== true;
-  const words = on ? 'Enabled. Untick to switch it off for everyone: it stays in the Hierarchy, but nobody downloads, sees or touches it, and it has no physics (what hangs under it goes with it).'
-    : 'Switched off for everyone: nobody downloads, sees or touches it. Tick to switch it back on.';
+  const words = on ? 'Enabled. Uncheck to hide and disable for everyone (keeps it in Hierarchy without physics or rendering).'
+    : 'Disabled for everyone. Check to re-enable.';
   return { t: 'check', k: 'henabled', label: '', vrLabel: 'enabled', value: on, settle: enabledSettle, bar: true, cls: 'sp-enabled', path: 'flags.disabled',
     hint: withKeys(words, 'toggleEnabled') }; };
 let lastAway = null;
 const idHandle = (id) => handleOf(id, Object.keys(state.st.entities ?? {}).filter((k) => k !== WORLD_ID));
 const idHandleRow = (id) => ({ t: 'btn', k: 'copyid', label: `#${idHandle(id)}`, bar: true, deskOnly: true, cls: 'sp-iconbtn sp-handle',
-  hint: `#${idHandle(id)} is a short form of its id (${id}), the one agents and the log use; the short form can grow as things are added. The id is permanent, minted by the world, and can't be renamed: the name is its label. Click to copy the full id.` });
+  hint: `Short handle for id ${id} (used by agents and the log; can't be renamed). Click to copy full id.` });
 function loadStatusFields(id) {
   const status = materializationStatus(id);
   if (!status) return [];
@@ -682,14 +670,14 @@ function inspectorFields() {
   // inspection is a single change in levelFor rather than a global role flag here.
   if (worldSel()) return !explicitSee() && Edits.hasBuildRights() ? worldFields() : readOnlyInspectorFields(null);
   if (!id) return !explicitSee() && Edits.hasBuildRights()
-    ? [{ t: 'info', label: 'selection', value: 'nothing selected — click a thing, a row in the hierarchy, or World for the sky and ground' }]
+    ? [{ t: 'info', label: 'selection', value: 'Nothing selected — pick a thing in the world or Hierarchy, or World for sky and ground.' }]
     : readOnlyInspectorFields(null);
   if (explicitSee() && Edits.hasBuildRights()) return readOnlyInspectorFields(id);
   if (!hasLevel(thingLevel(id), 'inspect')) return readOnlyInspectorFields(id);
-  if (!entities.has(id) && !offIn(state.st.entities, id)) return [{ t: 'info', label: 'selection', value: 'nothing selected — click a thing, a row in the hierarchy, or World for the sky and ground' }];
   const ids = selection();
   if (ids.length > 1) return multiFields(ids);
-  const obj = entities.get(id); const bag = bagOf(id) ?? {};
+  if (!entities.has(id) && !offIn(state.st.entities, id)) return [{ t: 'info', label: 'selection', value: 'Nothing selected — pick a thing in the world or Hierarchy, or World for sky and ground.' }];
+  const obj = entities.get(id); const bag = componentMapOf(id) ?? {};
   const schema = schemaFor(id);
   const handleRow = idHandleRow(id);
   if (!obj && offIn(state.st.entities, id)) {
@@ -714,14 +702,14 @@ function inspectorFields() {
   if (schema.sections) {
     let nameRow = null;
     for (const a of schema.sections.header ?? []) { const r = cardRow(schema, id, a); if (r && !a.startsWith('parent.') && a !== 'flags.hidden' && a !== 'flags.disabled') { if (a === 'flags.label') nameRow = r; else f.push(r); } }
-    { const mine = isMineHidden(id), lk = bagOf(id)?.lock;
+    { const mine = isMineHidden(id), lk = componentMapOf(id)?.lock;
       const line = [
         enabledBox(id),
         ...(nameRow ? [{ ...nameRow, label: '', bar: true, cls: 'sp-title', placeholder: 'name it', vrLabel: 'name' }, handleRow] : []),
         { t: 'btn', k: 'myhide', icon: mine ? 'eyeOff' : 'eye', label: '', on: mine, bar: true, deskOnly: true, cls: 'sp-iconbtn sp-mine',
-          hint: mine ? 'Only you: hidden in YOUR view (not drawn, not clickable, still solid). Everyone else still sees it. Click to show it again.' : 'Only you: hide it in YOUR view. Nobody else is affected (the eye in the Hierarchy is the same switch).' },
+          hint: mine ? 'Hidden in your view only (still solid; others still see it). Click to show.' : 'Hide in your view only (same as the eye in Hierarchy).' },
         { t: 'btn', k: 'hlock', icon: lk ? 'lock' : 'lockOpen', label: '', on: !!lk, bar: true, deskOnly: true, cls: 'sp-iconbtn',
-          hint: lk ? 'Locked: no drags, edits or scripts change it until it is unlocked (a builder who may lift the lock edits through it). Click to unlock.' : 'Lock it: nobody\'s drags, edits or scripts change it until it is unlocked (sitting on it and using it stay open; a builder who may lift the lock edits through it).' },
+          hint: lk ? "Locked: nobody can move, change or delete this until it's unlocked. Sitting and using still work. Click to unlock." : "Lock it: nobody can move, change or delete this until it's unlocked. Sitting and using still work." },
       ];
       f.unshift(...line); }
     if (pendingAsk?.id === id) {
@@ -734,7 +722,7 @@ function inspectorFields() {
     }
     const adds = [];
     if (schema.sections.add.length) {
-      const keyOf = (a) => ({ Picture: 'ed:comp.add:picture', Sound: 'ed:comp.add:sound', Sockets: 'ed:sockets.add' }[a.name] ?? `ed:add.${a.name}`);
+      const keyOf = (a) => ({ Picture: 'ed:comp.add:picture', Decal: 'ed:comp.add:decal', Sound: 'ed:comp.add:sound', Sockets: 'ed:sockets.add' }[a.name] ?? `ed:add.${a.name}`);
       adds.push({ t: 'pop', k: 'c:+pop', label: 'Add Component…', icon: 'plus', cls: 'sp-add', deskOnly: true, unfold: true, bar: true, recentKey: 'components', hint: 'add a light, motion, sound, collider…',
         items: schema.sections.add.map((a) => ({ k: keyOf(a), label: `${a.label ?? a.name}${a.asks ? '…' : ''}`, category: a.category, disabled: !!a.blocked, keywords: ADD_WORDS[a.name] ?? [], ...(a.chip ? { chip: a.chip } : {}),
           hint: a.blocked ?? (a.hint ? `${a.summary} — ${a.hint}` : a.brings ? `${a.summary} — also adds ${a.brings}, in the same undo step` : a.asks ? `${a.summary} — needs a ${a.asks}: asks first` : a.summary) })) });
@@ -742,7 +730,7 @@ function inspectorFields() {
       for (const cat of [...new Set(schema.sections.add.map((a) => a.category))]) {
         adds.push({ t: 'info', label: '', value: cat });
         for (const a of schema.sections.add.filter((x) => x.category === cat)) {
-          const viaGesture = { Picture: 'ed:comp.add:picture', Sound: 'ed:comp.add:sound', Sockets: 'ed:sockets.add' }[a.name];
+          const viaGesture = { Picture: 'ed:comp.add:picture', Decal: 'ed:comp.add:decal', Sound: 'ed:comp.add:sound', Sockets: 'ed:sockets.add' }[a.name];
           adds.push({ t: 'btn', k: viaGesture ?? `ed:add.${a.name}`, label: `+ ${a.label ?? a.name}${a.brings ? ' (+ its need)' : a.asks ? '…' : a.chip === 'amber' ? ' (draft)' : a.chip === 'blue' ? ' (trusted here)' : ''}`, disabled: !!a.blocked,
             hint: a.blocked ?? (a.hint ? `${a.summary} — ${a.hint}` : a.brings ? `${a.summary} — also adds ${a.brings}, in the same undo step` : a.asks ? `${a.summary} — needs a ${a.asks}: asks first` : a.summary) });
         }
@@ -752,7 +740,7 @@ function inspectorFields() {
       hint: mayScript() ? 'write a script that runs when someone uses this, or on a timer' : 'making scripts needs the scripts switch (the owner gives it)' }); }
     pushCards(f, schema, id, { locked, afterTransform: adds, away });
     const lc = lastChange(id);   // unfold: on a thing whose only card is Transform, the folded Add Component group comes right before it
-    if (lc) f.push({ t: 'btn', k: 'history', unfold: true, cls: 'sp-history', label: `Last change: ${lc} — History ›`, hint: 'the most recent change to this thing, from the world log. History lists them all, newest first; each card\'s tooltip says who last set it' });
+    if (lc) f.push({ t: 'btn', k: 'history', unfold: true, cls: 'sp-history', label: `Last change: ${lc} — History ›`, hint: 'Most recent change from the world log. Click to view full History.' });
   } else {
   f.push({ t: 'group', k: 'channels', label: `Channels${locked ? ' 🔒' : ''}${obj.userData.mountedTo ? ' (mounted)' : ''}`, open: isOpen(id, 'channels') });
   for (const c of channels(schema)) {
@@ -790,21 +778,29 @@ function inspectorFields() {
 }
 
 let enabledSettle = 0;
-function setEnabled(id, on) {
-  if ((state.st.entities[id]?.disabled !== true) === on) { enabledSettle++; repaintAll(); return; }
-  const r = commitEdit(id, 'flags.disabled', !on);
+function setEnabled(ids, on) {
+  const go = ids.filter((id) => (state.st.entities[id]?.disabled !== true) !== on);
+  if (!go.length) { enabledSettle++; repaintAll(); return; }
+  const who = go.length > 1 ? `${go.length} things` : thingName(go[0]);
+  const r = commitEdit(go, 'flags.disabled', !on);
   if (r?.errors?.length) { flashHint(r.errors.join(' · '), 5000, 'attn'); enabledSettle++; repaintAll(); return; }
   Promise.resolve(r?.reply).then((x) => {
-    if (x?.ok) flashHint(on ? `${thingName(id)} switched back on` : `${thingName(id)} switched off for everyone (Ctrl+Z switches it back on)`, 2600);
+    if (x?.ok) flashHint(on ? `${who} switched back on` : `${who} switched off for everyone (${modKey('Z')} undoes)`, 2600);
   }).finally(() => { enabledSettle++; repaintAll(); });
+}
+/** The padlock of several: lock what isn't, or unlock all. One that would be refused (locked already, or above your rank) refuses the whole request, so it is left out. */
+async function toggleLocks(ids) {
+  const on = !ids.every((id) => componentMapOf(id)?.lock); if (!on) await lockStrengthsKnown(ids);
+  const go = ids.filter((id) => (on ? !componentMapOf(id)?.lock : componentMapOf(id)?.lock && mayLiftLevel(id))), stay = on ? [] : ids.filter((id) => componentMapOf(id)?.lock && !go.includes(id));
+  if (go.length) commitEdit(go, 'flags.lock', on);
+  if (stay.length) flashHint(`${stay.length} of ${ids.length} stay locked (${lockWord(Math.max(...stay.map(lockStrengthOf)), componentMapOf(WORLD_ID) ?? {})})`, 4000);
 }
 function inspectorDispatch(action, payload, field, opts = {}) {
   const id = worldSel() ? WORLD_ID : sceneSelected(); const obj = entities.get(id);
   const lvl = id && id !== WORLD_ID ? thingLevel(id) : (Edits.hasBuildRights() ? 'edit' : 'none');
   if (action === 'copyid' && id && id !== WORLD_ID) {
     if (hasLevel(lvl, 'see') && (hasLevel(lvl, 'inspect') || seeState.ids.has(id))) {
-      const cid = selection().includes(Sel.active()) ? Sel.active() : id;
-      try { void navigator.clipboard?.writeText(String(cid))?.catch(() => { }); flashHint(`copied its id: ${cid}`); } catch { }
+      try { void navigator.clipboard?.writeText(String(id))?.catch(() => { }); flashHint(`copied its id: ${id}`); } catch { }
     }
     return;
   }
@@ -824,17 +820,19 @@ function inspectorDispatch(action, payload, field, opts = {}) {
   }
   if (action === 'ifilter') { ifilter = String(payload ?? ''); repaintAll(); return; }
   if (action.startsWith('selup:')) { sceneSelect(action.slice(6)); return; }
+  const many = id && id !== WORLD_ID && selection().length > 1 ? selection() : null;
+  if (action === 'myhide' && many) { const on = !many.every(isMineHidden); for (const x of many) if (isMineHidden(x) !== on) toggleMineHidden(x); repaintAll(); return; }
   if (action === 'myhide' && id && id !== WORLD_ID) { myHide(id); return; }
   if (action === 'retry' && id && id !== WORLD_ID) { retryMaterialization(id); repaintAll(); return; }
   const canEditHere = id === WORLD_ID ? Edits.hasBuildRights() : hasLevel(lvl, 'edit');
   if (!canEditHere) { if (!opts.live) Edits.warnNoBuildRights(); return; }
   if (action === '__run' && id && payload && typeof payload === 'object') {
     const edits = Object.fromEntries(Object.entries(payload).map(([k, v]) => [String(k).replace(/^(ch|ed):/, ''), v]));
-    const ids = id === WORLD_ID ? null : selection();
-    let r; try { r = commitMany(id === WORLD_ID ? WORLD_ID : ids.length > 1 ? ids : id, edits, 'channels'); } finally { endGesture(); endPoseScrub(); }
+    const r = commitMany(many ?? id, edits, 'channels');
     if (r.errors?.length) flashHint(r.errors.join(' · '), 5000, 'attn'); repaintAll(); return; }
-  if (action === 'hlock' && id && id !== WORLD_ID) { commitEdit(id, 'flags.lock', !bagOf(id)?.lock); return; }
-  if (action === 'henabled' && id && id !== WORLD_ID) { setEnabled(id, payload !== false); return; }
+  if (action === 'hlock' && many) { toggleLocks(many); return; }
+  if (action === 'hlock' && id && id !== WORLD_ID) { commitEdit(id, 'flags.lock', !componentMapOf(id)?.lock); return; }
+  if (action === 'henabled' && id && id !== WORLD_ID) { setEnabled(many ?? [id], payload !== false); return; }
   if (action === 'ed:grabbable.gripedit') { openGripEditor(id); return; }
   if (action === 'ed:home.sethere') { void Edits.setHomeHere([id]); return; }
   if (id === WORLD_ID && WORLD_PICKS[action]) { pickWorld(action, payload); repaintAll(); return; }
@@ -854,64 +852,34 @@ function inspectorDispatch(action, payload, field, opts = {}) {
     if (q && v !== 'cancel') { const r = commitEdit(id, q.key, v); if (r.errors?.length) flashHint(r.errors.join(' · '), 5000); }
     repaintAll(); return;
   }
-  if (!obj) return;
+  if (!obj && !many) return;
 
   if ((action.startsWith('ed:') || action.startsWith('ch:')) && payload === undefined) {
     const key = action.slice(3);
     const f = fieldByKey(painted, action);
     if (f?.t === 'ref') {
       if (armingRef && armingRef.id === id && armingRef.key === key) { armingRef = null; flashHint('pick cancelled', 2500); }
-      else { armingRef = { id, key }; flashHint(key === 'parent.to' ? html`now click <b>${called(id)}</b>'s new parent — a row here, or the thing itself in the world` : html`now click <b>${key.split('.').pop()}</b>'s target — a row here, or the thing itself in the world`, 5000); }
+      else { armingRef = { id, key }; flashHint(key === 'parent.to' ? html`Click <b>${called(id)}</b>'s new parent in the list or world` : html`Click <b>${key.split('.').pop()}</b>'s target in the list or world`, 5000); }
       repaintAll();
       return;
     }
   }
   const live = !!opts.live;
-  const ids = selection();
-  if (ids.length > 1) {
-    if (live) return;
-    if (action === 'remove') { removeMany(ids); return; }
+  if (many) {
+    if (live) { if (/^(ch|ed):/.test(action)) commitEdit(many, action.slice(3), payload, opts); return; }
+    if (action === 'remove') { removeMany(many); return; }
     if (action.startsWith('ch:') || action.startsWith('ed:')) {
+      if (payload === DIFFERS) return;
       const key = action.slice(3);
       const isDelta = typeof payload === 'object' && payload && 'delta' in payload;
-      const vs = resolveDeltaEach(ids, action, payload, (each) => fieldAt(schemaFor(each), key), painted);
-      const ops = [], errors = [];
-      for (const each of ids) { const v = vs.get(each); if (isDelta && v == null) continue; const plan = planEdit(each, key, v); keepView(each, plan); errors.push(...plan.errors); ops.push(...plan.ops); }
-      if (ops.length) Edits.sendOps(ops, { what: `${key} on ${ids.length} things` });
+      const vs = resolveDeltaEach(many, action, payload, (each) => fieldAt(schemaFor(each), key), painted);
+      const { errors } = commitEach(new Map([...vs].filter(([, v]) => !isDelta || v != null)), key);
       if (errors.length) flashHint(errors.join(' · '), 5000);
       repaintAll();
     }
     return;
   }
 
-  if (/^ch:pos\.(x|y|z|yaw|scale)$/.test(action)) {
-    const k = action.slice(7);
-    const driven = drivenBy(id, obj);
-    if (gesture?.id === id && !Edits.holds(gesture.gen, id)) gesture = null;
-    const before = gesture?.before ?? restPose(id, obj);
-    const shown = gesture?.cur ?? before;
-    const next = { ...shown, pos: [...shown.pos] };
-    const val = (cur) => (typeof payload === 'object' && payload && 'delta' in payload ? cur + payload.delta : payload);
-    if (k === 'yaw') next.yaw = round(val(before.yaw), 4);
-    else if (k === 'scale') next.scale = Math.max(0.01, round(val(before.scale)));
-    else next.pos['xyz'.indexOf(k)] = round(val(before.pos['xyz'.indexOf(k)]));
-    if (next.pos.some(Number.isNaN)) return;
-    if (live) {
-      if (!opts.end) { gesture ??= { id, before, gen: Edits.hold([id]) }; gesture.cur = next; }
-      if (!driven) {
-        obj.position.set(...next.pos); obj.rotation.y = next.yaw; obj.scale.setScalar(next.scale);
-        reindexCollider(id); refreshOutline();
-      }
-      if (opts.end) { endPoseScrub(); endGesture(); }
-      return;
-    }
-    if (JSON.stringify(next) === JSON.stringify(before)) { endPoseScrub(); return; }
-    const patch = { pos: next.pos, ...(k === 'yaw' ? { yaw: next.yaw } : {}), ...(k === 'scale' ? { scale: next.scale } : {}) };
-    Edits.sendOps([OP.setTransform(foldRecord(id), id, patch)], { what: `move ${id}` });
-    endPoseScrub();
-    repaintAll();
-    return;
-  }
   if (action === 'ed:add.Text' && !live && frontOf(id)) { addOnFace(id, 'text', { text: 'Hello' }); repaintAll(); return; }
   if (action.startsWith('ch:') || action.startsWith('ed:')) {
     const key = action.slice(3);
@@ -919,7 +887,6 @@ function inspectorDispatch(action, payload, field, opts = {}) {
     const v = isDelta ? resolveDelta(painted, action, payload) : payload;
     if (isDelta && v == null) return;
     const r = commitEdit(id, key, v, opts);
-    if (live && opts.end) endPoseScrub();
     if (r.errors?.length) flashHint(r.errors.join(' · '), 5000);
     const ask = r.asks?.find((q) => q.kind === 'confirm' || q.options?.length);
     if (ask) pendingAsk = { id, ask };
@@ -955,7 +922,7 @@ async function refreshWatch() {
 function consoleFields() {
   const miss = behaviorsMiss && `the scripts couldn't be read (${behaviorsMiss})`;
   const f = miss && behaviors.length ? [{ t: 'info', label: '', value: `these are from the last answer — ${miss}` }] : [];
-  f.push({ t: 'list', k: 'cwatch', empty: miss || 'no scripts in this world — a script is a script:<name> component on a thing (docs/guide/SCRIPTS.md)',
+  f.push({ t: 'list', k: 'cwatch', empty: miss || 'no scripts in this world (add a script:<name> component to a thing)',
     rows: behaviors.map((b) => ({ id: b.id, label: b.id,
       sub: [running(b) ? 'running' : (b.status ?? 'paused'), b.attach ? `on ${b.attach}` : 'world', b.timers ? `${b.timers} timer${b.timers === 1 ? '' : 's'}` : null].filter(Boolean).join(' · '),
       active: b.id === watching,
@@ -1008,7 +975,7 @@ const libTiles = (pics) => ({ t: 'tiles', k: 'place', value: null, empty: libQ ?
 
 const TRANSFORM_TILES = [
   { v: 'select', label: 'select', icon: 'mousePointer2', hint: 'Q — click picks, a drag never moves' },
-  { v: 'move', label: 'move', icon: 'move', hint: 'G — drag moves; Shift+drag raises' },
+  { v: 'move', label: 'move', icon: 'move', hint: `G — drag moves; ${SHIFT}+drag raises` },
   { v: 'rotate', label: 'rotate', icon: 'rotateCw', hint: 'E — drag turns it, any axis on the gizmo' },
   { v: 'scale', label: 'scale', icon: 'scale3d', hint: 'R — drag sizes, uniform' },
 ];
@@ -1027,7 +994,7 @@ function savedFieldsHere() {
   return [
     { t: 'info', label: 'saved here', value: lib.length ? `${lib.length} blueprint${lib.length === 1 ? '' : 's'} in this world` : 'none yet — select something and save it' },
     { t: 'btn', k: 'bpsave', label: 'save as blueprint', icon: 'boxes', disabled: !sel.length,
-      hint: sel.length ? `save ${sel.length === 1 ? sel[0] : `these ${sel.length} things`} (and what's attached) as one of this world's blueprints — the authority's publish, the same request an agent sends` : 'select something first' },
+      hint: sel.length ? `Save ${sel.length === 1 ? sel[0] : `these ${sel.length} things`} (and children) as a reusable world blueprint.` : 'Select something first' },
     ...(lib.length ? [{ t: 'tiles', k: 'bp', value: null, options: lib.map((b) => ({ v: b.hash, label: String(b.name ?? b.hash.slice(7, 15)), icon: 'boxes',
       hint: `${b.parts ?? '?'} part${b.parts === 1 ? '' : 's'} · ${b.hash.slice(0, 15)} — places a copy 1.5 m ahead of you` })) }] : []),
   ];
@@ -1045,24 +1012,24 @@ function worldBuildFields() {
   const f = [
     { t: 'group', k: 'world', label: 'World', open: !buildFolds.world },
     worldRowFields(),
-    ...(owner ? [] : [{ t: 'info', label: '', value: builder ? 'the sky, grass and weather need editWorld (an owner\'s; an owner can grant it to a role) — read-only for you; the ground is yours to shape' : 'shaping the world needs editWorld (an owner\'s; an owner can grant it to a role), and the ground needs build — these are read-only for you' }]),
-    ...(owner || builder ? envRows().filter((r) => r.actions.length).map((r) => ({ t: 'btn', k: `envdel-${r.id.slice(4)}`, label: `✕ remove ${r.label.toLowerCase()}`, icon: r.icon, hint: `remove: ${ENV.find((e) => e.key === r.id.slice(4))?.gone} (Ctrl+Z brings it back)` })) : []),
+    ...(owner ? [] : [{ t: 'info', label: '', value: builder ? 'Sky, grass, and weather require editWorld (read-only); you can still edit terrain.' : 'World settings require editWorld and terrain requires build (read-only).' }]),
+    ...(owner || builder ? envRows().filter((r) => r.actions.length).map((r) => ({ t: 'btn', k: `envdel-${r.id.slice(4)}`, label: `✕ remove ${r.label.toLowerCase()}`, icon: r.icon, hint: `Remove: ${ENV.find((e) => e.key === r.id.slice(4))?.gone} (${modKey('Z')} undoes)` })) : []),
     { t: 'info', label: 'sky', value: ch.sky ? `${ch.sky} — a pick replaces the sky; the weather stays` : 'custom — a pick replaces the sky; the weather stays' },
-    { t: 'tiles', k: 'wsky', value: ch.sky, empty: 'this world serves no sky presets (defs/sky/_presets.json)', options: names(skyPresets).map((n) => ({ v: n, label: n, hint: `the sky at ${skyPresets[n].hours ?? '?'}h${skyPresets[n].clouds ? `, ${skyPresets[n].clouds}` : ''}` })), ...ro },
+    { t: 'tiles', k: 'wsky', value: ch.sky, empty: 'this world has no sky presets configured', options: names(skyPresets).map((n) => ({ v: n, label: n, hint: `the sky at ${skyPresets[n].hours ?? '?'}h${skyPresets[n].clouds ? `, ${skyPresets[n].clouds}` : ''}` })), ...ro },
     { t: 'info', label: 'ground', value: 'shape and colour — each pick changes only its own dial' },
-    { t: 'tiles', k: 'wshape', value: ch.shape, empty: 'this world serves no ground palette (defs/ground/_palette.json)', options: names(groundPal?.shapes).map((n) => ({ v: n, label: n, hint: `${groundPal.shapes[n]} m of relief` })), ...rg },
-    { t: 'tiles', k: 'wtint', value: ch.tint, options: names(groundPal?.tints).map((n) => ({ v: n, label: n, hint: `${groundPal.tints[n].layer} ground; blade grass planted after this matches (${owner ? 'replant to recolour what grows' : 'replanting, which needs editWorld, recolours what grows'})` })), ...rg },
+    { t: 'tiles', k: 'wshape', value: ch.shape, empty: 'this world has no ground presets configured', options: names(groundPal?.shapes).map((n) => ({ v: n, label: n, hint: `${groundPal.shapes[n]} m of relief` })), ...rg },
+    { t: 'tiles', k: 'wtint', value: ch.tint, options: names(groundPal?.tints).map((n) => ({ v: n, label: n, hint: `${groundPal.tints[n].layer} ground; new blade grass matches${owner ? ' (replant to recolour existing grass)' : ''}` })), ...rg },
     { t: 'info', label: 'grass', value: ch.plant ? `${ch.plant} growing` : state.st.grass ? 'something the palette does not name is growing' : 'nothing growing' },
     { t: 'tiles', k: 'wplant', value: ch.plant, options: [...names(groundPal?.plantings).map((n) => ({ v: n, label: n, hint: 'plant it (replaces what grows now)' })), ...(groundPal ? [{ v: '@mow', label: 'mow', hint: 'clear the field' }] : [])], ...ro },
-    { t: 'info', label: 'weather', value: state.st.sky?.forecast ? 'a forecast governs — a pick holds until its next change' : 'a pick sets it' },
-    { t: 'tiles', k: 'wwx', value: ch.weather, options: WEATHERS.map((w) => ({ v: w, label: w })), ...ro },
+    ...(hasWeather() ? [{ t: 'info', label: 'weather', value: state.st.sky?.forecast ? 'a forecast governs — a pick holds until its next change' : 'a pick sets it' },
+      { t: 'tiles', k: 'wwx', value: ch.weather, options: WEATHERS.map((w) => ({ v: w, label: w })), ...ro }] : []),
   ];
   return f;
 }
 const WORLD_PICKS = { wsky: 'sky', wshape: 'shape', wtint: 'tint', wplant: 'plant', wwx: 'weather' };
 function pickWorld(action, v) {
   const kind = action === 'wplant' && v === '@mow' ? 'mow' : WORLD_PICKS[action];
-  const r = worldPick(state.st, kind, v, { pal: groundPal, presets: skyPresets, now: serverNow(), mayShape: mayShape(), mayGround: mayGround() });
+  const r = worldPick(Edits.plannedView(), kind, v, { pal: groundPal, presets: skyPresets, now: serverNow(), mayShape: mayShape(), mayGround: mayGround() });
   if (r.errors.length) { flashHint(r.errors.join(' · '), 5000); return r; }
   Edits.sendOps(r.ops, { what: kind === 'mow' ? 'mowing' : `the ${kind === 'shape' || kind === 'tint' ? 'ground' : kind === 'plant' ? 'grass' : kind}`, expect: false });
   flashHint(kind === 'mow' ? 'field cleared' : html`${kind === 'plant' ? 'grass' : kind}: <b>${v}</b>`, 2500);
@@ -1097,7 +1064,7 @@ function buildDispatch(action, payload) {
     case 'bpsave': { const ids = selection(); if (!ids.length) break;
       const one = ids.length === 1 ? foldRecord(ids[0]) : null;
       const offer = ids.length === 1 ? String(objectNameOf(ids[0])) : `${ids.length} things`;
-      // in a headset askCenter asks on the ask quad, typed on the VR keyboard (xr/xrask.js askXR)
+      // in a headset askCenter asks on the ask quad, typed on the VR keyboard (xr/xr-ask.js askXR)
       askCenter({ title: 'Save as blueprint', body: 'A name for it in Blueprints › saved here, where you place copies of it.', value: offer, ok: 'Save' })
         .then((name) => { if (!name) return;
           Edits.publish(ids, name).then((r) => { if (r.ok) flashHint(html`saved <b>${name}</b> as a blueprint — it's in Blueprints › saved here`, 4000); repaintAll(); }); });
@@ -1129,7 +1096,7 @@ function buildVRDispatch(action, payload) {
   repaintAll();
 }
 
-const hist = { key: null, entries: [], next: null, loading: false, id: null, mode: 'time', who: null, gen: 0, paged: false, failed: null };
+const hist = { key: null, entries: [], next: null, loading: false, id: null, mode: 'time', who: null, openKinds: {}, gen: 0, paged: false, failed: null };
 const histRetry = backoff(2000, 30000);
 let histTimer = null;
 function histLoad(id, more = false) {
@@ -1137,13 +1104,14 @@ function histLoad(id, more = false) {
   const before = more ? hist.next : undefined;
   const gen = more ? hist.gen : ++hist.gen;
   hist.loading = true;
-  return sendRequest('history', id ? { id, limit: 20, ...(before != null ? { before } : {}) } : { limit: 30 }).then((r) => {
+  return sendRequest('history', id
+    ? { id, limit: 20, ...(before != null ? { before } : {}) }
+    : { limit: 30, verbs: ['request'], ...(before != null ? { before } : {}) }).then((r) => {
     if (hist.id !== id || (!more && gen !== hist.gen)) return;
     if (!r?.ok) { histFailed(id, r?.refused?.reason ?? 'no answer', more); return; }
     hist.failed = null; histRetry.reset(); clearTimeout(histTimer); histTimer = null;
     const rows = id ? r.entries : worldHistoryRows(r.entries, Edits.nameOf);
-    if (!id) { hist.entries = more ? [...hist.entries, ...rows] : rows; hist.next = r.next ?? null; }
-    else ({ entries: hist.entries, next: hist.next, paged: hist.paged } = mergeHistory(hist, rows, r.next ?? null, more));
+    ({ entries: hist.entries, next: hist.next, paged: hist.paged } = mergeHistory(hist, rows, r.next ?? null, more));
     hist.loading = false; repaintAll();
   }, (e) => { if (hist.id !== id || (!more && gen !== hist.gen)) return; histFailed(id, String(e?.message ?? e), more); })
     .catch((e) => { if (hist.id !== id) return; hist.loading = false; hist.failed = String(e?.message ?? e); repaintAll(); });
@@ -1158,11 +1126,11 @@ function histFailed(id, why, more = false) {
 function historyFields() {
   const id = worldSel() ? null : sceneSelected() ?? null;
   const key = id ? `${id}|${JSON.stringify(Edits.compsOf(id))}` : `@|${entities.size}|${Math.floor(serverNow() / 3000)}`;
-  if (key !== hist.key && (hist.id !== id || !histTimer)) { hist.key = key; if (hist.id !== id) { hist.entries = []; hist.next = null; hist.who = null; hist.paged = false; hist.failed = null; histRetry.reset(); clearTimeout(histTimer); histTimer = null; } hist.id = id; pacedRead(`history:${id ?? '@'}`, () => histLoad(id)); }
-  const f = [{ t: 'info', label: id ? 'history of' : 'history', value: id ? (bagOf(id)?.label ?? id) : 'the whole world, newest first — select a thing for its own', hint: 'from the world log: who did what, when' }];
+  if (key !== hist.key && (hist.id !== id || !histTimer)) { hist.key = key; if (hist.id !== id) { hist.entries = []; hist.next = null; hist.who = null; hist.openKinds = {}; hist.paged = false; hist.failed = null; histRetry.reset(); clearTimeout(histTimer); histTimer = null; } hist.id = id; pacedRead(`history:${id ?? '@'}`, () => histLoad(id)); }
+  const f = [{ t: 'info', label: id ? 'history of' : 'history', value: id ? (componentMapOf(id)?.label ?? id) : 'the whole world, newest first — select a thing for its own', hint: 'from the world log: who did what, when' }];
   const view = historyView(hist.entries, Edits.nameOf, { mode: hist.mode, who: hist.who });
   const people = historyView(hist.entries, Edits.nameOf, { mode: 'top' }).people ?? [];
-  f.push({ t: 'enum', k: 'mode', label: 'show', value: hist.mode, options: HISTORY_MODES.map(([v, label]) => ({ v, label })), hint: 'the same log, seen four ways: who made this what it is (the Credits) is "biggest contributors"' });
+  f.push({ t: 'enum', k: 'mode', label: 'show', value: hist.mode, options: HISTORY_MODES.map(([v, label]) => ({ v, label })), hint: 'View the world log by time, contributor, kind, or person.' });
   if (hist.mode === 'person') f.push({ t: 'enum', k: 'who', label: 'person', value: hist.who ?? '', options: [{ v: '', label: '(pick someone)' }, ...people.map((p) => ({ v: p.by, label: `${p.who} (${p.deeds})` }))] });
   if (!hist.entries.length) f.push({ t: 'info', label: '', value: hist.loading ? 'reading the log…' : hist.failed ? `couldn't read the log: ${hist.failed}` : 'nothing yet' });
   const row = (e) => {
@@ -1171,13 +1139,18 @@ function historyFields() {
     f.push({ t: 'info', k: `h:${e.seq}`, label: e.ts ? agoWords(e.ts, serverNow()) : `#${e.seq}`, value: e.text ?? `${e.who ?? Edits.nameOf(e.by)} · ${what}`, hint: `${diff ? diff + '\n' : ''}act #${e.act ?? e.seq} in the log${e.ts ? ` · ${new Date(e.ts).toLocaleString()}` : ''}` });
   };
   if (view.mode === 'top') for (const p of view.people) f.push({ t: 'btn', k: `who:${p.by}`, label: `${p.who} — ${p.did.join(' · ')}${p.deeds > 1 ? ` (${p.deeds})` : ''}`, hint: `${p.deeds} change${p.deeds === 1 ? '' : 's'} in what's loaded — click for their history` });
-  else if (view.mode === 'kind') for (const g of view.groups) { f.push({ t: 'info', label: '', value: `${g.kind} (${g.rows.length})` }); g.rows.forEach(row); }
+  else if (view.mode === 'kind') for (const g of view.groups) {
+    const open = !!hist.openKinds[g.kind];
+    f.push({ t: 'group', k: `hk:${g.kind}`, label: `${g.kind} (${g.rows.length})`, open });
+    if (open) g.rows.forEach(row);
+  }
   else view.rows.forEach(row);
-  if (hist.next != null && id) f.push({ t: 'btn', k: 'older', label: 'Older…', hint: 'read further back in the log (a deeper search, 20 at a time); the other views count only what is loaded' });
+  if (hist.next != null) f.push({ t: 'btn', k: 'older', label: 'Older…', unfold: true, hint: `Load ${id ? 20 : 30} older log entries; summaries count only loaded entries.` });
   return f;
 }
 function historyDispatch(action, value) {
   if (action === 'older') histLoad(hist.id, true);
+  else if (action === 'fold' && typeof value === 'string' && value.startsWith('hk:')) { const k = value.slice(3); hist.openKinds[k] = !hist.openKinds[k]; repaintAll(); }
   else if (action === 'mode') { hist.mode = HISTORY_MODES.some(([v]) => v === value) ? value : 'time'; repaintAll(); }
   else if (action === 'who') { hist.who = value || null; repaintAll(); }
   else if (typeof action === 'string' && action.startsWith('who:')) { hist.mode = 'person'; hist.who = action.slice(4); repaintAll(); }
@@ -1186,17 +1159,17 @@ function historyDispatch(action, value) {
 let attrPainted = [];
 function attributesFields() {
   const id = worldSel() ? null : sceneSelected();
-  if (!id || !entities.has(id)) { attrPainted = [{ t: 'info', label: 'selection', value: 'nothing selected — Attributes lists everything about the selected thing, including what the Inspector leaves out' }]; return attrPainted; }
-  const schema = schemaFor(id); const bag = bagOf(id) ?? {}; const f = [];
+  if (!id || !entities.has(id)) { attrPainted = [{ t: 'info', label: 'selection', value: 'Nothing selected — Attributes shows all raw properties and components.' }]; return attrPainted; }
+  const schema = schemaFor(id); const bag = componentMapOf(id) ?? {}; const f = [];
   f.push({ t: 'info', label: 'id', value: id, dim: true, hint: 'its permanent id: the log, scripts and agents point at this' });
   const hid = cardRow(schema, id, 'flags.hidden');
-  if (hid) f.push({ ...hid, label: 'hidden for all', hint: 'Hidden from EVERYONE in this world (a world edit). The eye in the Inspector and the Hierarchy hides it in your view only.' });
+  if (hid) f.push({ ...hid, label: 'hidden for all', hint: 'Hidden from everyone in the world. Use the eye icon to hide only in your view.' });
   const lk = cardRow(schema, id, 'flags.lock'); if (lk) f.push({ ...lk, label: 'locked' });
   const ly = cardRow(schema, id, 'flags.layer'); if (ly) f.push(ly);
   const ct = cardRow(schema, id, 'flags.clickthrough'); if (ct) f.push(ct);
   const tsec = schema.sections?.list?.find((x) => x.type === 'Transform');
   const adv = (tsec?.fields ?? []).map((addr) => [addr, cardRow(schema, id, addr)]).filter(([addr, r]) => r && !r.alias && (r.row === 'quat' || addr === 'rot.order')).map(([, r]) => r);
-  if (adv.length && !tsec.quatOpen) { f.push({ t: 'group', k: 'a:rot', label: 'Rotation, as stored', open: isOpen(id, 'a:rot'), hint: 'rotation order and the quaternion (four numbers that never gimbal-lock): rarely needed until rigs' }); f.push(...adv); }
+  if (adv.length && !tsec.quatOpen) { f.push({ t: 'group', k: 'a:rot', label: 'Rotation, as stored', open: isOpen(id, 'a:rot'), hint: 'Rotation order and stored quaternion (avoids gimbal lock; rarely needed outside rigs).' }); f.push(...adv); }
   const parentSec = schema.sections?.list?.find((s) => s.type === 'Parent');
   if (parentSec) { f.push({ t: 'group', k: 'a:parent', label: 'Parent', open: isOpen(id, 'a:parent') }); for (const addr of parentSec.fields) { const r = cardRow(schema, id, addr); if (r) f.push(r); } }
   f.push({ t: 'group', k: 'a:json', label: 'Components as JSON', open: isOpen(id, 'a:json'), hint: 'every component on it, as it is stored. A saved edit replaces that component whole.' });
@@ -1236,7 +1209,7 @@ function repaintAll() {
     queued = false;
     globalThis.__panelTrace?.push(['paint', performance.now() | 0]);
     lastAway = null;
-    for (const p of PANELS) frames.get(p.id)?.set(p.fields(), (a, v, fld, o) => p.dispatch(a, v, fld, o));
+    for (const p of PANELS) if (frames.get(p.id)?.frame.visible) frames.get(p.id).set(p.fields(), (a, v, fld, o) => p.dispatch(a, v, fld, o), Sel.mark());
     bus.emit('xr:repaint');
   });
 }
@@ -1247,9 +1220,9 @@ function scrubFeelButtons(root) {
   const speed = mk('sp-scrub-speed'), accel = mk('sp-scrub-accel');
   const paint = () => { const f = getScrubFeel();
     speed.textContent = { slow: 'slow', medium: 'med', fast: 'fast' }[f.speed] ?? f.speed;
-    speed.title = `scrub speed: ${f.speed} — how much dragging a number changes it (click: ${Object.keys(SCRUB_SPEEDS).join(' → ')}). While dragging: Shift finer, Ctrl whole numbers`;
+    speed.title = `Scrub speed: ${f.speed} (click to cycle ${Object.keys(SCRUB_SPEEDS).join(' → ')}). While dragging: ${SHIFT} finer, ${MOD} whole numbers.`;
     accel.textContent = f.accel ? 'accel' : 'linear';
-    accel.title = f.accel ? 'accelerating: the further you drag, the faster it changes (Maya\'s hyperbolic) — click for linear' : 'linear: the same change per inch however far you drag — click for accelerating'; };
+    accel.title = f.accel ? 'Accelerating drag (faster the further you drag) — click for linear.' : 'Linear drag (constant rate) — click for accelerating.'; };
   speed.onclick = (e) => { e.stopPropagation(); const ks = Object.keys(SCRUB_SPEEDS); setScrubFeel({ speed: ks[(ks.indexOf(getScrubFeel().speed) + 1) % ks.length] }); paint(); };
   accel.onclick = (e) => { e.stopPropagation(); setScrubFeel({ accel: !getScrubFeel().accel }); paint(); };
   paint(); btns.prepend(speed, accel);
@@ -1261,6 +1234,7 @@ export function initEditPanels() {
     const sf = makeSchemaFrame(p.id, { title: p.title, ...p.frame, hidden: true, className: 'edit' });
     if (p.id === 'inspector') scrubFeelButtons(sf.frame.el);
     frames.set(p.id, sf);
+    sf.frame.onShow(repaintAll);   // a closed panel isn't painted
   }
   setInterval(() => { if (!lastAway || document.hidden || !frames.get('inspector')?.frame?.el?.getClientRects().length) return; const id = sceneSelected(); const o = id === lastAway.id ? entities.get(id) : null;
     if (!o) { lastAway = null; return; } if (Math.round(o.getWorldPosition(_wp).distanceTo(myState.pos)) !== lastAway.m) repaintAll(); }, 500);
@@ -1269,7 +1243,7 @@ export function initEditPanels() {
     if (wantSee()) return;
     if (id) revealPath(id);
   });
-  for (const ev of ['entity', 'materialization', 'comp', 'mount', 'build-mode', 'selection', 'structure-tool', 'tool', 'your-rights', 'log-applied', 'view-prefs', 'video:state']) bus.on(ev, repaintAll);
+  for (const ev of ['entity', 'materialization', 'comp', 'mount', 'build-mode', 'selection', 'structure-tool', 'tool', 'your-rights', 'log-applied', 'view-prefs', 'video:state', 'gi-status']) bus.on(ev, repaintAll);
   for (const ev of ['entity', 'comp', 'view-adopted', 'your-rights']) bus.on(ev, () => { if (wantSee()) refreshSeeList(); });
   bus.on('snapshot-adopted', () => { resetSeeState(); if (wantSee()) refreshSeeList(); });
   setSeePickFilter((id) => (seeState.loaded ? seeState.ids.has(id) : Edits.clientLevelFor(id) !== 'none'));
@@ -1278,7 +1252,7 @@ export function initEditPanels() {
   onWorldChange(({ type, id, what, comp }) => { if (type === 'reset' || type === 'hydrated') lockStrength.clear(); else if (type === 'change' && (what === 'gone' || comp === 'lock')) lockStrength.delete(id); });
   loadWorldDefs(); bus.on('defs-updated', loadWorldDefs);
   let lastPrimary = null;
-  bus.on('selection', () => { const p = sceneSelected(); if (p !== lastPrimary) { lastPrimary = p; endPoseScrub(); pendingAsk = null; endGesture(); } });
+  bus.on('selection', () => { const p = sceneSelected(); if (p !== lastPrimary) { lastPrimary = p; pendingAsk = null; endGesture(); } });
   bus.on('edit-extend', (id) => extendSelection(id));
   bus.on('edit-select-add', (ids) => { const list = (ids ?? []).filter((id) => entities.get(id)); if (list.length) Sel.extend(list); });
   bus.on('selection', ({ ids, kind }) => {
@@ -1295,7 +1269,7 @@ export function initEditPanels() {
   bus.on('disabled-changed', () => repaintAll());
   bus.on('build-mode', () => {
     if (workspaceMode() !== 'edit') {
-      arming = null; armingRef = null; endPoseScrub(); endGesture();
+      arming = null; armingRef = null; endGesture();
     }
     if (!workspaceMode()) {
       // Preserve primary selection when leaving builder mode (main's behavior); read-only already cleared Sel in build.js.
@@ -1303,7 +1277,7 @@ export function initEditPanels() {
     }
   });
   setEditHooks({ casting: lightCasting });
-  setRemoveHook(() => removeMany(removable()));
+  setRemoveHook(() => removeMany(selection()));
   bus.on('edit-find', () => findSelected());
   bus.on('edit-reset', (what) => resetTransform(what));
   bus.on('key', (e) => {   // Ctrl+D duplicates (Maya, Unity, Godot), Alt+D as well; preventDefault stops the bookmark
@@ -1315,12 +1289,11 @@ export function initEditPanels() {
   });
   bus.on('key', (e) => {
     if (!workspaceMode() || e.code !== 'KeyA' || !(e.altKey && e.shiftKey)) return;   // keys: toggleEnabled
-    const sel = Sel.selection();
-    const ids = sel.kind === 'things' ? sel.ids.filter((id) => id !== WORLD_ID && state.st.entities[id]) : []; if (!ids.length) return;
+    const ids = selection(); if (!ids.length) return;
     e.preventDefault();
     if (workspaceMode() !== 'edit' || !ids.every((id) => hasLevel(thingLevel(id), 'edit'))) { if (workspaceMode() === 'see') refuseWrite(); else if (!Edits.hasBuildRights()) Edits.warnNoBuildRights(); return; }
     const on = state.st.entities[ids[0]]?.disabled === true;
-    for (const id of ids) setEnabled(id, on);
+    setEnabled(ids, on);
   });
   const hf = frames.get('hierarchy');
   if (hf) {

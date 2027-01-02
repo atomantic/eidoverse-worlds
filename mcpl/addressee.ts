@@ -1,16 +1,6 @@
 /**
- * Talk-at addressee judge (`mcpl/addressee.ts`).
- *
- * Talk-at rule:
- * - Explicit @mentions (`to: <me>` or `@name`) ALWAYS address before non-speech filtering (so `{ to: "claude", text: "👍" }`
- *   or `"?"` reaches the agent as a mention).
- * - Non-speech (text containing no letter or digit) and acoustic self-echo (only checked on `spoken: true` turns,
- *   never typed text, and never dropping replies that quote + add substantial new text) never wake via talk-at.
- * - Speaker must be within `TALK_AT_MAX_DIST_M` (4.0 m horizontally, `TALK_AT_MAX_DY_M` 2.5 m vertically),
- *   must not declare `agent` (prevents two-agent facing loops), and listener must lie within ±45° of the speaker's
- *   forward facing (`q` or `yaw`; seated/lying speakers have no talk-at facing).
- * - All present non-stalled people (humans and talk-at-enabled agents) compete for the cone; ONLY the one most
- *   directly in front of the speaker wins (highest cos(angle), tie-broken by distance, then id).
+ * Talk-at addressee judge: explicit mentions bypass non-speech filtering; acoustic self-echo is checked
+ * only on `spoken: true` turns; all present non-stalled people compete for the speaker's forward cone.
  */
 import { qNorm, qFromYaw, qRotate } from "../shared/rot.js";
 
@@ -27,7 +17,7 @@ export interface BodyPose {
   pos: readonly [number, number, number];
   yaw?: number;
   q?: readonly [number, number, number, number];
-  isAgent?: boolean;
+  seated?: boolean;
 }
 
 export interface RecentOwnSay {
@@ -114,7 +104,7 @@ export function judgeAddressee(input: AddresseeInput): AddresseeDecision {
 
   const sp = input.speaker;
   const me = input.self;
-  if (!sp || !me || sp.isAgent || !fin3(sp.pos) || !fin3(me.pos)) return fallback;
+  if (!sp || !me || !fin3(sp.pos) || !fin3(me.pos)) return fallback;
   const fwd = speakerForwardXZ(sp);
   if (!fwd) return fallback;
 

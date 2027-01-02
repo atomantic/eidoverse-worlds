@@ -5,7 +5,7 @@ import { worldT } from "./math.js";
 
 const liveObj = (v) => !!v && typeof v === "object" && !Array.isArray(v) && v !== REDACTED;
 export const isSocketC = (c) => liveObj(c?.socket);
-export { socketRole } from "../../sockbody.js";
+export { socketRole } from "../../socket-body.js";
 export const SOCKETS_PER_HOST = 64;
 const UNIT = (sc) => sc === undefined || (Array.isArray(sc) && sc.length === 3 && sc.every((x) => x === 1));
 
@@ -71,11 +71,9 @@ export function socketsOf(st, host, { off = false } = {}) {
   for (const k of kidsMap(st).get(host) ?? []) { const c = st.entities[k]?.c; if (isSocketC(c) && (off || c.disabled !== true)) out.push({ id: k, name: c.socket.name, sock: c.socket, station: liveObj(c.station) ? c.station : null, host }); }
   return out;
 }
-/** Every socket in the world, as socketsOf lists them. */
 export function allSockets(st) {
   const out = [];
   for (const [k, e] of Object.entries(st.entities)) if (isSocketC(e.c) && e.c.disabled !== true && e.c.parent?.to) out.push({ id: k, name: e.c.socket.name, sock: e.c.socket, station: liveObj(e.c.station) ? e.c.station : null, host: e.c.parent.to });
   return out;
 }
-/** Where a socket is in the world. */
 export const socketPoint = (st, x) => worldT(st, x.id).pos;

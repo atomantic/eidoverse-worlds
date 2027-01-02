@@ -32,6 +32,7 @@ const lamp = new THREE.Group();
 const entities = new Map<string, any>([['lamp', lamp]]);
 const things = new Map<string, any>();
 const avatarMounts = new Map<string, any>();
+const fell: { lean: number[] | null; v: number[] }[] = [];
 let ladder = false, seated = false, seatLeaveBy = 'any', seatMove = 'none';
 const me = {
   root: new THREE.Object3D(), pitch: 0, vrm: { scene: { visible: true } },
@@ -39,7 +40,7 @@ const me = {
   headWorldPosition: () => null, restBonePositions: () => new Map(),
 };
 
-const REAL = new Set(['edit/selection.js', 'base.js', 'player/input.js', 'player/controller.js', 'player/localbody.js', 'edit/build.js', 'ui/useprompt.js', 'ui/markup.js', 'ui/windows.js', 'edit/multi-move.js', 'edit/dropdown.js']);
+const REAL = new Set(['avatar/locomotion-clip.js', 'edit/selection.js', 'base.js', 'player/device-label.js', 'player/input.js', 'player/controller.js', 'player/eye-ease.js', 'player/local-body.js', 'edit/build.js', 'ui/use-prompt.js', 'ui/markup.js', 'ui/windows.js', 'edit/multi-move.js', 'edit/dropdown.js']);
 const overrides: Record<string, Record<string, unknown>> = {
   'core.js': { THREE, scene, camera, canvas, renderer: null },
   'ui/ui.js': {
@@ -50,47 +51,47 @@ const overrides: Record<string, Record<string, unknown>> = {
     html: (s: TemplateStringsArray, ...v: unknown[]) => String.raw({ raw: s }, ...v),
   },
   'player/climb.js': { climbing: () => false, startClimb: () => ladder, cancelClimb() {} },
-  'colliders.js': { resolveColliders: (p: any) => p, lastBlockedTop: () => null, findSeat: () => null, raySegment: () => null },
+  'colliders.js': { resolveColliders: () => 0, lastBlockedTop: () => null, findSeat: () => null, raySegment: () => null },
   'world.js': {
-    entities, avatarMounts, bags: () => things, bagOf: (id: string) => things.get(id) ?? null,
+    entities, avatarMounts, bags: () => things, componentMapOf: (id: string) => things.get(id) ?? null, drawnBagOf: (id: string) => things.get(id) ?? null,
     comps: new Map(), entityMeta: new Map(), editHolds: new Set(), objectOfId: (id: string) => id,
     mountTransform: (_id: string, out: any) => (seated ? (out.set(0, 0.5, 0), { yaw: 0, pose: 'sit' }) : null),
     seatSocket: () => ({ host: null, station: { action: 'sit', leaveBy: seatLeaveBy, input: { move: seatMove } } }),
     setBodySeat: (name: string, to: any) => { seatCalls.push([name, to]); if (to) avatarMounts.set(name, to); else avatarMounts.delete(name); },
     socketsOn: () => [], parentIdOf: () => null, socketWorldPos: () => null,
   },
-  'avatar/occupybody.js': {
-    driveOccupied: () => ({ pos: new THREE.Vector3(), yaw: 0, clip: 'sitchair', q: new THREE.Quaternion(), sw: { socketQ: [0, 0, 0, 1] } }),
+  'avatar/occupy-body.js': {
+    driveOccupied: () => ({ pos: new THREE.Vector3(), yaw: 0, clip: 'sitchair', q: new THREE.Quaternion(), sw: { socketQ: [0, 0, 0, 1] }, stage: 'seated', eval: { clips: [['sitchair', 1]] } }),
     releaseOccupied() {},
   },
-  'player/mybody.js': { getMe: () => me, myBodyPrefs: () => ({ scale: 1 }) },
+  'player/my-body.js': { getMe: () => me, myBodyPrefs: () => ({ scale: 1 }) },
   'player/consent.js': { posable: () => true, pushable: () => true, bodyTable: () => ({}), onConsentChange() {}, noteHeld() {}, forget() {}, landed() {}, useWorld() {}, takeNotice: () => null },
-  'player/consentsync.js': { makeConsentSync: () => ({}) },
-  'player/bodyact.js': { bodyActAsPuppet() {}, refusedNotice() {} },
-  'player/reachnet.js': { clearMyReach() {}, clearMyReachesAt() { return false; }, noteReachRefused() {} },
+  'player/consent-sync.js': { makeConsentSync: () => ({}) },
+  'player/body-act.js': { bodyActAsPuppet() {}, refusedNotice() {} },
+  'player/reach-net.js': { clearMyReach() {}, reachAnswered() { return null; } },
   'player/remotes.js': { serverNow: () => 0 },
-  'ragdoll/bodysim.js': { makeRagdoll: () => ({ step: () => null, dispose() {}, setPin() {}, impulse() {}, done: false }) },
+  'ragdoll/body-sim.js': { makeRagdoll: (_me: any, lean: any) => ({ step: () => null, dispose() {}, setPin() {}, impulse() {}, carry(v: any) { fell.push({ lean: lean && lean.toArray(), v: v.toArray() }); }, done: false }) },
   'ragdoll/ragdoll.js': { jointPositions: () => new Map() },
-  'ragdoll/bodydrag.js': { initBodyDrag() {}, beingDragged: () => false, revokeDragged() {} },
-  'getup.js': { floorUnderLyingBody: () => 0, standingYWithoutAvatar: () => 0 },
-  'edit/myview.js': { outOfMyView: () => false },
-  'edit/selectmask.js': { clickable: () => true },
-  'xr/xrask.js': { xrActive: () => false },
-  'ui/plainwords.js': { nameOf: (id: string) => id, plain: (w: string) => w, called: (id: string) => id, typeable: (w: string) => w },
+  'ragdoll/body-drag.js': { initBodyDrag() {}, beingDragged: () => false, revokeDragged() {} },
+  'get-up.js': { floorUnderLyingBody: () => 0, standingYWithoutAvatar: () => 0 },
+  'edit/my-view.js': { outOfMyView: () => false },
+  'edit/select-mask.js': { clickable: () => true },
+  'xr/xr-ask.js': { xrActive: () => false },
+  'ui/entity-names.js': { nameOf: (id: string) => id, plain: (w: string) => w, called: (id: string) => id, typeable: (w: string) => w },
   'net.js': { net: { myId: 'me' }, identities: new Map(), sendRequest: async () => ({ ok: true }), sendAnim() {} },
-  'thingphysics.js': {
+  'hand-actions.js': {
     requestWithBody: async (verb: string, args: any) => { if (verb === 'use') uses.push(`${args.id}:${args.action}`); return { ok: true }; },
     handsHint: () => null,
     physicsApi: { mine: () => [] },
   },
   'ui/actions.js': { register() {} },
-  'edit/writes.js': { compsOf: () => ({}), revertPose() {}, hold: () => 1, holds: () => false, putBack() {}, sendOps() {}, hasBuildRights: () => true, rightsKnown: () => true },
+  'edit/writes.js': { startOf: () => ({ c: {}, sent: [] }), revertPose() {}, hold: () => 1, holds: () => false, putBack() {}, sendOps() {}, hasBuildRights: () => true, rightsKnown: () => true },
   'edit/select-outline.js': { syncSelectOutline: () => new Map(), clearSelectOutline() {} },
   'edit/inspect.js': { foldRecord: (id: string) => (entities.has(id) ? {} : null) },
 };
 const wanted = new Map<string, Set<string>>();
 const libKey = (file: string, spec: string) => { const k = path.relative(base, path.resolve(base, path.dirname(file), spec)).split(path.sep).join('/'); return k.startsWith('..') ? null : k; };
-for (const file of ['player/controller.js', 'player/localbody.js', 'edit/build.js', 'edit/multi-move.js', 'ui/useprompt.js', 'player/input.js', 'edit/dropdown.js']) {
+for (const file of ['player/controller.js', 'player/eye-ease.js', 'player/local-body.js', 'edit/build.js', 'edit/multi-move.js', 'ui/use-prompt.js', 'player/input.js', 'edit/dropdown.js']) {
   const src = readFileSync(base + file, 'utf8');
   for (const m of src.matchAll(/import\s+(?:([\w$]+)\s*,?\s*)?(?:\{([^}]*)\}|\*\s+as\s+([\w$]+))?\s*from\s*'(\.\.?\/[\w./-]+\.js)'/g)) {
     const key = libKey(file, m[4]); if (!key) continue;
@@ -114,9 +115,9 @@ CONFIG.name = 'me';
 const input = await import('../../client/lib/player/input.js');
 const { myState, setPosture, getPosture, togglePhotoMode, swimHintText } = await import('../../client/lib/player/controller.js');
 const photo = async () => (await import('../../client/lib/player/controller.js')).photoMode;
-const { goLimp, isDowned, updateGetUp, updateMountedMe, dismountMe, updateSeatHint } = await import('../../client/lib/player/localbody.js');
+const { goLimp, isDowned, updateGetUp, updateMountedMe, dismountMe, updateSeatHint } = await import('../../client/lib/player/local-body.js');
 const { setBuildMode, isBuilding, select, hasSelection, setEscapeHook } = await import('../../client/lib/edit/build.js');
-const { initUsePrompt } = await import('../../client/lib/ui/useprompt.js');
+const { initUsePrompt } = await import('../../client/lib/ui/use-prompt.js');
 initUsePrompt({ myPos: () => myState.pos, camera, editing: () => isBuilding(), busy: () => false });
 
 const actions: string[] = [];
@@ -404,7 +405,7 @@ assert.match(hints.at(-1) ?? '', /<kbd>X<\/kbd> again \(or hold it\)/, 'keyboard
 
 // #481: the seat reads actions. Held leave (keyboard X, pad B / ○) gets you off a seat that holds you; a seat that steers
 // reads the per-axis stick (W+D is full throttle and full steer, as the held keys were)
-const { ESCAPE_HOLD_S } = await import('../../shared/sockbody.js');
+const { ESCAPE_HOLD_S } = await import('../../shared/socket-body.js');
 for (const [what, hold] of [['X', () => input.keys.add('KeyX')], ['B / ○', () => { pad.buttons[1].pressed = true; }]] as const) {
   neutralPad(); seatCalls.length = 0; avatarMounts.set('me', { to: 'throne' });
   hold(); input.pollInput();
@@ -436,7 +437,16 @@ neutralPad(); seatMove = 'none'; avatarMounts.delete('me');
   assert.equal(swimHintText(), 'swimming — left stick where you look (look down to dive), A / × rise, left stick click faster', 'pad: its own buttons, and no dive it does not have');
   input.noteInput('touch');
   assert.equal(swimHintText(), 'swimming — stick where you look (look down to dive), ⤒ rise, ⤓ sink', 'touch: the stick and the ⤒ ⤓ buttons');
-  input.noteInput('keyboard'); seatMove = 'none'; ambient = null;
+  assert.equal(input.deviceLabel('voice:mic', 'the mic button'), 'the mic button', 'touch: unbound action returns click/tap affordance, not a desktop key');
+  assert.equal(input.cancelPrompt(), 'Stand', 'touch: cancelPrompt returns Stand affordance, not X');
+  input.setXrSession(true);
+  assert.equal(input.deviceLabel('voice:mic', 'the mic button'), 'left X', 'vr: bound XR action returns XR controller button');
+  assert.equal(input.deviceLabel('panel:edit', 'the build button'), 'the build button', 'vr: unbound action returns affordance fallback');
+  assert.equal(swimHintText(), 'swimming — left stick where you look (look down to dive), right A rise', 'vr: left stick and right A');
+  input.setXrSession(false);
+  input.noteInput('keyboard');
+  assert.equal(input.deviceLabel('edit:undo', { mac: true }), '⌘Z', 'keyboard: respects mac option');
+  seatMove = 'none'; ambient = null;
 }
 
 // ---- F1 hide entire HUD (incl. Build mode) & bare Escape restores it on top of its other functions ----
@@ -447,8 +457,8 @@ neutralPad(); seatMove = 'none'; avatarMounts.delete('me');
     window.dispatchEvent(ev);
     return ev;
   };
-  // Pre-entry door blocks F1; once closed, F1 works in Play and Build mode (even with an input focused)
-  const door = document.createElement('div'); door.id = 'door'; door.className = 'scrim open';
+  // Pre-entry join screen blocks F1; once closed, F1 works in Play and Build mode (even with an input focused)
+  const door = document.createElement('div'); door.id = 'join-screen'; door.className = 'scrim open';
   document.body.append(door);
   f1();
   assert.equal(Win.hudHidden(), false, 'F1 does not hide the HUD while the join door is open');
@@ -534,11 +544,35 @@ neutralPad(); seatMove = 'none'; avatarMounts.delete('me');
   for (const [name, el] of [['#micbtn', mic], ['#earbtn', ear], ['#xrbtn', xr], ['.edit-top', top]] as const) {
     assert.equal(el.matches(sel), true, `body.photo CSS hides ${name}`);
   }
-  for (const [name, el] of [['canvas', canvas], ['video', vid], ['#door', door], ['.xr-veil', veil]] as const) {
+  for (const [name, el] of [['canvas', canvas], ['video', vid], ['#join-screen', door], ['.xr-veil', veil]] as const) {
     assert.equal(el.matches(sel), false, `body.photo CSS keeps ${name}`);
   }
   Win.setHudHidden(false);
   for (const el of [door, field, mic, ear, xr, top, vid, veil]) el.remove();
+}
+
+// ---- one velocity: going limp ---------------------------------------------
+{
+  const ctl = await import('../../client/lib/player/controller.js');
+  if (isDowned()) { const { getUp } = await import('../../client/lib/player/local-body.js'); getUp(); }
+  ctl.landMe(); fell.length = 0; goLimp();
+  assert.ok(fell[0].lean && Math.abs(Math.hypot(...fell[0].lean) - 0.9) < 1e-9 && Math.hypot(...fell[0].v) === 0, 'limp standing still: the topple, and no speed of its own');
+  (await import('../../client/lib/player/local-body.js')).getUp();
+  ctl.setRightsHook(() => ({ fly: true })); ctl.armFlight(['L_Wing_Upper', 'R_Wing_Upper']);
+  bus.emit('key', { code: 'KeyF' });
+  assert.equal(ctl.flying(), true, 'fixture: F takes off');
+  for (let i = 0; i < 40; i++) ctl.updateMe(1 / 60, me as any);
+  const v = [...myState.v!]; assert.ok(Math.hypot(v[0], v[2]) > 3, 'fixture: the flight is under way');
+  fell.length = 0; goLimp();
+  assert.equal(ctl.flying(), false, 'going limp ends the flight, so getting up never takes it up again');
+  assert.deepEqual(fell, [{ lean: null, v }], 'and the body goes down at the whole of the flight\'s velocity, with no topple of its own');
+
+  // coming down faster along the ground than legs can run out
+  const { getUp } = await import('../../client/lib/player/local-body.js');
+  const land = (v: number, headset = false) => { getUp(); ctl.setXrProbe(() => headset); myState.pos.set(0, 0.05, 0); ctl.handBack({ v: [v, 0, 0] }); fell.length = 0;
+    for (let i = 0; i < 10; i++) { if (!isDowned()) ctl.updateMe(1 / 60, me as any); } const went = isDowned(); ctl.setXrProbe(() => false); return [went, fell[0] ? Math.round(fell[0].v[0]) : null]; };
+  assert.deepEqual([land(11.5), land(14), land(14, true)], [[false, null], [true, 14], [true, 14]], 'a landing at 14 m/s along the ground knocks a body over on desktop and in a headset alike, while 11.5 runs out');
+  if (isDowned()) getUp();
 }
 
 console.log('Escape priority, input lifetime, limp/seat thresholds and E arbitration checks passed');

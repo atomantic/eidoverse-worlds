@@ -17,7 +17,7 @@ const check = (name, cond, detail) => S.check(name, cond, detail);
   check('an object never leaks as a key', String(wornNameOf({ name: undefined })) !== '[object Object]');
 }
 
-// ---- 2. media-trust-tabs (client/lib/mediaprefs.js storage event sync) ----
+// ---- 2. media-trust-tabs (client/lib/media-prefs.js storage event sync) ----
 {
   const prevLS = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
   const prevAdd = Object.getOwnPropertyDescriptor(globalThis, 'addEventListener');
@@ -28,7 +28,7 @@ const check = (name, cond, detail) => S.check(name, cond, detail);
   globalThis.addEventListener = (t, fn, ...rest) => { if (t === 'storage') storageListeners.push(fn); else realAdd?.(t, fn, ...rest); };
   try {
     const { bus } = await import('../../client/lib/base.js');
-    const M = await import('../../client/lib/mediaprefs.js');
+    const M = await import('../../client/lib/media-prefs.js');
     const seen = []; const off = bus.on('media:trust', (p) => seen.push(p));
     check('setup: mediaprefs registered a storage listener', storageListeners.length === 1, String(storageListeners.length));
     M.setAllowUntrusted(true);
@@ -111,16 +111,16 @@ console.log('\nDWELL');
   check('every fill-set icon renders a path through fsvg', fsvgBroken.length === 0, fsvgBroken.join(' '));
 }
 
-// ---- 6. namereveal (client/lib/avatar/namereveal.js) ----
+// ---- 6. namereveal (client/lib/avatar/name-reveal.js) ----
 {
   const prevDoc = Object.getOwnPropertyDescriptor(globalThis, 'document');
   const prevLS = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
   let active = null;
   globalThis.document = { get activeElement() { return active; } };
   try {
-    const R = await import('../../client/lib/avatar/namereveal.js').catch((e) => ({ err: String(e) }));
+    const R = await import('../../client/lib/avatar/name-reveal.js').catch((e) => ({ err: String(e) }));
     const A = await import('../../client/lib/ui/actions.js');
-    const { REVEAL_EASE_MS: E } = await import('../../client/lib/avatar/platesize.js');
+    const { REVEAL_EASE_MS: E } = await import('../../client/lib/avatar/plate-size.js');
     check('namereveal.js loads', !R.err && typeof R.setReveal === 'function', R.err);
     if (!R.err) {
       const key = (code, extra = {}) => ({ code, repeat: false, ctrlKey: false, metaKey: false, altKey: false, ...extra });
@@ -161,18 +161,37 @@ console.log('\nDWELL');
 
     if (!R.err) {
       const store = new Map(); globalThis.localStorage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) };
-      check('always show names: off by default', !R.alwaysNames());
-      R.setAlwaysNames(true);
-      check('…on: a reveal source of its own, and persisted', R.alwaysNames() && R.revealHeld() && R.revealSources().includes('always') && store.get(R.ALWAYS_LS) === '1', JSON.stringify(R.revealSources()));
+      check('names show in range until somebody chooses', R.namesMode() === 'range' && !R.revealHeld());
+      R.setNamesMode('always');
+      check('Always: a reveal source of its own, and kept', R.revealHeld() && R.revealSources().includes('always') && store.get(R.NAMES_LS) === 'always', JSON.stringify(R.revealSources()));
       R.setReveal('key', true); R.setReveal('key', false);
-      check('…an N hold and release meanwhile leaves it on', R.revealHeld() && R.alwaysNames());
-      R.setAlwaysNames(false);
-      check('…off: gone, and stored off', !R.revealHeld() && !R.alwaysNames() && store.get(R.ALWAYS_LS) === '0');
+      check('…an N hold and release meanwhile leaves it on', R.revealHeld() && R.namesMode() === 'always');
+      R.setNamesMode('never'); const never = !R.revealHeld(); R.setReveal('key', true); const held = R.revealHeld(); R.setReveal('key', false); R.setNamesMode('sideways');
+      check('Never: nothing shows until N is held; a word that is no choice changes nothing', never && held && R.namesMode() === 'never' && store.get(R.NAMES_LS) === 'never');
+      const load = async (tag, kv) => { store.clear(); for (const [k, v] of Object.entries(kv)) store.set(k, v); return (await import(`../../client/lib/avatar/name-reveal.js?names=${tag}`)).namesMode(); };
+      const old = [await load('a', { [R.ALWAYS_LS]: '1' }), await load('b', { [R.ALWAYS_LS]: '0' }), await load('c', { [R.ALWAYS_LS]: '1', [R.NAMES_LS]: 'looking' }), await load('d', { [R.NAMES_LS]: 'toString' })];
+      check('the older switch, on, is Always; a choice made since wins; an unknown word is the default', old.join() === 'always,range,looking,range', old.join());
     }
   } finally {
     if (prevDoc) Object.defineProperty(globalThis, 'document', prevDoc); else delete globalThis.document;
     if (prevLS) Object.defineProperty(globalThis, 'localStorage', prevLS); else delete globalThis.localStorage;
   }
+}
+
+// load-work.js: the note about loading that the page sends its server names nobody. The file it lands in would say who was near whom.
+{
+  const { GlobalRegistrator } = await import('@happy-dom/global-registrator'); GlobalRegistrator.register({ url: 'http://localhost/?world=first&name=digi' });
+  const real = globalThis.setTimeout, sent = []; let post;
+  try {
+    globalThis.fetch = async (u, o) => { if (u === '/perflog') sent.push(o.body); return new Response('ok'); };
+    globalThis.setTimeout = (f, ms, ...a) => (ms === 40_000 ? (post = f, 0) : real(f, ms, ...a));   // its first note is due at 40 s
+    const W = await import('../../client/lib/render/load-work.js'), frame = () => new Promise((r) => requestAnimationFrame(() => r()));
+    W.loadNote('vrm digi.vrm', 'pool-hit'); const w = W.beginWork('avatar Digi: the first'); w.phase('body');
+    await frame(); await frame(); for (const t = performance.now(); performance.now() - t < 220;); await frame(); await frame(); w.end();   // a freeze while Digi loads
+    post(); const n = JSON.parse(sent[0]), here = [...globalThis.__loadLog, ...globalThis.__loadJank].join();
+    check('a load note says what kind of thing loaded or froze the page, never whose; this page\'s own console keeps the names', !/digi|first/i.test(sent[0]) && n.load.length === 2
+      && n.load[1].startsWith('avatar: body') && /avatar\[body\]/.test(n.jank.join()) && /digi\.vrm/.test(here) && /during: avatar Digi/.test(here), sent[0]);
+  } finally { globalThis.setTimeout = real; await GlobalRegistrator.unregister(); }
 }
 
 S.done();

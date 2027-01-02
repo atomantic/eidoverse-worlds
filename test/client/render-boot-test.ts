@@ -6,9 +6,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as TSL from "../../client/node_modules/three/build/three.tsl.js";
 import * as THREE from "../../client/node_modules/three/build/three.webgpu.js";
-import { compileShader, SHADER_FUNCTIONS, SHADER_INPUTS, SHADER_OUTPUTS } from "../../shared/shaderlang.js";
+import { compileShader, SHADER_FUNCTIONS, SHADER_INPUTS, SHADER_OUTPUTS } from "../../shared/shader-lang.js";
 import { emitShader, shaderFunctions, shaderInputs } from "../../client/lib/render/shader-emit.js";
-import { decideBackend } from "../../client/lib/render/backend_choice.js";
+import { decideBackend } from "../../client/lib/render/backend-choice.js";
+import { stableBufferNames } from "../../client/lib/render/stable-buffer-names.js";
 import { suite } from "../gate/suite.ts";
 
 const { check, done } = suite("render-boot");
@@ -120,7 +121,7 @@ const { check, done } = suite("render-boot");
   check("index.html returns for lite before it preloads a single engine module", ret > 0 && pre > ret, `return at ${ret}, preload at ${pre}`);
 }
 
-// ---- 3. backend-choice (client/lib/render/backend_choice.js) ----
+// ---- 3. backend-choice (client/lib/render/backend-choice.js) ----
 console.log("\nBACKEND CHOICE");
 {
   const d = (q, o = {}) => decideBackend({ params: new URLSearchParams(q), backendPref: null, headsetSeen: false, webgpuXR: false, ...o });
@@ -129,19 +130,48 @@ console.log("\nBACKEND CHOICE");
   check("bare ?xr is NOT an XR boot", d("xr").xrBoot === false);
   check("no ?xr is not an XR boot", d("").xrBoot === false);
   check("XR boot without WebGPU-XR forces WebGL", d("xr=1").forceWebGL === true);
-  check("XR boot with WebGPU-XR flags stays on WebGPU", d("xr=1", { webgpuXR: true }).forceWebGL === false && d("xr=1", { webgpuXR: true }).xrOnWebGPU === true);
+  check("a browser that offers WebGPU in VR still gets WebGL there, even with WebGPU as its stored setting", [null, "webgpu"].every((backendPref) => { const c = d("xr=1", { webgpuXR: true, backendPref }); return c.forceWebGL === true && c.xrOnWebGPU === false; }));
+  check("…until ?webgpu=1 asks for it", d("xr=1&webgpu=1", { webgpuXR: true }).forceWebGL === false && d("xr=1&webgpu=1", { webgpuXR: true }).xrOnWebGPU === true && d("xr=1&webgpu=1").forceWebGL === true);
   check("?xr=0 on a WebGPU desktop does not force WebGL", d("xr=0", { webgpuXR: false }).forceWebGL === false);
   check("tolerant render list installs at boot only for an XR boot", d("xr=1").installTolerance === true && d("xr=0").installTolerance === false && d("").installTolerance === false);
   check("?webgl=1 forces WebGL", d("webgl=1").forceWebGL === true && d("webgl=1").backendPref === "webgl");
   check("?webgpu=1 wins over a persisted webgl preference", d("webgpu=1", { backendPref: "webgl" }).backendPref === "webgpu");
   check("persisted webgl preference forces WebGL", d("", { backendPref: "webgl" }).forceWebGL === true);
   check("auto + headset seen + no WebGPU-XR flags → WebGL (VR enters without a reload)", d("", { headsetSeen: true }).forceWebGL === true);
-  check("auto + headset seen + WebGPU-XR flags → WebGPU", d("", { headsetSeen: true, webgpuXR: true }).forceWebGL === false);
+  check("…and also where the browser offers WebGPU in VR", d("", { headsetSeen: true, webgpuXR: true }).forceWebGL === true);
   check("auto + no headset → WebGPU", d("").forceWebGL === false);
   check("explicit webgpu + headset seen + no flags stays on WebGPU (the panel warns; no silent override)", d("", { backendPref: "webgpu", headsetSeen: true }).forceWebGL === false);
   check("explicit webgpu + XR boot + no flags forces WebGL (XR cannot ride WebGPU here)", d("xr=1", { backendPref: "webgpu" }).forceWebGL === true);
   check("tolerant render list does NOT install for a headset-seen desktop boot", d("", { headsetSeen: true }).installTolerance === false && d("", { headsetSeen: true, webgpuXR: true }).installTolerance === false);
   check("explicit webgl + XR boot with flags still forces WebGL", d("xr=1&webgl=1", { webgpuXR: true }).forceWebGL === true && d("xr=1&webgl=1", { webgpuXR: true }).xrOnWebGPU === false);
+}
+
+console.log("\nBUFFER NAMES");
+{
+  const forLang = new Map<any, any>([THREE.WGSLNodeBuilder, THREE.GLSLNodeBuilder].map((B) => [B, new THREE.WebGPURenderer({ canvas: { style: {}, addEventListener() {}, getContext: () => null, width: 8, height: 8 } as any })]));   // three keeps a shared group per renderer
+  const frame = TSL.uniformArray([new THREE.Vector4(1), new THREE.Vector4(2)]).setGroup(TSL.renderGroup), A = [new THREE.Vector4(3)], B = [new THREE.Vector4(4)];
+  /** what three itself makes for one new body: skinned, morphed and instanced, with `extra` in its colour */
+  const build = (Builder: any, extra: () => any) => {
+    const g = new THREE.BoxGeometry(), n = g.attributes.position.count; g.morphAttributes.position = [g.attributes.position.clone()];
+    g.setAttribute("skinIndex", new THREE.Uint16BufferAttribute(new Uint16Array(n * 4), 4)); g.setAttribute("skinWeight", new THREE.Float32BufferAttribute(new Float32Array(n * 4), 4));
+    const m = new THREE.MeshBasicNodeMaterial(); m.colorNode = extra();
+    const o: any = new THREE.SkinnedMesh(g, m); o.bind(new THREE.Skeleton([new THREE.Bone(), new THREE.Bone()]));
+    Object.assign(o, { isInstancedMesh: true, count: 2, instanceMatrix: new THREE.InstancedBufferAttribute(new Float32Array(32), 16), instanceColor: null, morphTexture: null, previousInstanceMatrix: null });
+    const b = new Builder(o, forLang.get(Builder)); Object.assign(b, { scene: new THREE.Scene(), material: m, camera: new THREE.PerspectiveCamera(), lightsNode: new THREE.LightsNode(), getUniformBufferLimit: () => 65536, isAvailable: () => false }); b.context.material = m; b.build();
+    return { text: [b.vertexShader, b.fragmentShader], bound: b.getBindings().flatMap((x: any) => x.bindings).filter((x: any) => x.isNodeUniformBuffer).map((x: any) => x.name as string) };
+  };
+  const plain = () => TSL.uniformArray(A).element(0), two = () => TSL.uniformArray(A).element(0).add(TSL.uniformArray(B).element(0)), shared = () => frame.element(0), late = () => two().add(frame.element(1));
+  const langs = [["WGSL", THREE.WGSLNodeBuilder, /var<uniform> (NodeBuffer_\w+)/g], ["GLSL", THREE.GLSLNodeBuilder, /uniform (NodeBuffer_\w+) \{/g]] as const;
+  const same = (B: any) => JSON.stringify(build(B, two).text) === JSON.stringify(build(B, two).text);
+  const before = langs.map(([, B]) => same(B)), on = stableBufferNames(THREE);
+  check("BN1 three is still the version the buffer names were written for. If this fails, three was updated: if it has pull request 34872 (r187 and later), delete render/stable-buffer-names.js and these rows", on, `REVISION ${THREE.REVISION}`);
+  check("BN2 the same shader, made for two bodies, has the same text (and without our naming it doesn't)", !before.some(Boolean) && langs.every(([, B]) => same(B)), JSON.stringify({ before, after: langs.map(([, B]) => same(B)) }));
+  for (const [lang, B, re] of langs) {
+    const bad = [plain, two, shared, late].flatMap((extra) => { const { text, bound } = build(B, extra);
+      const made = text.map((t) => [...t.matchAll(re)].map((x) => x[1])), all = made.flat();
+      return made.some((x) => new Set(x).size !== x.length) || all.length !== bound.length || (lang === "GLSL" && [...all].sort().join() !== [...bound].sort().join()) ? [{ extra: String(extra), made, bound }] : []; });
+    check(`BN3 ${lang}: buffers in one shader never share a name${lang === "GLSL" ? ", and each is bound under the name its shader gives it, one that several shaders share too" : ""}`, bad.length === 0, JSON.stringify(bad).slice(0, 700));
+  }
 }
 
 done();

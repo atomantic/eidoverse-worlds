@@ -29,7 +29,7 @@
 //   PROTOCOL_KEEP=1                         keep the gate's temp dir to read
 //   PROTOCOL_TIMEOUT_SCALE=<factor>         multiply every suite's timeout (a very slow host: 2)
 //   PROTOCOL_HEADLESS_LOCK=<file> PROTOCOL_PERF_GUARD=<script>   run browser suites under a host's flock + perf guard
-import { killSuiteAsync, killSuiteAtExit, stillRunning, suiteMembersAsync, winJob, type WinJob } from "./procgroup.ts";
+import { killSuiteAsync, killSuiteAtExit, stillRunning, suiteMembersAsync, winJob, type WinJob } from "./proc-group.ts";
 import { findChrome } from "./chrome.ts";
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs"; import { createHash } from "node:crypto";
@@ -77,7 +77,7 @@ const headOf = (dir: string) => { const r = spawnSync("git", ["-C", dir, "rev-pa
 // Declared like Chrome: required for the browser lane, fetched only by --library, never read from a guessed path.
 const LIBRARY_REPO = "https://github.com/SkyeShark/eidoverse-video.git";
 const LIBRARY_PIN = "9acc1528b2febac11338107645ef500a95985ca5";   // the library's PUBLIC head (10-19: e9f80d02 was a local snapshot, unfetchable by CI)
-// mcpl/ and services/captionbot/ take sibling repos by path (file:…/.siblings/<dir>). The gate owns that closure
+// mcpl/ and services/caption-bot/ take sibling repos by path (file:…/.siblings/<dir>). The gate owns that closure
 // (Mica, #260 r3; tel0s 11-06): ONE place pins them (here), --siblings checks them out in .siblings/
 // (gitignored; never a developer's working copy beside the checkout) and installs their consumers from the lockfiles, and
 // deploy/deploy-vps.sh runs the same --siblings, so prod imports the pinned builds too. The preflight refuses a consumer
@@ -87,12 +87,12 @@ const LIBRARY_PIN = "9acc1528b2febac11338107645ef500a95985ca5";   // the library
 const SIBLINGS: [dir: string, url: string, commit: string, build: boolean][] = [
   ["agent-framework", "https://github.com/anima-research/agent-framework.git", "2f05c28e1923b7d07c6c6322b871303bd0d2d8d5", false],
   ["mcpl-core-ts", "https://github.com/anima-research/mcpl-core-ts.git", "e17f773a9247c41d5c872d760aac7f243748d134", true],
-  ["voice-kit", "https://github.com/anima-research/voice-kit.git", "b0699db3afd7e78de7d5d49f3ca4f0f5694887b3", true],   // services/captionbot's STT seam
+  ["voice-kit", "https://github.com/anima-research/voice-kit.git", "b0699db3afd7e78de7d5d49f3ca4f0f5694887b3", true],   // services/caption-bot's STT seam
 ];
 const SIBLINGS_DIR = path.join(ENGINE, ".siblings");
 const siblingAt = (dir: string) => path.join(SIBLINGS_DIR, dir);
 /** Packages in this repo whose own package.json takes a sibling (file:): --siblings installs them once the siblings are built. */
-const SIBLING_USERS = ["mcpl", "services/captionbot"];
+const SIBLING_USERS = ["mcpl", "services/caption-bot"];
 /** Each sibling a package takes, read from its package.json: {pkg, name, dir, commit, build, spec}; `at` is where the spec points. */
 const CONSUMERS = SIBLING_USERS.flatMap((pkg) => { const j = JSON.parse(fs.readFileSync(path.join(ENGINE, pkg, "package.json"), "utf8"));
   return Object.entries({ ...j.dependencies, ...j.optionalDependencies } as Record<string, string>).flatMap(([name, spec]) => {
@@ -185,22 +185,24 @@ if (runAttempt && runAttempt > 1) console.log(`  attempt   ${runAttempt} (rerun:
 if (argv.includes("--plan") && !shard) { console.log("protocol gate: --plan goes with --shard I/N (it says what that shard would run)"); process.exit(2); }
 if (shard && argv.includes("--plan")) { console.log(`  suites    ${assigned.join(" ")}`); process.exit(0); }   // the split, said and nothing run (shard-check P7 reads it)
 const RUNTIMES: Record<string, { found: string | null; declared?: string; where?: string }> = {};   // for --receipt
-const runtime = (label: string, found: string | null, want: string | undefined, rule: "major" | "min-major", extra = "") => {
+const RULES = { major: ["same major", "major must match"], "min-major": ["same or newer major", "major must be the same or newer"], "not-older": ["newer, same major", "major must match"] } as const;
+const runtime = (label: string, found: string | null, want: string | undefined, rule: keyof typeof RULES, extra = "") => {
   RUNTIMES[label] = { found, declared: want, where: extra || undefined };
   if (!want) { problems.push(`package.json engines has no "${label}"`); return; }
   if (!found) { problems.push(`${label}: not found${extra ? ` (${extra})` : ""}; declared ${want}`); console.log(`  ${label.padEnd(9)} NOT FOUND   declared ${want}`); return; }
   const f = verOf(found), w = verOf(want);
-  const ok = rule === "major" ? f[0] === w[0] : f[0] >= w[0];
-  const exact = f.slice(0, w.length).join(".") === w.join(".");
-  console.log(`  ${label.padEnd(9)} ${found.padEnd(11)} declared ${want}${ok ? (exact ? "" : `  (note: not the tested ${w.join(".")}; ${rule === "major" ? "same major" : "same or newer major"}: accepted)`) : "  MISMATCH"}${extra ? `  ${extra}` : ""}`);
-  if (!ok) problems.push(`${label} ${found} does not match the declared ${want} (${rule === "major" ? "major must match" : `major must be >= ${w[0]}`})`);
+  const cmp = w.map((n, i) => (f[i] ?? 0) - n).find((d) => d) ?? 0;   // below 0: older than declared
+  const ok = rule === "min-major" ? f[0] >= w[0] : f[0] === w[0] && (rule === "major" || cmp >= 0);
+  console.log(`  ${label.padEnd(9)} ${found.padEnd(11)} declared ${want}${ok ? (cmp === 0 ? "" : `  (note: not the tested ${w.join(".")}; ${RULES[rule][0]}: accepted)`) : "  MISMATCH"}${extra ? `  ${extra}` : ""}`);
+  if (!ok && rule === "not-older" && cmp < 0) problems.push(`${label} ${found} is older than the declared ${want}: run \`${label} upgrade\``);
+  else if (!ok) problems.push(`${label} ${found} does not match the declared ${want} (${RULES[rule][1]})`);
 };
 // PATH's separator and Windows' executable extensions (PATHEXT) differ by OS
 const EXTS = process.platform === "win32" ? ["", ...(process.env.PATHEXT ?? ".EXE;.CMD;.BAT").split(";").map((e) => e.toLowerCase())] : [""];
 const which = (cmd: string) => { if (cmd.includes("/") || cmd.includes("\\")) return fs.existsSync(cmd) ? cmd : null;
   for (const d of (process.env.PATH ?? process.env.Path ?? "").split(path.delimiter)) for (const x of EXTS) { const p = path.join(d || ".", cmd + x); try { fs.accessSync(p, process.platform === "win32" ? fs.constants.F_OK : fs.constants.X_OK); return p; } catch {} } return null; };
 console.log("runtimes (package.json engines):");
-runtime("bun", Bun.version, ENGINES.bun, "major", process.execPath);
+runtime("bun", Bun.version, ENGINES.bun, "not-older", process.execPath);   // an older 1.x has bugs the suites hit (1.3.14: rmSync on a Windows junction gives EFAULT)
 let PY: string | null = null;
 if (SUITES.some(([n]) => selected(n) && needsOf(n).startsWith("python3"))) {
   PY = which(process.env.PYTHON || "python3");
@@ -256,10 +258,10 @@ console.log(`  scratch   ${SCRATCH_ROOT}${process.env.PROTOCOL_KEEP ? " (kept: P
 const scratchOut = valueOf("--scratch-out");
 if (scratchOut) fs.appendFileSync(scratchOut, `scratch=${SCRATCH_ROOT.split(path.sep).join("/")}\n`);
 let current: { pid: number; exitCode: number | null; signalCode: string | null } | null = null;
-// server/procgroup.ts: a POSIX process group; on Windows the suite's job object (currentJob, below), and with no job the walk by parent ids
+// server/proc-group.ts: a POSIX process group; on Windows the suite's job object (currentJob, below), and with no job the walk by parent ids
 // the kill path never blocks (CI 10-21: a synchronous WMI query froze the gate for two hours on Windows, past every timer)
 const killGroup = (pid: number, sig: NodeJS.Signals, o?: { exited?: boolean | (() => boolean) }) => killSuiteAsync(pid, sig, process.platform, o);
-// Windows: the running suite's job object (procgroup.ts winJob), when one could be made: its kill is the job's, never a walk by process ids
+// Windows: the running suite's job object (proc-group.ts winJob), when one could be made: its kill is the job's, never a walk by process ids
 let currentJob: WinJob | null = null;
 // once: a signal runs it, then its process.exit runs it again through "exit" (a second synchronous taskkill on Windows)
 let cleaned = false;
@@ -293,7 +295,7 @@ async function run(name: string, file: string): Promise<{ code: number | null; s
   const lock = process.env.PROTOCOL_HEADLESS_LOCK, guard = process.env.PROTOCOL_PERF_GUARD;
   if (laneOf(name) === "browser" && lock && guard) cmd = ["flock", lock, "bash", guard, "-t", String(timeoutOf(name)), "--", ...cmd];
   // detached: a process group to kill on POSIX. Not on Windows: there it means no console, and every process the suite starts
-  // then pays for one of its own (inplace 66 s attached, 131 s detached on one laptop, 11-05); its group there is the job made next (procgroup.ts winJob)
+  // then pays for one of its own (inplace 66 s attached, 131 s detached on one laptop, 11-05); its group there is the job made next (proc-group.ts winJob)
   const child = spawn(cmd[0], cmd.slice(1), { cwd: ENGINE, env, detached: process.platform !== "win32", windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
   const job = process.platform === "win32" && child.pid ? winJob(child.pid, { killOnClose: true }) : null;   // null: the walk by parent ids from the suite's id, as before
   currentJob = job;

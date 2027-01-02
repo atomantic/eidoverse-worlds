@@ -14,7 +14,7 @@ import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { componentsOf, entityOf, canon, sha256hex, RECORDS, addable, lightOf, colliderOf, isMeshBag, recordHash } from '../../shared/components.js';
-import { worldComponents, worldOf, worldState } from '../../shared/worldentity.js';
+import { worldComponents, worldOf, worldState } from '../../shared/world-entity.js';
 import { treeOf } from '../../shared/hierarchy.js';
 import { pathList } from "../gate/common.ts";
 import { suite } from "../gate/suite.ts";
@@ -70,7 +70,7 @@ const cases: [string, any, string[]][] = [
   ['a comp.collider array stays an Annotation', { model: L, pos: [0, 0, 0], yaw: 0, collider: ['box'], ...st0 }, ['Model:', 'Annotation:collider']],
   ['an Empty: nothing but a Transform', { pos: [1, 2, 3], yaw: 0.5, ...st0 }, []],
   ['an Empty with a scale, a q and a comp.light', { pos: [1, 2, 3], yaw: 0, q: [0, 0, 0, 1], scale: 2, light: { intensity: 4 }, placer: { id: 'p' }, ...st0 }, ['Light:light']],
-  // the rotate order is the VIEWER's (PROTOCOL §9.1: Euler channels are a view; client/lib/edit/viewprefs.js keeps it), so the
+  // the rotate order is the VIEWER's (PROTOCOL §9.1: Euler channels are a view; client/lib/edit/view-prefs.js keeps it), so the
   // Transform card has none: a rotOrder a record still carries is an Annotation like any unknown key, bytes kept (#260 I242)
   ['a stored rotOrder is not part of the Transform: an Annotation, bytes kept', { model: L, pos: [0, 0, 0], yaw: 0, q: [0, 0.38, 0, 0.92], rotOrder: 'ZXY', lock: true, ...st0 }, ['Model:', 'Annotation:rotOrder', 'Lock:lock']],
   ['…on an Empty too', { pos: [0, 0, 0], yaw: 0, rotOrder: 'quat', ...st0 }, ['Annotation:rotOrder']],
@@ -88,12 +88,12 @@ for (const [name, ent, want] of cases) {
     canon(back) === canon(ent) && canon(got) === canon(['Transform:', ...want]), `got ${got.join(' + ')} / ${canon(back)}`);
 }
 check('lightOf reads comp.light with the fold\'s defaults; a v1 kind:"light" record is not a spelling the view has',
-  canon(lightOf({ model: L, light: {} })) === canon({ color: 0xffd9a0, intensity: 16, range: 10, important: false, decay: 1.7, daytime: 'dim' })   /* shape audit 10-16: an older light falls off as decay 1.7; day → daytime */
+  canon(lightOf({ model: L, light: {} })) === canon({ color: 0xffd9a0, intensity: 16, range: 10, important: false, shadows: false, decay: 1.7, daytime: 'dim', bakeMode: 'dynamic' })   /* shape audit 10-16: an older light falls off as decay 1.7; day → daytime */
   && lightOf({ light: { color: 1, intensity: 2, range: 3, daytime: 'full' } })?.daytime === 'full'
   && lightOf({ kind: 'light', color: 1, intensity: 2, range: 3, day: false }) === null
   && lightOf({ model: L, light: 'on' }) === null && lightOf({ model: L }) === null);
 check('lightOf never lets a bad field reach the rig (NaN, string, negative → default)',
-  canon(lightOf({ light: { color: 'red', intensity: -1, range: NaN, important: 'yes', decay: 'x' } })) === canon({ color: 0xffd9a0, intensity: 16, range: 10, important: false, decay: 1.7, daytime: 'dim' }));
+  canon(lightOf({ light: { color: 'red', intensity: -1, range: NaN, important: 'yes', decay: 'x' } })) === canon({ color: 0xffd9a0, intensity: 16, range: 10, important: false, shadows: false, decay: 1.7, daytime: 'dim', bakeMode: 'dynamic' }));
 check('lightOf keeps a sun\'s kind: directional reads as directional (models.js draws no point light for it)',
   lightOf({ light: { kind: 'directional' } })?.kind === 'directional' && lightOf({ light: { kind: 'point' } })?.kind === undefined, JSON.stringify(lightOf({ light: { kind: 'directional' } })));
 check('colliderOf: comp.collider wins (mesh, and the older exact, as the walker\'s exact), a bad shape falls back to legacy collide, absent = undefined',

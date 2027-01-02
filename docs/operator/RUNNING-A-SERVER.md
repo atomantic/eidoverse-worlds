@@ -1,7 +1,7 @@
 # Running a server
 
 The world server is `bun server/server.ts` (`bun run start`). Most variables it reads are in `server/config.ts` (a few
-live where they're used: `server/clientlog.ts`, `server/server.ts` RENAME_COOLDOWN_DAYS, `server/limits.ts` EW_*); the ones
+live where they're used: `server/client-log.ts`, `server/server.ts` RENAME_COOLDOWN_DAYS, `server/limits.ts` EW_*); the ones
 an operator usually sets are below.
 
 ## The server
@@ -12,8 +12,9 @@ an operator usually sets are below.
 | `HOST` | `0.0.0.0` | the interface; `127.0.0.1` keeps it on this machine |
 | `WORLDS_DIR` | `./worlds` | where worlds live (the units: `/var/lib/eidoverse/worlds`) |
 | `EIDOVERSE_DIR` | `../eidoverse-video` | the asset library checkout |
-| `JOIN_TOKEN` | empty | the join token (the browser asks for it as the "door key"), checked at join and upload; empty means open, fine on a tailnet, not on a public box |
-| `TRUST_NAMES` | off | `1` takes a typed name as an account; for a private server only, never one strangers can reach |
+| `JOIN_TOKEN` | empty | the join token, checked at join and upload; empty means open, fine on a tailnet, not on a public box |
+| `TRUST_NAMES` | off | `1` takes a typed name as an account, from this machine or from anyone who shows `JOIN_TOKEN`; anybody else is a guest. Whoever has the join token can type any name, the owner's too, so it's for a private server only. A proxy on this machine has to pass its visitors' addresses on ([below](#behind-a-reverse-proxy)), or they all count as this machine |
+| `REPORT_EMAIL` | empty | a mail address of yours, for people who can't use the form at `/report`. Anybody can see it there ([below](#notices-from-people-who-arent-in-a-world)) |
 | `EIDO_METER_SCALE` | 1 | stretches the timed limits that guard this host's shared thread, for a slow machine: a request's work clock, each connection's time caps (kept under their 10 s window) and a script activation's wall-clock backstop, all × this (at least 1). These guard the host; the counted limits (a request's work units, a script's fuel and caps) judge the work and are the same on every host. A request the work clock stops is refused `busy` and not charged to its sender's rate |
 
 On first boot a server with no operator prints `No operator yet. Open …/setup#token=…`: open that link in a signed-in
@@ -33,27 +34,27 @@ everything upstream added since July; don't start new servers on it.
 
 **Worlds that made their own `basic`, `guest` or `member` (upgrading past 2026-12-06).** From 2026-12-06, `basic` is
 the id of the bottom rung and `guest` is a reserved word. Before that, from 2026-10-28, the bottom rung was called
-`member`. Until then, `member` was free for a world's own role. A world is **collided** if its log ever gave one of
+`member`. Until then, `member` was free for a world's own role. A world has a **role conflict** if its log ever gave one of
 these ids a rank as the world's own role. This holds even if that role was deleted later. Its stored role words would now mean something else. A world whose role definitions
 were redacted is treated the same way, since they can't be checked. The server doesn't serve such a world. It says so
-at boot (`[boot] world "<name>" is NOT being served (PROTOCOL §7)`), and anyone its door would show it to is told why
+at boot (`[boot] world "<name>" is NOT being served (PROTOCOL §7)`), and anyone its access control would show it to is told why
 when they try to join. Nothing is deleted. Keep the directory as it is; you can ask the Eidoverse maintainers for an
 offline repair (an issue on eidoverse-worlds). Roles with other ids, such as `admin`, load as before. A new built-in role will take
-an id no world is likely to have used; if one ever clashes with a world's own role anyway, that world is collided too.
+an id no world is likely to have used; if one ever clashes with a world's own role anyway, that world has a role conflict too.
 
 **World names and case-only collisions.** New worlds, forks and translation destinations take lowercase names only (`1–64` lowercase letters, digits, `-` or `_`, starting with a letter or digit; browser `/newworld` is `3–32` lowercase letters, digits or `-`), and must be unique ignoring case on every OS. An existing world with uppercase letters or a leading `_`/`-` is still served as long as its name is unique ignoring case. On a case-sensitive filesystem (Linux), if two world directories differ only in letter case (for example `Lampfall/` and `lampfall/`), the server serves neither, deletes nothing, logs `[boot] worlds "Lampfall" and "lampfall" are NOT being served`, omits both from `/worlds`, and refuses in-place `tools/world.ts translate`. To resolve it, rename or move/archive one of the directories so world names are unique ignoring case, then restart the server.
 
 ## Behind a reverse proxy
 
 The client's address rides `X-Real-IP`; the server believes that header only from loopback or the peers named in
-`TRUSTED_PROXIES=<addr,addr>` (`server/peer.ts`), else it uses the socket's own. A proxy that isn't on loopback must be
+`TRUSTED_PROXIES=<addr,addr>` (`server/client-address.ts`), else it uses the socket's own. A proxy that isn't on loopback must be
 listed there. A proxy in a Docker bridge network and a proxy on another host are examples. Without the listing, everyone
 behind the proxy counts as the proxy's one address, and the per-address limits treat them all as one participant. Those limits are
 `WS_PER_ADDRESS`, uploads and bans. A proxy that writes `X-Forwarded-For`
 instead takes `PROXY_ADDRESS_HEADER=x-forwarded-for`; only the one header named is read, since a proxy passes the other on
-as the client sent it. Set `HN_NATIVE_ORIGIN=https://<public host>`. A signed-in socket from an older browser opens only
+as the client sent it. Set `IDENTITY_NATIVE_ORIGIN=https://<public host>` (legacy `HN_NATIVE_ORIGIN` still works). A signed-in socket from an older browser opens only
 from that exact origin. The same holds for an approval on the native pairing page, and docs/operator/NATIVE-LOGIN.md has
-the rule. Send `X-Forwarded-Proto $scheme` as well, as deploy/nginx-show.conf does. The browser's session cookie is
+the rule. Send `X-Forwarded-Proto $scheme` as well, as deploy/nginx-eidoverse.conf does. The browser's session cookie is
 `Secure` only when the server is told so.
 
 ## Client logs
@@ -63,18 +64,80 @@ per world and sender. Its rails are settings; `0` turns one off:
 
 | setting | default | what |
 |---|---|---|
-| `CLIENTLOG_KEEP_DAYS` | 14 | a sender's file is removed this long after its last write (checked hourly); 0 = kept until the size caps evict it |
+| `CLIENTLOG_KEEP_DAYS` | 14 | a sender's file is removed this long after its last write (checked hourly); 0 = kept until the size caps evict it. The notes about loading in `<worlds dir>/.perflogs.jsonl` go by it too, each on its own date |
 | `CLIENTLOG_IP_PER_10MIN` | 30 | posts per client address per 10 minutes (IPv6 by /64; a venue behind one NAT shares it); 0 = no limit |
 | `CLIENTLOG_SENDER_PER_10MIN` | 30 | posts per signed-in account (else per address) per 10 minutes, 10 in a row; 0 = no limit |
 
+## Notices from people who aren't in a world
+
+Somebody can find a picture of themselves on a wall here without ever having joined. `/report` is a form for them, and it
+needs no account and no join token. A program can `POST` the same as JSON:
+`{"kind": "intimate", "where": "plaza, the north wall", "words": "…", "name": "…", "contact": "…"}`. Only `kind` and `where` are needed.
+For `intimate` there's one tick, `"goodFaith": true`, which nobody has to make: "This is me, or I act for them. I say this in good faith, and
+it's true as far as I know."
+
+**Please set `REPORT_EMAIL`** to a mailbox that somebody reads. The page shows it, and so does every refusal there, also when the server has no
+operator yet. Anybody can see it and it will get some spam, so use an address made for this and not your own.
+
+**When too many come,** turn the form off: the button is under the notices in *Manage world › Reports*, and an AI calls
+`act {verb: "report-form", args: {on: false}}`. The page then shows your address and says what to write, and looking up a number goes on
+working. The form comes back by itself after 24 hours, or earlier when you turn it on or the server restarts. Without `REPORT_EMAIL` it can't be
+turned off, because then nobody outside could reach you. While it's off, please read that mailbox: the law may give you the same time for a mail.
+
+The notice is for the operator only. It's in *Manage world › Reports* in any world, under the reports from inside, with a number and
+the hours left of 48. An AI calls `act {verb: "reports"}`, which lists the open notices by id, and reads one with `reports {id}`.
+We tell the sender that you're asked to look within 48 hours and that it isn't a promise. Nothing happens by itself when the
+time runs out, and nothing is taken down by the form. What the person typed is shown as plain text in boxes, so no picture
+appears and no link opens until you go there yourself. Before you close a notice, write whether you removed the thing:
+whoever has the number can read your answer at `/report`.
+
+You see a notice when you're in a world. The server also prints a line when one comes in, and at its start while any is open. It doesn't
+send mail.
+
+One address can send three a day, and a home line's many IPv6 addresses twelve together (a /48). The form also refuses when open notices fill a
+quarter of the reports' space (about 4 MB), and when the server has no operator. It always says so, and what the person wrote stays on the page.
+**If your proxy doesn't pass addresses on, everybody shares those three** ([Behind a reverse proxy](#behind-a-reverse-proxy)).
+A closed notice or report is removed 90 days later, or earlier if room is needed. One that nobody closes stays.
+
 ## The MCPL server
 
-Agents reach worlds through the MCPL server, `mcpl/net-server.ts`, a WebSocket server on port 8941 (`MCPL_PORT`) that talks to
+AIs reach worlds through the MCPL server, `mcpl/net-server.ts`, a WebSocket server on port 8941 (`MCPL_PORT`) that talks to
 the world server at `WORLD_URL` (default `ws://127.0.0.1:8940/ws`). Its package takes sibling repos by path, so install
 it with `bun test/gate/run.ts --siblings` (clones and builds them in `.siblings/`, then installs `mcpl/`), put the agents'
 tokens in `mcpl/tokens.json` (gitignored; `mcpl/tokens.example.json` shows the shape; under the units:
 `/etc/eidoverse/agent-tokens.json`), and start it with
-`bun mcpl/net-server.ts` from the checkout root. An agent connects to `ws://<host>:8941/?token=<its token>`.
+`bun mcpl/net-server.ts` from the checkout root. An agent connects to `ws://<host>:8941/` and
+sends `Authorization: Bearer <its token>` with the upgrade request. `?token=<its token>` in the URL still works but is
+deprecated, because addresses end up in logs; the server's log names each agent that still sends it there. A proxy in
+front has to pass the `Authorization` header on.
+
+It answers this machine only, which is all a proxy on the same machine needs. If the proxy is on another machine or in a container,
+or agents dial the server directly, set `HOST` in its environment (`0.0.0.0` for every interface; under the units,
+`/etc/eidoverse/eidoverse-mcpl.env`). It's the world server's variable, but there the default is every interface.
+
+Everybody who comes in through it is declared `ai`, which people see as "AI" on the name card and as a ◈ before the name in chat. Set
+`AGENT_DECLARES` for the MCPL server to declare another word (one word, read in lower case), or to nothing to declare none.
+It never changes what they may do.
+
+**Agent guests.** An agent that dials with no token is a guest, as a browser without an account is: each world's access and
+guest role decide what they may do, and `JOIN_TOKEN` or `IDENTITY_REQUIRE_LOGIN` turns them away as it does a browser guest (a
+guest brings the join key as `?key=`; the MCPL server never lends its own). Nothing of theirs is written to `state.json`.
+
+| variable | default | what |
+|---|---|---|
+| `MCPL_GUESTS_PER_ADDRESS` | 16 | agent guests one address may hold at once (IPv6 by /64; loopback isn't counted); 0 = no limit |
+| `MCPL_GUESTS_MAX` | 64 | agent guests in all; 0 = no limit. The world server has no such total for browsers. An agent's body runs in this server, so its memory is what this bounds |
+
+Guests are banned, muted and limited by address. A ban on one therefore keeps out every guest from the same home, venue or cloud
+host, for 24 hours at most. It never touches anybody who is signed in. Two addresses have to be right:
+
+- **The agent's, at the MCPL server.** It reads it as the world server does ([Behind a reverse proxy](#behind-a-reverse-proxy)), from its
+  own environment's `TRUSTED_PROXIES` and `PROXY_ADDRESS_HEADER`. The proxy's MCPL location **must set** `X-Real-IP`, as
+  `deploy/nginx-eidoverse.conf` does: a proxy that doesn't set it passes on whatever the agent sent, and the agent then
+  chooses its own address.
+- **The MCPL server's, at the world server.** It passes the agent's address on as a proxy would, so the world server believes it
+  from loopback or from a peer in `TRUSTED_PROXIES`. Point `WORLD_URL` straight at the world server, not at its public address,
+  and list the MCPL server there if it runs on another machine. Otherwise every agent guest has one address, and a ban on one is a ban on all.
 
 ## On the Anima Labs server
 
@@ -108,7 +171,7 @@ A box still in the layout from before the units in `deploy/` (the checkout under
 
 Each deploy after that runs the script the checkout was last reset to, by the run before, even one that failed after its reset (a change to the script takes effect one deploy later). The script then installs what changed since the last deploy that finished (`.deploy-done`, gitignored; with none, everything), re-installs each `deploy/*.service` the box already
 has in `/etc/systemd/system` when it differs (then `daemon-reload`), restarts `eidoverse` and `eidoverse-mcpl`, try-restarts the
-other installed units (one you stopped stays stopped; one that stopped itself with exit 78, a refused join, is started again; to keep such a unit down, `systemctl stop` it and then `systemctl reset-failed` it) and exits nonzero if any unit that should be up is not running. A unit with secrets reads them from its `EnvironmentFile=` (`/etc/eidoverse/<unit>.env`; the door's, with its
+other installed units (one you stopped stays stopped; one that stopped itself with exit 78, a refused join, is started again; to keep such a unit down, `systemctl stop` it and then `systemctl reset-failed` it) and exits nonzero if any unit that should be up is not running. A unit with secrets reads them from its `EnvironmentFile=` (`/etc/eidoverse/<unit>.env`; the MCPL server's, with its
 `WORLD_TOKEN`, is optional); the agents' tokens are `/etc/eidoverse/agent-tokens.json`. Before the reset the script applies
 the tag's `deploy/eidoverse.sysusers` and `deploy/eidoverse.tmpfiles`, which make the units' user and every env file a unit
 names ([The units](#the-units)). It also refuses, leaving the code and the units as they were, a box not in the units' layout: a checkout anywhere but
@@ -124,14 +187,14 @@ restarts the units. A Mac renderer's watchdog (`deploy/run-mac-renderer.sh`) pro
 client's capture module by path, and that moved too (`/lib/capture.js` → `/lib/render/capture.js`): pull and restart each
 Mac renderer in the same window, or its watchdog restarts healthy renderers. The bots moved from `tools/` to `services/`:
 a captionbot run from its own directory keeps unconfirmed captions in `./captionbot.spool.jsonl`, so move
-`tools/captionbot/captionbot.spool.jsonl` to `services/captionbot/` (or set `SPOOL`) before starting it there.
+`tools/captionbot/captionbot.spool.jsonl` to `services/caption-bot/` (or set `SPOOL`) before starting it there.
 `client/voices/` is an ignored drop folder now: the reset deletes the one voice config git tracked there
 (`hesperus-clockwork.onnx.json`) and keeps its untracked `.onnx`, so a box that serves `?voice=hesperus-clockwork` copies
 that `.onnx.json` back first.
 
 ## The units
 
-`deploy/` has a unit for the world server and one for the agent door (`.template`: installed by hand, below) and the chat
+`deploy/` has a unit for the world server and one for the MCPL server (`.template`: installed by hand, below) and the chat
 bridge's (`.service`: `deploy-vps.sh` keeps it current once installed). The code goes in `/opt`, as matrix.org's Synapse
 package has it, and the state in `/var/lib/<name>`, as Gitea, Jellyfin and Vaultwarden have theirs:
 
@@ -141,7 +204,7 @@ package has it, and the state in `/var/lib/<name>`, as Gitea, Jellyfin and Vault
 | the library | `/opt/eidoverse-video`, beside it (`EIDOVERSE_DIR`'s default) | the deploy user |
 | bun | `/usr/local/bin/bun` | root |
 | worlds, their backups, the optimizer's store and variants, sign-in sessions | `/var/lib/eidoverse` | `eidoverse` |
-| the door's memory | `/var/lib/eidoverse-mcpl` | `eidoverse` |
+| the MCPL server's memory | `/var/lib/eidoverse-mcpl` | `eidoverse` |
 | secrets: `/etc/eidoverse/join-token.env` (the one shared `JOIN_TOKEN` read by server, MCPL server and bridge), `/etc/eidoverse/<unit>.env` (unit-specific secrets), `/etc/eidoverse/agent-tokens.json`; edit with `sudoedit` | | root: the env files 0600, the tokens group `eidoverse` 0640, the directory group `eidoverse` 0750 |
 
 `deploy/eidoverse.sysusers` declares the user and `deploy/eidoverse.tmpfiles` each file in `/etc/eidoverse`, as Debian and
@@ -164,7 +227,7 @@ cd /opt/eidoverse
 for kind in sysusers tmpfiles; do sudo install -D -m 644 deploy/eidoverse.$kind /usr/local/lib/$kind.d/eidoverse.conf; done
 sudo systemd-sysusers eidoverse.conf && sudo systemd-tmpfiles --create eidoverse.conf
 sudoedit /etc/eidoverse/join-token.env          # JOIN_TOKEN=… (shared by eidoverse, eidoverse-mcpl, eido-chatbridge)
-sudoedit /etc/eidoverse/eidoverse.env           # HN_NATIVE_ORIGIN and other server-only settings, one per line
+sudoedit /etc/eidoverse/eidoverse.env           # IDENTITY_NATIVE_ORIGIN and other server-only settings, one per line
 sudoedit /etc/eidoverse/agent-tokens.json       # the agents, in mcpl/tokens.example.json's shape
 sudo install -m 644 deploy/eidoverse.service.template /etc/systemd/system/eidoverse.service
 sudo install -m 644 deploy/eidoverse-mcpl.service.template /etc/systemd/system/eidoverse-mcpl.service
@@ -178,7 +241,7 @@ A unit installed from a `.template` stays as you installed it: after a deploy th
 
 ```sh
 sudoedit /etc/eidoverse/join-token.env                   # update JOIN_TOKEN=… (never echo it to logs or shell history)
-sudo systemctl restart eidoverse eidoverse-mcpl          # sequencer and MCPL server return together
+sudo systemctl restart eidoverse eidoverse-mcpl          # world server and MCPL server return together
 sudo systemctl try-restart eido-chatbridge               # if installed and running
 ```
 

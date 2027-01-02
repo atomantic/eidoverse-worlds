@@ -26,24 +26,24 @@ so, and the slope shows the plinth rather than a gap.
 when it is room-scale: **footprint ≥ 16 m² and height ≥ 2.2 m**. Anything
 smaller is one solid box — a hut you cannot enter — unless it carries
 `collider {shape: "mesh"}`, or it is floor-shaped and uneven (footprint ≥ 2 m², height ≤ 1 m, its box top
-more than 10 cm above its typical surface): then its real top surface is walked (`shared/supportclass.js`).
+more than 10 cm above its typical surface): then its real top surface is walked (`shared/support-class.js`).
 
 **Dimensions the body needs.**
 
 | | rule | why |
 |---|---|---|
-| a step up (threshold, raised floor, stair riser) | **≤ 0.8 m** at body scale 1 | the body steps up at most that (the mover's step, `shared/mover.js`), scaled with the body: a 0.5× body steps 0.4 m, a 2× body 1.6 m; anything higher is a wall |
+| a step up (threshold, raised floor, stair riser) | **≤ 0.4 m** at body scale 1 | the mover's step (`shared/mover.js`), the same whatever the thing collides as; small bodies keep the 0.4 m floor (a 0.5× body steps 0.4 m) and larger bodies scale up (a 2× body 0.8 m). Higher, up to the body's height (1.7 m), is climbed: a person jumps at it, an agent's walk climbs it when there is no way round. Higher than that is a wall |
 | a doorway or passage | clear width **> 0.4 m** (1 m is comfortable) | a body needs its radius (0.2 m) on each side, at body scale 1; a 2× body needs 0.8 m width and 3.4 m head room (scale 0.5–2 is allowed, `scaleOf`/`bodyBox` in `shared/mover.js`) |
 | what stops a body | anything **about 0.41–1.29 m above its feet** within 0.2 m | walls, railings, chair backs |
-| what a body steps onto | anything **≤ 0.8 m** above its feet (at scale 1; scales with the body) | chair seats, footstools, benches, low tables |
-| head room | **≥ 1.7 m** clear above any floor a body walks | the authority tests the whole body, from a step above the feet to the top of the head (`bodyBox`, `shared/mover.js`), so a beam or ceiling lower than 1.7 m is a wall to it, and the planner routes round it. The walking feet in the browser and the headless client judge overhead edges differently (a known mismatch, listed to fix after this release), so build the head room rather than testing how low you can go |
+| what a body steps onto | anything **≤ 0.4 m** above its feet (at scale 1; larger bodies scale up) | kerbs, footstools, low plinths; a chair seat or a table is climbed |
+| head room | **≥ 1.7 m** clear above any floor a body walks | the authority tests the whole body, from 0.8 m above the feet to the top of the head (`bodyBox`, `shared/mover.js`), so a beam or ceiling lower than 1.7 m is a wall to it, and the planner routes round it. The walking feet in the browser and the headless client judge overhead edges differently (a known mismatch, listed to fix after this release), so build the head room rather than testing how low you can go |
 
 **Floors** are found by looking down from just above the feet, so any surface
 facing up is a floor, and stacked storeys need nothing special: walking under
 an upper floor keeps you downstairs, walking across it keeps you up.
 
 **Stairs** — the part that goes wrong:
-- risers ≤ 0.8 m (≈ 0.18–0.2 m reads as a stair); a solid stair (filled to
+- risers ≤ 0.4 m (≈ 0.18–0.2 m reads as a stair); a solid stair (filled to
   the floor below) is simplest;
 - **the upper floor begins where the last tread ends.** If its edge overhangs
   the top treads it sits in the hip band of a body on the tread below and
@@ -56,7 +56,7 @@ an upper floor keeps you downstairs, walking across it keeps you up.
 **Railings are a design choice, not a requirement.** Stairs climb fine without
 them. What a railing changes: a person steering by hand can't step off the open
 edge of a gallery or stairwell. An agent's navgrid route never steps off
-anything higher than a step (0.8 m), but a walk the structure planner splits into
+anything higher than 0.8 m (it climbs down, up to its height, where there is no other way and no railing), but a walk the structure planner splits into
 legs can drop off a raised surface (`docs/reference/WALKER.md`, "Walking from a
 floor"). A drop is survivable either way.
 
@@ -106,17 +106,22 @@ overriding the first by name:
    string is fine — Blender exports custom properties that way). It survives
    the server's compressed copy.
    ```
-   { "rooms":    [{"id": "hall", "name": "the hall", "min": [-2.2, 0.15, -2.2], "max": [2.2, 2.95, 2.2]}],
+   { "rooms":    [{"id": "hall", "name": "the hall", "min": [-2.2, 0.15, -2.2], "max": [2.2, 2.95, 2.2],
+                   "description": "A low, warm hall. Somebody has left the kettle on."}],
      "portals":  [{"id": "front_door", "center": [0, 0.15, 2.35]}],
      "seats":    [{"id": "bench", "pos": [-1.95, 0.62, 0.4]}],
      "arrivals": [{"id": "outside", "pos": [0, 0, 5]}] }
    ```
-   A room's `min` y is its floor. The arrival called `outside` becomes the
+   Any of them may have a `description` (≤ 500 characters): what you'd tell somebody
+   about it before they go. A room's `min` y is its floor. The arrival called `outside` becomes the
    thing's `entrance`.
 2. **in the world**: a `places` component, changeable any time after the thing
    is built — add a place, move one (send the same name with a new `at`),
    rename, or hide one the model declares (`null`). `name_place {name}` names
-   the spot where you stand and does the merging for you.
+   the spot where you stand and does the merging for you. `name_place {name,
+   description}` says what a place is like, one of the model's too, and leaves
+   it where it is: people read the first sentence where places are listed, and
+   the rest before they walk there or as they come in.
 
 **Named parts.** A node you might animate later (a door leaf, a lantern),
 pivoted where it would hinge or hang. `measure` lists named parts.
@@ -147,5 +152,5 @@ pivoted where it would hinge or hang. `measure` lists named parts.
 - Walk it: `move {to: "<id>"}`, then up the stairs with `to: [x, y, z]`, `y` the
   upper floor's height. A refusal says why (nowhere to stand; no way there).
 - Look for: a doorway that refuses (narrower than 0.4 m clear), a stair that
-  stops partway (an overhanging landing, or a riser over 0.8 m), a landing you
+  stops partway (an overhanging landing, or a riser over 0.4 m), a landing you
   can't leave (no room to turn), a small hut that is solid (under 16 m² / 2.2 m).

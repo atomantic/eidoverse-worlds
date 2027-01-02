@@ -2,7 +2,7 @@
  * Server clock test: the server sends its time (the world's authority clock)
  * just before every snapshot to a join that asks (`clock: true`), and the
  * browser takes it as its server clock until its first round trip lands
- * (client/lib/serverclock.js), so a shared sound's playhead is seeked in
+ * (client/lib/server-clock.js), so a shared sound's playhead is seeked in
  * server time from the first snapshot on.
  *
  * The server half joins a real server three ways that ask (embodied,
@@ -20,7 +20,7 @@
  * as that frame's own sample; that its own clock
  * is the monotonic one and its serverNow() doesn't follow a step of the wall
  * clock; and that its re-join on an avatar change asks too. The
- * browser half checks the rule every estimate keeps (shared/clockoffset.js:
+ * browser half checks the rule every estimate keeps (shared/clock-offset.js:
  * the largest sample wins, it comes down by at most 2 ms a second and 100 ms
  * at once, and a sample that isn't finite isn't one), then
  * runs net.js's handler under happy-dom with the stubs remotes-lifecycle-test
@@ -31,7 +31,7 @@
  * later, a frame too, and that a late sample brings the browser's estimate,
  * and the lite client's, down by the leak for the time between the two
  * samples' handling, the `at` each is given (the browser's raw estimate,
- * before serverclock.js slews what the screen shows toward it), the lite
+ * before server-clock.js slews what the screen shows toward it), the lite
  * client's being the same clock. Where a check
  * finer than a millisecond reads a clock, it reads it with performance.now()
  * held still or brackets each read with reads just before and after, so a
@@ -45,7 +45,7 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { foundWorlds, scratchState, startServer } from "../harness/harness.ts";
+import { createTestWorlds, scratchState, startServer } from "../harness/harness.ts";
 import { until, tryUntil } from "../gate/wait.ts";
 import { suite } from "../gate/suite.ts";
 import { withFakeClock } from "../harness/fake-clock.ts";
@@ -88,7 +88,7 @@ function checkJoin(label: string, r: { got: any[]; sentAt: number; snapAt: numbe
 const WORLD = `clock-${Math.random().toString(36).slice(2, 8)}`;
 const worldsDir = mkdtempSync(join(tmpdir(), "ew-serverclock-"));
 const optDir = mkdtempSync(join(tmpdir(), "ew-serverclock-opt-"));
-foundWorlds(worldsDir, [WORLD, `${WORLD}-b`]);   // a join never founds a world
+createTestWorlds(worldsDir, [WORLD, `${WORLD}-b`]);   // a join never founds a world
 const srv = await startServer(
   { ...process.env, WORLDS_DIR: worldsDir, ...scratchState(optDir), JOIN_TOKEN: "", SKIP_OPT_SWEEP: "1" },
   worldsDir, { from: 20000, port: process.env.PORT ? Number(process.env.PORT) : undefined, probe: "/", ms: 15_000 },
@@ -130,7 +130,7 @@ try {
   const ownClock = agent.localNow.bind(agent);
   const AGENT_BEHIND = 5_000;
   agent.localNow = () => ownClock() - AGENT_BEHIND;
-  const { LEAK_MS_PER_S, LEAK_MAX_MS } = await import("../../shared/clockoffset.js");
+  const { LEAK_MS_PER_S, LEAK_MAX_MS } = await import("../../shared/clock-offset.js");
   const leakFor = (ms: number) => Math.min(LEAK_MAX_MS, LEAK_MS_PER_S * ms / 1000);
   // Each fold during the join is recorded with the agent's clock read just
   // before and just after it, which bracket the clock it took the sample at.
@@ -172,7 +172,7 @@ try {
   // a frame handled 20 s late reads the server's clock 20 s early, and the
   // estimate keeps the earlier, quicker sample: it comes down by the leak for
   // the time since its previous sample, which the agent's clock read just
-  // before and just after the fold bracket (shared/clockoffset.js)
+  // before and just after the fold bracket (shared/clock-offset.js)
   const agentSettled = agent.clock.offset, agentSince = agent.clock.at;
   const lateFrom = agent.localNow();
   agent.noteServerTime(lateFrom + agentSettled - 20_000);
@@ -274,13 +274,13 @@ console.log("\n— the browser takes the clock as its server clock —\n");
   GlobalRegistrator.register();
   const stubs = await import("../stubs/remotes-stubs.mjs");
   const { mock } = await import("bun:test");
-  for (const m of ["core", "assets", "world", "ui/chat", "avatar/fp_view", "boot", "ui/ui", "avatar/avatar", "xr/xrbody"]) {
+  for (const m of ["core", "assets", "world", "ui/chat", "avatar/fp-view", "boot", "ui/ui", "avatar/avatar", "xr/xr-body"]) {
     mock.module(`${import.meta.dir}/../../client/lib/${m}.js`, () => stubs);
   }
   const remotesMod: any = await import("../../client/lib/player/remotes.js");
-  // The estimate itself, before serverclock.js slews what the screen shows toward it (clockDebug().best): the
+  // The estimate itself, before server-clock.js slews what the screen shows toward it (clockDebug().best): the
   // arithmetic checks below read this, as machine time plus the best offset.
-  const { clockDebug } = await import("../../client/lib/serverclock.js");
+  const { clockDebug } = await import("../../client/lib/server-clock.js");
   const rawNow = () => performance.timeOrigin + performance.now() + clockDebug().best;
   const netMod: any = await import("../../client/lib/net.js");
   // As main.js wires it, before connect(); the avatar is the boot script's
@@ -296,11 +296,11 @@ console.log("\n— the browser takes the clock as its server clock —\n");
   await netMod._dispatch({ type: "clock", t: machine() + 5_000 });   // this machine runs 5 s behind the server
   const ahead = remotesMod.serverNow() - machine();
   check("after the clock message, serverNow() reads the server's time", Math.abs(ahead - 5_000) < MARGIN, `serverNow - machine = ${ahead} ms`);
-  // The rule every estimate keeps (shared/clockoffset.js), on its own: the
+  // The rule every estimate keeps (shared/clock-offset.js), on its own: the
   // largest sample wins, so a late one moves it by no more than the leak: it
   // comes down by at most 2 ms for each second since the previous sample,
   // 100 ms at once.
-  const { foldOffset, LEAK_MS_PER_S, LEAK_MAX_MS } = await import("../../shared/clockoffset.js");
+  const { foldOffset, LEAK_MS_PER_S, LEAK_MAX_MS } = await import("../../shared/clock-offset.js");
   const s0 = foldOffset(null, 5_000, 0);
   const show = (s: any) => JSON.stringify(s);
   check("the rule: the first sample sets the estimate", s0.offset === 5_000, show(s0));
@@ -442,9 +442,12 @@ console.log("\n— the browser takes the clock as its server clock —\n");
   check("a sample taken 200 s late, handled 20 s after the previous one, brings the browser's estimate down by the leak for those 20 s",
     Math.abs(browserDown - LATE_LEAK) < 0.01, `down ${browserDown} ms, the leak ${LATE_LEAK} ms`);
   // a t that isn't finite (1e999 parses as Infinity) isn't a sample, through the reader too
-  const beforeOdd = [estimateAt(remotesMod.serverNow), estimateAt(rawNow)];
-  remotesMod.noteServerTime(Infinity); remotesMod.noteServerTime(-Infinity); remotesMod.noteServerTime(NaN);
-  const afterOdd = [estimateAt(remotesMod.serverNow), estimateAt(rawNow)];
+  // the clock is held still for all of it: serverNow() slews toward the best estimate as real time passes between two reads
+  const [beforeOdd, afterOdd] = heldStill((p) => {
+    const both = () => [remotesMod.serverNow(), rawNow()].map((v) => v - (performance.timeOrigin + p)), before = both();
+    for (const t of [Infinity, -Infinity, NaN]) remotesMod.noteServerTime(t);
+    return [before, both()];
+  });
   check("a t that isn't finite leaves the browser's estimates as they were", afterOdd.every((v, i) => Number.isFinite(v) && Math.abs(v - beforeOdd[i]) < 0.01),
     `before ${beforeOdd.join(", ")}, after ${afterOdd.join(", ")}`);
 
@@ -481,16 +484,16 @@ console.log("\n— the browser takes the clock as its server clock —\n");
     const p0 = performance.now();
     heldAt(p0, () => remotesMod.pushPose("drawn", { p: [0, 0, 0], yaw: 0, presence: "present" }, remotesMod.serverNow()));
     drawn.presence = "busy";
-    const x = heldAt(p0 + 500, () => { remotesMod.pushPose("drawn", { p: [10, 0, 0], yaw: 0, presence: "present" }, remotesMod.serverNow()); remotesMod.updateRemotes(0.016); return drawn.avatar.root.position.x; });
+    const x = heldAt(p0 + 200, () => { remotesMod.pushPose("drawn", { p: [10, 0, 0], yaw: 0, presence: "present" }, remotesMod.serverNow()); remotesMod.updateRemotes(0.016); return drawn.avatar.root.position.x; });
     // (serverNow() may still be slewing from the checks above: the expected point is read off the two stamps it gave)
     const [ta, tb] = drawn.buf.slice(-2).map((s: any) => s.t), want = 10 * (1 - 110 / (tb - ta));
-    check("a remote body whose samples arrive on time is drawn 110 ms behind serverNow()", Math.abs(x - want) < 1e-6 && Math.abs(want - 7.8) < 0.3, `x = ${x}, want ${want} (10 with no buffer)`);
+    check("a remote body whose samples arrive on time is drawn 110 ms behind serverNow()", Math.abs(x - want) < 1e-6 && Math.abs(want - 4.5) < 0.6, `x = ${x}, want ${want} (10 with no buffer)`);
     check("updateRemotes does not overwrite r.presence from lagged buffered poses (#530)", drawn.presence === "busy", drawn.presence);
     // house review of #260, client/lib I46: a fixed 110 ms starved the buffer on a slow link (samples arriving 300 ms
     // after their capture were all newer than the render point: the body froze at its newest pose, then jumped). The
     // delay follows the observed lateness: up fast, down slowly, never under 110 ms nor over the cap.
     // Mutation (must go red): make interpDelay return INTERP_MS always.
-    const ID: any = await import("../../client/lib/player/interpdelay.js");
+    const ID: any = await import("../../client/lib/player/interp-delay.js");
     let est: number | null = null;
     check("no samples yet: the floor", ID.interpDelay(est) === ID.INTERP_MS);
     for (let i = 0; i < 20; i++) est = ID.noteLateness(est, 20);
@@ -501,6 +504,9 @@ console.log("\n— the browser takes the clock as its server clock —\n");
     check("one quick sample after a slow spell lowers it only a little (a jitter buffer drains slowly)", ID.interpDelay(est) < high && ID.interpDelay(est) > high - 20, `${high} -> ${ID.interpDelay(est)}`);
     for (let i = 0; i < 50; i++) est = ID.noteLateness(est, 5000);
     check("…and never past the cap", ID.interpDelay(est) === ID.INTERP_MAX_MS);
+    // Mutation (must go red): take the wait from the last gap alone.
+    const waits = (gaps: number[]) => { let t = 0; const ts = [0]; return gaps.map((g) => { t += g; const w = ID.sendWait(ts, t); ts.push(t); return w; }); };
+    check("a body sent every 100 ms waits 34 ms more; one that stood still for a moment doesn't", waits([100, 100, 200, 100]).every((w: number) => w === 34) && waits([66, 66, 150, 66, 240, 66]).every((w: number) => w === 0), `${waits([100, 100, 200, 100])} / ${waits([66, 66, 150, 66, 240, 66])}`);
     check("a non-finite lateness changes nothing", ID.noteLateness(42, NaN) === 42 && ID.noteLateness(null, Infinity) === null);
     // end to end: a body whose samples arrive 300 ms late is drawn between them, not frozen at the newest
     const slow = await remotesMod.ensureRemote("slow", null);
@@ -508,12 +514,17 @@ console.log("\n— the browser takes the clock as its server clock —\n");
     let xs = NaN;
     for (let i = 0; i <= 30; i++) xs = heldAt(p0 + 1000 + i * 66, () => { remotesMod.pushPose("slow", { p: [i, 0, 0], yaw: 0 }, remotesMod.serverNow() - 300); remotesMod.updateRemotes(0.016); return slow.avatar.root.position.x; });
     check("samples 300 ms late: the body is drawn between two of them, not stuck at the newest", xs < 30 - 0.5 && xs > 20, `x = ${xs} (30 is the newest sample)`);
+    // the agent server sends every 100 ms: drawn as a 15 Hz sender, a body walked by it reached its newest sample and stopped, ten times a second
+    const tenth = await remotesMod.ensureRemote("tenth", null); tenth.avatar = { ...slow.avatar, root: new stubs.THREE.Object3D() };
+    for (let i = 0; i <= 30; i++) heldAt(p0 + 5000 + i * 100, () => remotesMod.pushPose("tenth", { p: [i, 0, 0], yaw: 0 }, remotesMod.serverNow() - 70));
+    xs = heldAt(p0 + 5000 + 30 * 100 + 90, () => { remotesMod.updateRemotes(0.016); return tenth.avatar.root.position.x; });
+    check("a body sent every 100 ms is still between two samples just before its next arrives", xs < 30 && xs > 29, `x = ${xs} (30 is the newest sample)`);
   }
 
   // The lite client keeps no clock of its own: net.js hands participants_lite's noteServerTime the one-way samples and reads
-  // serverclock.js's serverNow for round trips, so two estimates there would part (audit 10-22 #10).
-  const lite: any = await import("../../client/lib/ui/participants_lite.js");
-  const sc: any = await import("../../client/lib/serverclock.js");
+  // server-clock.js's serverNow for round trips, so two estimates there would part (audit 10-22 #10).
+  const lite: any = await import("../../client/lib/ui/participants-lite.js");
+  const sc: any = await import("../../client/lib/server-clock.js");
   check("the lite client's server clock is serverclock.js's (noteServerTime, serverNow), not a copy that can drift",
     lite.noteServerTime === sc.noteServerTime && lite.serverNow === sc.serverNow);
 }

@@ -25,7 +25,7 @@ const wanted = new Map<string, Set<string>>();
 for (const file of REAL) {
   const dir = file.includes('/') ? file.slice(0, file.lastIndexOf('/') + 1) : '';
   const src = readFileSync(base + file, 'utf8');
-  for (const m of src.matchAll(/import\s+(?:([\w$]+)\s*,?\s*)?(?:\{([^}]*)\}|\*\s+as\s+([\w$]+))?\s*from\s*'(\.\.?\/[\w./]+\.js)'/g)) {
+  for (const m of src.matchAll(/import\s+(?:([\w$]+)\s*,?\s*)?(?:\{([^}]*)\}|\*\s+as\s+([\w$]+))?\s*from\s*'(\.\.?\/[\w./-]+\.js)'/g)) {
     const abs = resolve(base, dir, m[4]);
     if (!abs.startsWith(base)) continue;   // shared/: real
     const target = relative(base, abs).split(sep).join('/');
@@ -48,7 +48,7 @@ const last = () => chat.at(-1) ?? '';
 
 // standalone: the current protocol's own answer, nothing crosses a frame
 dispatch('rename', 'Example');
-assert.match(last(), /isn't supported yet/);
+assert.match(last(), /Profile panel/);
 assert.deepEqual(staged, []);
 
 // hosted, the host advertises renames: a bounded draft is staged

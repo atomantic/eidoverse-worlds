@@ -1,12 +1,15 @@
+import { onScreen } from '../render/frame-budget.js';
 import { bus, setErrorSink, report } from '../base.js';
 import { fitTabStrip, makeFrame, getFrame, resetLayout, escapeHid } from './windows.js';
 import { svg, fsvg, hasFill } from './icons.js';
 import { html, paint, lineKey, escapeHtml } from './markup.js';
 import { defsRegistry } from '../defs.js';
 import { register as registerAction, get as getAction } from './actions.js';
-import { setPillQuiet, resetPillPlace } from './commandbar.js';
-import { EMOJI_ICON, ensureDockEntry } from './ui-dock.js';
-import { fillKeys } from '../../../shared/input.js';
+import { setPillQuiet, resetPillPlace } from './command-bar.js';
+import { EMOJI_ICON, ensureDockEntry } from './dock.js';
+import { announce } from './announce.js';
+import { focusWorld } from './keys-focus.js';
+import { fillKeys, keyLabel, isMac } from '../../../shared/input.js';
 export { html, markup } from './markup.js';
 
 let loadingItems = () => [];
@@ -14,8 +17,8 @@ export function setLoadingItems(fn) { loadingItems = fn; }
 
 const $ = (id) => document.getElementById(id);
 export const el = {
-  hud: $('hud'), loading: $('loading'), toasts: $('toasts'), hint: $('hintbar'),
-  door: $('door'), help: $('help'), dock: $('dock'), touch: $('touch'),
+  menuButton: $('menu-button'), loading: $('loading'), toasts: $('toasts'), hint: $('hintbar'),
+  join: $('join-screen'), help: $('help'), dock: $('dock'), touch: $('touch'),
 };
 
 const liveToasts = new Map();
@@ -43,6 +46,7 @@ export function toast(message, kind = 'info', ttl = kind === 'err' ? 9000 : 5000
     act.type = 'button';
     act.className = 'toast-act';
     act.textContent = action.label || 'Undo';
+    act.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') e.stopPropagation(); });   // keys: none — a focused button's Enter / Space
     act.onclick = (e) => {
       e.stopPropagation();
       if (act.disabled) return;
@@ -55,8 +59,9 @@ export function toast(message, kind = 'info', ttl = kind === 'err' ? 9000 : 5000
   node.onclick = () => dismiss(key);
   el.toasts.appendChild(node);
   liveToasts.set(key, { node, count, n: 1, timer: setTimeout(() => dismiss(key), ttl) });
+  announce(message, { again: 10_000 });
   while (el.toasts.children.length > 5) el.toasts.removeChild(el.toasts.firstChild);
-  return { dismiss: () => dismiss(key) };
+  return { dismiss: () => dismiss(key), say: (text) => { body.textContent = text; } };
 }
 function dismiss(key) {
   const t = liveToasts.get(key);
@@ -76,7 +81,7 @@ export function errorToast(context, message) {
   if (quiet.has(kind)) return;
   const g = groups.get(kind) ?? { things: new Set() }; groups.set(kind, g); g.things.add(String(context));
   const n = g.things.size, why = m[2] === 'net' ? 'no answer from the network' : m[2] === '404' ? 'not on this server' : `the server answered ${m[2]}`;
-  const text = `${n} thing${n === 1 ? '' : 's'} couldn't load (${why}) — the list is in the console`;
+  const text = `${n} thing${n === 1 ? '' : 's'} couldn't load (${why}) — see console`;
   const live = g.key && liveToasts.get(g.key);
   if (live) { live.node.firstChild.textContent = text; clearTimeout(live.timer); live.timer = setTimeout(() => dismiss(g.key), 9000); return; }
   toast(text, 'err');
@@ -93,8 +98,6 @@ bus.on('loading', () => {
   ).join('\n');
 });
 
-export function setHud(parts) { el.hud.innerHTML = parts; }
-
 const claims = new Map();
 let hovering = false;
 const winner = () => { let w = null; for (const c of claims.values()) if (!w || c.priority < w.priority) w = c; return w; };
@@ -109,19 +112,25 @@ export function claimStatus(id, { priority = 3, content = null, node = null, ton
 }
 export function releaseStatus(id) { const c = claims.get(id); if (!c) return; if (c.timer) clearTimeout(c.timer); claims.delete(id); showStatus(); }
 export const statusShown = () => winner()?.id ?? null;
-const pillYield = (on) => document.getElementById('lantern-pill')?.classList.toggle('yield', on);
+const pillYield = (on) => document.getElementById('command-bar-pill')?.classList.toggle('yield', on);
 function addCopy(h) {
   const b = document.createElement('button'); b.type = 'button'; b.className = 'hint-copy'; b.title = 'copy this message'; b.textContent = '⧉';
   b.onclick = (e) => { e.stopPropagation(); const t = [...h.childNodes].filter((n) => n !== b).map((n) => n.textContent).join('').trim();
     navigator.clipboard?.writeText(t).then(() => { b.textContent = '✓'; }, () => { b.textContent = 'select it to copy'; }); };
   h.append(b);
 }
+// the bar can change several times on the way past a row of chairs: what it settles on is said, and the same prompt not
+// again for a minute; a flash answers something you did, so it's said each time
+let sayT = null;
+function sayHint(text, answer) { sayT = setTimeout(() => announce(text, { again: answer ? 1500 : 60_000, sure: answer }), 400); }
 function showStatus() {
   const c = winner(), h = el.hint;
   h.classList.toggle('attn', c?.tone === 'attn');
   h.classList.toggle('has-node', !!c?.node);
+  h.ariaHidden = c ? null : 'true';   // faded out, its last words are still in the page
+  clearTimeout(sayT);
   if (!c) { h.classList.add('gone'); h._t = null; delete h.dataset.keyhint; pillYield(false); return; }
-  if (c.node) h.replaceChildren(c.node); else { paint(h, c.content); if (c.tone === 'attn') addCopy(h); }
+  if (c.node) h.replaceChildren(c.node); else { paint(h, c.content); sayHint(h.textContent, c.id === 'flash'); if (c.tone === 'attn') addCopy(h); }
   if (c.id === 'keys') h.dataset.keyhint = '1'; else delete h.dataset.keyhint;
   h._t = c.id === 'flash' || c.id === 'hint' ? (c.timer ?? -1) : null;
   h.classList.remove('gone'); pillYield(true);
@@ -135,10 +144,11 @@ export function setAmbientHint(line) {
   ambientHint = line;
   if (ambientHint) claimStatus('ambient', { priority: 5, content: ambientHint }); else releaseStatus('ambient');
 }
+const hidePanelsKey = keyLabel('panel:hide');
 bus.on('esc-quiet', (did) => {
   setPillQuiet(did === 'closed');
-  if (did === 'closed') flashHint(html`<span>${escapeHid() ? 'panels hidden' : 'hidden'} · <kbd>Tab</kbd> to bring back</span>`, 4000);   // one span: the bar is a flex row, which would eat the space
-  else if (did === 'restored' && statusShown() === 'flash' && /hidden · Tab to bring back/.test(el.hint.textContent)) endFlash();
+  if (did === 'closed') flashHint(html`<span>${escapeHid() ? 'panels hidden' : 'hidden'} · <kbd>${hidePanelsKey}</kbd> to bring back</span>`, 4000);   // one span: the bar is a flex row, which would eat the space
+  else if (did === 'restored' && statusShown() === 'flash' && el.hint.textContent.includes(`hidden · ${hidePanelsKey} to bring back`)) endFlash();
 });
 /** Borrow the bar for a moment. `line` is text unless built with html`` (markup.js). tone 'attn': something you asked for
  *  didn't happen, and why, every time you ask — it outranks everything and holds while pointed at. */
@@ -180,7 +190,8 @@ new MutationObserver(buildCursors)
 
 function paintRange(i) {
   const min = +i.min || 0, max = +i.max || 100;
-  i.style.setProperty('--p', `${(((+i.value || 0) - min) / (max - min || 1)) * 100}%`);
+  const p = `${(((+i.value || 0) - min) / (max - min || 1)) * 100}%`;
+  if (i.style.getPropertyValue('--p') !== p) i.style.setProperty('--p', p);
 }
 document.addEventListener('input', (e) => {
   if (e.target.matches?.('input[type=range]')) paintRange(e.target);
@@ -190,7 +201,7 @@ document.addEventListener('input', (e) => {
 export function paintRangesIn(root = document) {
   for (const i of root.querySelectorAll('input[type=range]')) paintRange(i);
 }
-setInterval(() => paintRangesIn(document), 200);   // module-scope timer: a node-side importer of ui.js needs an explicit process.exit
+setInterval(() => { if (onScreen()) paintRangesIn(document); }, 200);   // module-scope timer: a node-side importer of ui.js needs an explicit process.exit
 
 // ============================================================ tooltips
 // Every hover hint is a native title= attribute, which browsers paint in OS chrome no token can reach. One delegated
@@ -237,8 +248,8 @@ document.addEventListener('mouseover', (e) => {
       y = Math.round(r.top + r.height / 2 - th / 2);
       x = Math.round(edge === 'left' ? r.right + 10 : r.left - tw - 10);
     }
-    if (host.closest?.('#emenu, #emenu-sub')) {
-      const menus = ['#emenu', '#emenu-sub'].map((q) => document.querySelector(q)).filter((m) => m && !m.hidden && getComputedStyle(m).display !== 'none')   /* not offsetParent: it is null for any fixed element */.map((m) => m.getBoundingClientRect());
+    if (host.closest?.('#main-menu, #main-menu-sub')) {
+      const menus = ['#main-menu', '#main-menu-sub'].map((q) => document.querySelector(q)).filter((m) => m && !m.hidden && getComputedStyle(m).display !== 'none')   /* not offsetParent: it is null for any fixed element */.map((m) => m.getBoundingClientRect());
       const right = Math.max(...menus.map((m) => m.right)), left = Math.min(...menus.map((m) => m.left));
       y = Math.round(Math.max(4, Math.min(r.top + r.height / 2 - th / 2, innerHeight - th - 4)));
       x = right + 10 + tw <= innerWidth - 4 ? Math.round(right + 10) : Math.round(left - tw - 10);
@@ -252,7 +263,7 @@ document.addEventListener('mouseout', (e) => {
 }, true);
 document.addEventListener('mousedown', tipHide, true);
 
-// paintHud rewrites #hud.title at 1Hz; while we hold the borrow, route the
+// paintHud rewrites #menu-button.title at 1Hz; while we hold the borrow, route the
 // refresh into the stash instead of re-arming the native tooltip mid-hover.
 new MutationObserver(() => {
   if (tipHost && !document.body.contains(tipHost)) return tipHide();
@@ -403,16 +414,16 @@ export { escapeHtml };
 
 export const sheet = (node) => node.querySelector('.sheet');
 export function openOverlay(node) { node.classList.add('open'); }
-export function closeOverlay(node) { node.classList.remove('open'); }
+export function closeOverlay(node) { const had = node.contains(document.activeElement); node.classList.remove('open'); if (had) focusWorld(); }
 export const isOverlayOpen = () => document.querySelector('.scrim.open') !== null;
 
 document.addEventListener('keydown', (e) => {   // on document: before the window's cancel fallback (controller.js)
   if (e.key !== 'Escape') return;
   const open = document.querySelector('.scrim.open');
-  if (open && open.id !== 'door') { e.preventDefault(); closeOverlay(open); }
+  if (open && open.id !== 'join-screen') { e.preventDefault(); closeOverlay(open); }
 });
-for (const s of [el.door, el.help]) {
-  s.addEventListener('click', (e) => { if (e.target === s && s.id !== 'door') closeOverlay(s); });
+for (const s of [el.join, el.help]) {
+  s.addEventListener('click', (e) => { if (e.target === s && s.id !== 'join-screen') closeOverlay(s); });
 }
 
 /** Every window back where it started, and the lantern's resting line too (it is not a frame, but it moves in
@@ -430,10 +441,10 @@ export function buildHelp() {
       <p class="sub">${h.sub}</p>
       <h2>Keys</h2>
       <dl class="keys">${h.keys.map(([label, k]) => `<dt>${label}</dt><dd>${fillKeys(k)}</dd>`).join('')}</dl>
-      ${(h.sections ?? []).map((x) => `<h2>${x.h}</h2><p class="sub">${x.html}</p>`).join('')}`}
+      ${(h.sections ?? []).map((x) => `<h2>${x.h}</h2><p class="sub">${fillKeys(x.html)}</p>`).join('')}`}
       <h2>Your layout</h2>
       <p class="sub">Every panel moves and resizes, and where you put it is
-        remembered. <kbd>Alt</kbd>+drag moves a panel from anywhere on it. Once
+        remembered.${globalThis.matchMedia?.('(pointer: coarse)').matches ? '' : ` <kbd>${isMac ? '⌥' : 'Alt'}</kbd>+drag moves a panel from anywhere on it.`} Once
         you like it, lock it in the ∃ menu: Panels ▸ layout unlocked.
         <button id="help-reset" style="margin-left:6px">reset layout</button></p>`;
     s.querySelector('.close-x').onclick = () => closeOverlay(el.help);
@@ -443,7 +454,9 @@ export function buildHelp() {
   bus.on('defs-updated', paint);
 }
 export function toggleHelp() {
-  el.help.classList.contains('open') ? closeOverlay(el.help) : openOverlay(el.help);
+  if (el.help.classList.contains('open')) { closeOverlay(el.help); return; }
+  openOverlay(el.help);
+  const s = sheet(el.help); s.tabIndex = -1; s.style.outline = 'none'; s.setAttribute('role', 'dialog'); s.setAttribute('aria-modal', 'true'); s.setAttribute('aria-label', 'Help'); s.focus();
 }
 
 export function togglePeopleHere() {

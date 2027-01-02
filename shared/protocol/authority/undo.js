@@ -1,5 +1,5 @@
 import { fold, foldedValue, opsOf, isIdentity, jcs, REDACTED, redactionsIn, redactedBodies } from "../fold.js";
-import { materialize, refsOf } from "../componentspec.js";
+import { materialize, refsOf, withoutDropped } from "../component-spec.js";
 import { foldSkyEntry, forecastSpellingRefusal } from "../../forecast.js";
 import { CTX, UP } from "./ctx.js";
 import { perceivedComp } from "../perceive.js";
@@ -14,13 +14,13 @@ import { roleWords } from "../roles.js";
 import { reactionCap } from "./use.js";
 import { idOut } from "../view.js";
 import * as TR from "../sculpt.js";
-import { SCULPT, shapeable, shapeParams, groundArgs } from "../../terrainshape.js";
+import { SCULPT, shapeable, shapeParams, groundArgs } from "../../terrain-shape.js";
 import { groundOf, spend, objectObbs } from "./spatial.js";
 const guess = (...a) => UP.guess(...a);
 const holdsRefs = (...a) => UP.holdsRefs(...a);
 const isNum = (...a) => UP.isNum(...a);
 const lastTouch = (...a) => UP.lastTouch(...a);
-const needThing = (...a) => UP.needThing(...a);
+const needEntity = (...a) => UP.needEntity(...a);
 const withoutRefs = (...a) => UP.withoutRefs(...a);
 
 function freshIndex() {
@@ -46,7 +46,9 @@ function indexEntry(x, E, i) {
 }
 const malformedSeqs = (st) => new Set((st?.diagnostics ?? []).filter(([, c]) => String(c).startsWith("malformed")).map(([q]) => q));
 /** The act index for a world, advanced to the log's end (rebuilt from scratch when a purge arrives). */
-export function actIndexOf(w) {
+/** How many undos deep an act is: 0 no undo, 1 an undo, 2 a redo (the undo of an undo), and so on: an even one's work stands. */
+export function undoDepth(w, seq) { let d = 0, q = seq; while (q !== undefined && w.entries[q]?.verb === "undo" && d < 64) { d++; q = readback(w, q)?.undoes; } return d; }
+export function requestIndexOf(w) {
   const E = w.entries; let x = w.__actIndex;
   const fresh = () => { const y = freshIndex(); y.entries = E; y.bad = malformedSeqs(w.state ? w.state() : fold(E)); purgeTargets(E, y); return (w.__actIndex = y); };
   if (!x || x.entries !== E || x.n > E.length) x = fresh();
@@ -55,10 +57,10 @@ export function actIndexOf(w) {
     indexEntry(x, E, x.n); }
   return x;
 }
-/** Seed the index for a log whose first `n` lines hold no purge and no malformed line, from a fold cache (server/foldviews.ts). */
-export function seedActIndex(w, n, v, st) { w.__actIndex = Object.assign(freshIndex(), v, { n, pt: n, entries: w.entries, bad: malformedSeqs(st) }); }
+/** Seed the index for a log whose first `n` lines hold no purge and no malformed line, from a fold cache (server/fold-views.ts). */
+export function seedRequestIndex(w, n, v, st) { w.__actIndex = Object.assign(freshIndex(), v, { n, pt: n, entries: w.entries, bad: malformedSeqs(st) }); }
 /** The same index built from nothing over `entries` (the reference the incremental one must equal). */
-export function actIndexFresh(entries) { return actIndexOf({ entries }); }
+export function requestIndexFresh(entries) { return requestIndexOf({ entries }); }
 /** Whether an op changes where a thing is: makes or removes a whole entity, or sets or removes its transform or parent.
  *  Undo asks it of a group (is it tried for what it lands on? a whole delete isn't: it puts nothing anywhere) and of an
  *  origin change's children (did the act move this one?) (object-root-check UN9, UN10, UN12). What an origin carries is
@@ -67,7 +69,7 @@ const places = (op, comp) => (comp === undefined ? op === "create" || op === "de
 const firstAfter = (a, seq) => { let lo = 0, hi = a.length; while (lo < hi) { const m = (lo + hi) >> 1; if (a[m] <= seq) lo = m + 1; else hi = m; } return lo; };
 /** A thing as it was just before entry `seq` (= fold(entries, {until: seq - 1}).entities[id]), from its own history
  *  through the index, never the whole log. Purged values are REDACTED at every point in time, as the fold has them. */
-export function entityBefore(w, id, seq, x = actIndexOf(w)) {
+export function entityBefore(w, id, seq, x = requestIndexOf(w)) {
   let ent = id === "@world" ? { born: 0, c: Object.create(null) } : undefined;
   const E = w.entries; const hist = x.touch.get(id) ?? [];
   for (let k = 0; k < hist.length && hist[k] < seq; k++) { const i = hist[k]; const e = E[i]; const ops = opsQuiet(e); const batch = e.op === "batch";
@@ -90,9 +92,9 @@ function skyValue(prev, verb, args, now) {
   return materialize("sky", out).value;
 }
 function buildSky(ctx, a, w) { return [setOp("@world", "sky", skyValue(null, "sky", a, w.now()))]; }
-function buildWeather(ctx, a, w) { return [setOp("@world", "sky", skyValue(ctx.st.entities["@world"]?.c.sky ?? null, "weather", a, w.now()))]; }
+function buildWeather(ctx, a, w) { return [setOp("@world", "sky", skyValue(withoutDropped("sky", ctx.st.entities["@world"]?.c.sky ?? null), "weather", a, w.now()))]; }
 function buildUndo(ctx, a, w) {
-  const X = actIndexOf(w); const E = w.entries;
+  const X = requestIndexOf(w); const E = w.entries;
   const mine = X.actsOf.get(ctx.actor) ?? [];
   const readBody = (seq) => readback(w, seq);
   const result = (seq) => { const r = X.resultOf.get(seq); return r === undefined ? undefined : E[r]; };
@@ -202,7 +204,7 @@ function buildUndo(ctx, a, w) {
   const changedNothing = (seq) => { const r = X.resultOf.get(seq); if (r === undefined) return false;
     return [...new Set(opsQuiet(E[r]).map((o) => o.id))].every((id) => JSON.stringify(entityBefore(w, id, r, X)) === JSON.stringify(entityBefore(w, id, r + 1, X))); };
   const pick = (pred) => { for (let k = mine.length - 1; k >= 0; k--) if (pred(mine[k])) return E[mine[k]]; return undefined; };
-  const depthOf = (seq) => { let d = 0, q = seq; while (q !== undefined && E[q]?.verb === "undo" && d < 64) { d++; q = readBody(q)?.undoes; } return d; };
+  const depthOf = (seq) => undoDepth(w, seq);
   const undoneBy = (seq) => { for (let k = mine.length - 1; k >= 0; k--) if (E[mine[k]].verb === "undo" && readBody(mine[k])?.undoes === seq) return mine[k]; return undefined; };
   if (a.actor !== undefined || a.since !== undefined) {
     if (roleOf(ctx.st, ctx.actor) !== "owner") refuse("rights", "rolling back someone's work needs owner", "undo {act} takes back one act, along rank");
@@ -217,7 +219,7 @@ function buildUndo(ctx, a, w) {
       skippedAll.push(...(blocked ? [{ act: q, id: blocked.thing, why: blocked.reason, ...(blocked.by ? { by: blocked.by } : {}) }] : skipped)); if (ops.length) { all.push(...ops); st = scratch(st, ops); done.push(q); } }
     if (!all.length) refuse("conflict", `everything ${said(a.actor)} did since then has been changed by others since`, "their later work stands");
     if (skippedAll.length) ctx.notes.push({ skipped: skippedAll });
-    ctx.actExtra = { rollback: { actor: a.actor, since: from, acts: done } };
+    ctx.requestExtra = { rollback: { actor: a.actor, since: from, acts: done } };
     ctx.undid = { kind: "rollback", acts: done.length, of: said(a.actor) };
     return all; }
   // the act a chain of the reader's own undos (redos) of it starts from
@@ -252,12 +254,12 @@ function buildUndo(ctx, a, w) {
   refuseLifted(target.seq);
   if (target.verb === "sculpt" && TR.ADDITIVE.has(readBody(target.seq)?.args?.brush) && readBody(target.seq)?.clamped !== true) {
     const inv = sculptInverse(w, ctx, target, res, X);
-    if (inv) { ctx.actExtra = { undoes: target.seq, inverse: true }; ctx.undid = { act: target.seq, kind: "undo", what: "sculpt" }; ctx.refs.add("@world"); return inv; } }
+    if (inv) { ctx.requestExtra = { undoes: target.seq, inverse: true }; ctx.undid = { act: target.seq, kind: "undo", what: "sculpt" }; ctx.refs.add("@world"); return inv; } }
   const { groups, skipped, blocked } = inverseOf(target, res, ctx.st);
   if (blocked) refuse("conflict", blocked.reason, "their later change stands. To move the origin back yourself, use the origin tool (P), or set the transforms by hand", { skipped, ...(blocked.by ? { by: blocked.by } : {}) });
   if (!groups.length) refuse("conflict", "everything that act touched has been changed by someone else since", "their later change stands (undo never writes over it); if you still want yours, make the change again yourself, and history shows who did what", { skipped });
   if (skipped.length) ctx.notes.push({ skipped });
-  ctx.actExtra = { undoes: target.seq };
+  ctx.requestExtra = { undoes: target.seq };
   // your own use, or your own undo of it (a redo), writes on the handler's grant, not on build
   const uq = rootOf(target.seq);
   const ureq = readBody(uq)?.args;
@@ -266,7 +268,7 @@ function buildUndo(ctx, a, w) {
   if (E[uq]?.verb === "use" && E[uq].actor === ctx.actor && ucap?.reaction && uh && (!uh.who || admits(ctx.st, ctx.actor, uh.who))) {
     const comps = [...new Set(groups.flat().map((o) => o.comp).filter(Boolean))];
     if (groups.flat().every((o) => o.id === ureq.id && o.comp !== undefined)) { reactionCap(ctx, ureq.id, comps[0], ucap.reaction); ctx.cap.comps = comps;
-      ctx.actExtra = { undoes: target.seq, capability: ctx.actExtra.capability }; } }
+      ctx.requestExtra = { undoes: target.seq, capability: ctx.requestExtra.capability }; } }
   const req = readBody(target.seq)?.args ?? {}; const dz = depthOf(target.seq);
   const base = dz ? (() => { let q = target.seq; for (let i = 0; i < dz; i++) q = readBody(q)?.undoes; return E[q]; })() : target;
   const breq = base ? (readBody(base.seq)?.args ?? {}) : req;
@@ -301,7 +303,7 @@ function buildSculpt(ctx, a) {
     !reached ? "the ground's sculpted layer runs ±2048 m from the world's centre" : "");
   const bytes = [...writes.values()].reduce((n, mm) => n + (mm ? jcs(mm).length + 60 : 60), 0);
   if (bytes > 1000000) refuse("too-big", `that stroke rewrites ${writes.size} tiles of the ground (about ${bytes.toLocaleString("en")} bytes); one change is at most 1 MiB`, "a shorter path or a smaller radius; a change that wide is the terrain's own (a terrain-feature, or its heightmap)");
-  ctx.actExtra = { tiles: writes.size, ...(clamped ? { clamped: true } : {}) }; ctx.refs.add("@world");
+  ctx.requestExtra = { tiles: writes.size, ...(clamped ? { clamped: true } : {}) }; ctx.refs.add("@world");
   const ops = [...writes].map(([k, mm]) => (mm ? setOp("@world", TILE + k, { mm }) : delOp("@world", TILE + k)));
   const [x0, z0] = a.path[0], mm3 = (h) => Math.round(h * 1000) / 1000;
   ctx.reply = { sculpted: { tiles: writes.size, at: [x0, z0], was: mm3(g.height(x0, z0)), now: mm3(groundOf(scratch(ctx.st, ops)).height(x0, z0)) } };

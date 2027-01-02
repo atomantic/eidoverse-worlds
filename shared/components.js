@@ -1,9 +1,11 @@
 import { recordOf, recordComponents } from './protocol/view.js';
-import { materialize, COMPONENTS } from './protocol/componentspec.js';
+import { materialize, COMPONENTS, spotConeRefusal, lightDefault } from './protocol/component-spec.js';
 import { DESCRIPTORS, editorDefault, AXES } from './descriptors.js';
-import { ESSENTIAL_NAMES } from './particle_effects.js';
+import { ESSENTIAL_NAMES } from './particle-effects.js';
 import { qNorm, qFromYaw } from './rot.js';
 import { WEATHERS, CLOUDS } from './forecast.js';
+import { ROOM_BOX } from './zone.js';
+import { mediaTier } from './media-src.js';
 
 // ------------------------------------------------------------ canonical bytes
 // RFC 8785 (JCS) for the JSON this module produces: object keys sorted by UTF-16
@@ -74,7 +76,7 @@ const part = { default: null };
 
 const DEFS = [
   { name: 'Transform', category: 'Core', builtin: true, summary: 'where it is: position, heading, size',
-    params: paramsOf('Transform', { yaw: { ...deg, default: 0 } }),   // no rotOrder: the rotate order is the viewer's (spec/PROTOCOL.md §9.1; client/lib/edit/viewprefs.js)
+    params: paramsOf('Transform', { yaw: { ...deg, default: 0 } }),   // no rotOrder: the rotate order is the viewer's (spec/PROTOCOL.md §9.1; client/lib/edit/view-prefs.js)
     fallback: { text: 'at (x, y, z)' } },
   { name: 'Pivot', category: 'Core', summary: 'where it turns and scales from (its own frame); never moves it',
     params: paramsOf('Pivot', { pos: { default: [0, 0, 0] } }),
@@ -85,7 +87,12 @@ const DEFS = [
   { name: 'Collider', category: 'Physics', needs: ['Model'], summary: 'how bodies bump into it',
     params: paramsOf('Collider', { shape: { default: 'mesh' } }),
     fallback: { text: '(none)' }, note: 'wire: comp.collider {shape} (written by comp), or the spawn verb\'s legacy `collide`; comp.collider wins when both are present. Absent = the browser decides by size' },
-  { name: 'Light', category: 'Rendering', summary: 'a point light',
+  { name: 'Physics', category: 'Physics', needs: ['Model'], summary: 'falls, rolls, tumbles and gets pushed by the physics engine',
+    params: { kind: { t: 'choice', options: [...COMPONENTS.physics.enums.kind], default: 'dynamic', required: true },
+      who: { t: 'choice', options: ['basic', 'builder', 'owner'], default: 'basic' },
+      mass: { t: 'num', default: null } },
+    fallback: { text: 'physics (<kind>)' }, note: 'wire: comp.physics {kind, who?, mass?}' },
+  { name: 'Light', category: 'Rendering', summary: 'a point, spot or directional light',
     params: paramsOf('Light'),
     fallback: { visual: 'a glowing gizmo when the slot pool is spent', text: '(light)' },
     note: 'wire: comp.light {color, intensity, range, decay, important, daytime}, on any thing (beside a model or a mesh too); Add Component ▸ Light on a model or a mesh puts it on a child (a metre up on a model, half a metre over a mesh\'s top), so its pose is its own' },
@@ -124,6 +131,9 @@ const DEFS = [
   { name: 'Picture', category: 'Rendering', summary: 'an image: a framed picture of its own, its height from the image',
     params: paramsOf('Picture', { src: { t: 'asset', default: null } }),
     fallback: { visual: 'nothing hung', text: 'not shown: <why>' } },
+  { name: 'Decal', category: 'Rendering', summary: 'a picture laid on the surfaces inside its box: a stain, a poster on a curved wall, an arrow on the ground',
+    params: paramsOf('Decal', { texture: { t: 'asset', default: null }, modulate: { default: null }, opacity: { default: null }, description: { default: null } }),
+    fallback: { visual: 'the surface without it', text: 'not shown: <why>' } },
   { name: 'Sound', category: 'Audio', summary: 'positional audio, silent past its radius',
     params: paramsOf('Sound', { src: { t: 'asset', default: null }, t0: { default: null } }),
     fallback: { visual: 'silent', text: 'not heard: <why>' } },
@@ -142,27 +152,52 @@ const DEFS = [
   { name: 'LookAt', category: 'Interaction', summary: 'turns to face something: a thing, the viewer, whoever is nearest',
     params: paramsOf('LookAt', { target: { default: null }, yaw: { default: null }, pitch: { default: null } }),
     fallback: { visual: 'stays at rest', text: 'turns to face <target>' } },
-  { name: 'Lock', category: 'Rules', summary: 'nailed down: nobody can move, replace or remove it', params: {}, fallback: { text: '🔒 locked' } },
+  { name: 'Lock', category: 'Rules', summary: "Nobody can move, change or delete this until it's unlocked. Sitting and using still work.", params: {}, fallback: { text: '🔒 locked' } },
   { name: 'Hidden', category: 'Rendering', summary: 'not drawn, still there', params: {}, fallback: { text: '(hidden)' } },
   { name: 'Label', category: 'Core', summary: 'a display name people see', params: paramsOf('Label', { text: { t: 'text', default: '', max: COMPONENTS.label.maxLen } }), fallback: { text: 'the label' } },
   { name: 'Description', category: 'Core', summary: 'how it is described to anyone who reads it', params: paramsOf('Description', { text: { t: 'text', default: '', max: COMPONENTS.description.maxLen } }), fallback: { text: 'the description' } },
   { name: 'Captions', category: 'Media', readOnly: true, summary: 'live captions (written by the caption verb)', params: paramsOf('Captions', { feed: { t: 'json', default: null } }), fallback: { text: 'captions' } },
-  { name: 'Stage', category: 'Media', summary: 'who is speaking (captionbot)', params: paramsOf('Stage', { speaker: { default: null } }), fallback: { text: 'components: stage' } },
+  { name: 'Stage', category: 'Media', summary: 'who is speaking (captionbot)', params: paramsOf('Stage', { speaker: { default: null } }), fallback: { text: 'speaking stage' } },
   { name: 'Mesh', category: 'Rendering', summary: 'a parametric body with no model: a box, sphere, cylinder, plane or capsule, sized in metres',
     params: paramsOf('Mesh', { size: { default: [1, 1, 1] } }),
     fallback: { visual: 'a grey body', text: '(a <shape>)' },
     note: 'wire: comp.mesh {shape, size}; it may sit beside a model or a light. Its one material slot is \'surface\'' },
-  { name: 'Annotation', category: 'Data', summary: 'any other data a world invents (recipe, notice, story…)',
+  { name: 'Zone', category: 'Volumes', summary: 'a volume other effects ride on (a GI volume, water, a physics volume): a box, sphere, capsule or cylinder about its origin, before its scale; blend and weight fade a look effect at its edge (Unity Volume)',
+    params: paramsOf('Zone', { size: { t: 'vec3', default: [...ROOM_BOX] } }),
+    fallback: { visual: 'nothing drawn (builder mode draws a GI volume\'s box)', text: 'a <shape> zone' }, note: 'wire: comp.zone {shape, size?, radius?, height?, priority?, blend?, weight?, global?}' },
+  { name: 'GiVolume', category: 'Volumes', needs: ['Zone'], summary: 'baked bounce light for a still room inside its box zone: its lamps\' light off the walls, floor and furniture (Godot\'s VoxelGI, Unity\'s Adaptive Probe Volume)',
+    params: paramsOf('GiVolume'),
+    fallback: { visual: 'lit as if it had none', text: 'a GI volume' }, note: 'wire: comp[\'gi-volume\'] {energy?, spacing?, bounces?, bake?}; its zone is the thing\'s own zone (a box)' },
+  { name: 'ReflectionProbe', category: 'Volumes', needs: ['Zone'], summary: 'metal and glass inside its box zone reflect the room instead of the sky (Godot\'s, Unity\'s and Resonite\'s ReflectionProbe)',
+    params: paramsOf('ReflectionProbe'),
+    fallback: { visual: 'reflections as outdoors', text: 'a reflection probe' }, note: 'wire: comp[\'reflection-probe\'] {}; its zone is the thing\'s own zone (a box)' },
+  { name: 'Mirror', category: 'Rendering', needs: ['Mesh'], summary: 'the upper face of a flat plane mesh is a mirror (VRChat\'s mirror, Resonite\'s CameraPortal)',
+    params: paramsOf('Mirror'),
+    fallback: { visual: 'polished metal', text: 'a mirror' }, note: 'wire: comp.mirror {}; it reads the thing\'s own mesh, a plane' },
+  { name: 'Annotation', category: 'Data', summary: 'any other data a world invents (recipe, notice, tag…)',
     params: { type: { t: 'text', default: null, required: true }, data: { t: 'json', default: null } }, fallback: { text: 'components: <type>' } },
   { name: 'Sky', category: 'World', world: true, summary: 'the time of day, the clock, clouds and light',
     params: worldParams('sky', { hours: {}, rate: {}, tz: { default: null },
       clouds: { options: [...CLOUDS] },
-      azimuth: {}, ambient: {}, exposure: {}, fog: {} }),
+      azimuth: {}, ambient: {} }),
     fallback: { text: 'the sky at <hour>' }, note: 'wire: the sky verb, folded wholesale into state.sky; presets are authoring conveniences (defs/sky/_presets.json), never logged by name' },
   { name: 'Weather', category: 'World', world: true, summary: 'what the sky is doing: rain, storm, clear — or a forecast policy',
     params: worldParams('sky', { weather: { options: [...WEATHERS], default: null },
-      weatherK: { default: 1 }, transition: { default: null }, forecast: { default: null }, override: { default: null } }),
+      weatherIntensity: { default: 1 }, transition: { default: null }, forecast: { default: null }, override: { default: null } }),
     fallback: { text: 'weather <state>' }, note: 'wire: the weather verb (merges onto state.sky), and the sky verb\'s forecast policy' },
+  { name: 'Environment', category: 'World', world: true, summary: 'the world\'s look, whatever lights it: the tone curve and exposure, auto exposure, fog, light that is not the sky\'s, glow, ambient occlusion, bounce light and colour adjustments',
+    params: worldParams('environment', { tonemapMode: { options: [...COMPONENTS.environment.enums.tonemapMode], default: null }, tonemapExposure: { default: null }, fogDensity: { default: null }, fogLightColor: { default: null }, fogHeight: { default: null }, fogHeightDensity: { default: null }, ambientLightColor: { default: null },
+      ambientLightEnergy: { default: null }, ambientLightSkyContribution: { default: null },
+      glowEnabled: { default: null }, glowIntensity: { default: null }, glowStrength: { default: null }, glowBloom: { default: null },
+      glowBlendMode: { options: [...COMPONENTS.environment.enums.glowBlendMode], default: null }, glowHdrThreshold: { default: null }, glowHdrScale: { default: null }, glowHdrLuminanceCap: { default: null },
+      autoExposureEnabled: { default: null }, autoExposureScale: { default: null }, autoExposureSpeed: { default: null }, autoExposureMinLuma: { default: null }, autoExposureMaxLuma: { default: null },
+      ssaoEnabled: { default: null }, ssaoRadius: { default: null }, ssaoIntensity: { default: null }, ssaoPower: { default: null },
+      ssilEnabled: { default: null }, ssilRadius: { default: null }, ssilIntensity: { default: null }, ssilNormalRejection: { default: null },
+      adjustmentEnabled: { default: null }, adjustmentBrightness: { default: null }, adjustmentContrast: { default: null }, adjustmentSaturation: { default: null } }),
+    fallback: { text: 'the world\'s environment' }, note: 'wire: set @world environment (merge: true changes only the fields sent); absent fields are the look every world had. Godot\'s Environment, not three\'s scene.environment' },
+  { name: 'Ground', category: 'World', world: true, summary: 'how the default floor looks, where a world has a sky and no terrain',
+    params: worldParams('ground', { style: { options: [...COMPONENTS.ground.enums.style], default: null } }),
+    fallback: { text: 'the default floor' }, note: 'wire: set @world ground {style}; absent, plain under a sky' },
   { name: 'Terrain', category: 'World', world: true, summary: 'the terrain: its shape, size and colour',
     params: worldParams('terrain', { seed: {}, size: {}, segments: { default: 200 }, amplitude: {},
       flatRadius: {}, layers: { default: [] } }),
@@ -266,7 +301,12 @@ export function componentsOf(ent) {
       continue;
     }
     if ((key === 'light' || key === 'collider') && isBag(data)) { out.push(compInstance(key === 'light' ? 'Light' : 'Collider', key, data)); continue; }
+    if (key === 'physics' && isBag(data)) { out.push({ type: 'Physics', key, params: { ...data } }); continue; }
     if (key === 'mesh' && isBag(data)) { out.push({ type: 'Mesh', key, params: { ...data } }); continue; }
+    if (key === 'zone' && isBag(data)) { out.push({ type: 'Zone', key, params: { ...data } }); continue; }
+    if (key === 'gi-volume' && isBag(data)) { out.push({ type: 'GiVolume', key, params: { ...data } }); continue; }
+    if (key === 'reflection-probe' && isBag(data)) { out.push({ type: 'ReflectionProbe', key, params: { ...data } }); continue; }
+    if (key === 'mirror' && isBag(data)) { out.push({ type: 'Mirror', key, params: { ...data } }); continue; }
     if (key === 'pivot' && isBag(data) && Array.isArray(data.pos) && data.pos.length === 3 && Object.keys(data).every((k) => k === 'pos')) { out.push({ type: 'Pivot', key, params: { pos: data.pos } }); continue; }
     const simple = { sockets: ['Sockets', 'slots'], reactions: ['Reactions', 'actions'], structure: ['Structure', 'plan'], captions: ['Captions', 'feed'], grabbable: ['Grabbable', 'spec'], openable: ['Openable', 'spec'] };
     if (simple[key]) { out.push({ type: simple[key][0], key, params: { [simple[key][1]]: data } }); continue; }
@@ -274,8 +314,8 @@ export function componentsOf(ent) {
     if (key === 'story' && isBag(data)) { out.push({ type: 'Story', key, params: { ...data } }); continue; }
     if (key === 'text' && isBag(data)) { out.push({ type: 'Text', key, params: { ...data } }); continue; }
     if (key === 'stage' && data && typeof data === 'object' && !Array.isArray(data)) { out.push({ type: 'Stage', key, params: { ...data } }); continue; }
-    if ((key === 'particles' || key === 'picture' || key === 'sound' || key === 'video') && data && typeof data === 'object' && !Array.isArray(data)) {
-      const type = { particles: 'Particles', picture: 'Picture', sound: 'Sound', video: 'Video' }[key];
+    if ((key === 'particles' || key === 'picture' || key === 'decal' || key === 'sound' || key === 'video') && data && typeof data === 'object' && !Array.isArray(data)) {
+      const type = { particles: 'Particles', picture: 'Picture', decal: 'Decal', sound: 'Sound', video: 'Video' }[key];
       const rec = RECORDS[type];
       const params = {}; const extra = {};
       for (const [k, v] of Object.entries(data)) {
@@ -309,6 +349,7 @@ export function entityOf({ components, stamps = {} }) {
       }
       case 'Model': ent.model = p.lib; break;
       case 'Collider': if (inst.key != null) comp[inst.key] = compBag(inst); else ent.collide = p.shape; break;
+      case 'Physics': comp[inst.key ?? 'physics'] = { ...p }; break;
       case 'Parent': ent.parent = { ...p }; break;
       case 'Pivot': comp[inst.key ?? 'pivot'] = { pos: p.pos }; break;
       case 'Lock': case 'Hidden': comp[inst.key] = inst.wire?.value ?? true; break;
@@ -337,6 +378,10 @@ export function entityOf({ components, stamps = {} }) {
       case 'Text': comp[inst.key ?? 'text'] = { ...p }; break;
       case 'Stage': comp[inst.key ?? 'stage'] = { ...p }; break;
       case 'Mesh': comp[inst.key ?? 'mesh'] = { ...p }; break;
+      case 'Zone': comp[inst.key ?? 'zone'] = { ...p }; break;
+      case 'GiVolume': comp[inst.key ?? 'gi-volume'] = { ...p }; break;
+      case 'ReflectionProbe': comp[inst.key ?? 'reflection-probe'] = { ...p }; break;
+      case 'Mirror': comp[inst.key ?? 'mirror'] = { ...p }; break;
       case 'Particles': case 'Picture': case 'Sound': case 'Video': {
         const rec = RECORDS[inst.type]; const bag = {};
         for (const [k, v] of Object.entries(p)) bag[rec.params[k]?.wire ?? k] = v;
@@ -359,7 +404,7 @@ export const sameRecord = (a, b) => canon(a) === canon(b);
  *  this entity now (needs met, not already present unless repeatable).
  *  { unmet: true } also lists the ones whose needs are NOT met, each with
  *  `unmet: [names]` — the editor decides whether such a need is added for
- *  you or asked about (shared/editschema.js). `met(need)` may override the
+ *  you or asked about (shared/edit-schema.js). `met(need)` may override the
  *  plain "a component of that type is present" test. */
 const REPEATABLE = new Set(['Pendulum', 'Spin', 'Orbit', 'Oscillate', 'Path', 'Annotation']);
 export function addable(components, { unmet = false, met = null } = {}) {
@@ -390,13 +435,19 @@ export function lightOf(ent) {
   const decay = finite(src.decay) && src.decay >= 0 && src.decay <= 4 ? src.decay : undefined;
   return {
     color: finite(src.color) && src.color >= 0 && src.color <= 0xffffff ? Math.round(src.color) : LIGHT_DEFAULTS.color,
-    intensity: finite(src.intensity) && src.intensity >= 0 ? src.intensity : decay === undefined ? 16 : LIGHT_DEFAULTS.intensity,
+    // absent: the kind's default (componentspec lightDefault); a lamp stored before decay existed (none written) read 16, main's
+    intensity: finite(src.intensity) && src.intensity >= 0 ? src.intensity : src.kind !== 'directional' && decay === undefined ? 16 : lightDefault(src.kind).intensity,
     range: finite(src.range) && src.range > 0 ? src.range : LIGHT_DEFAULTS.range,
     important: src.important === true,
+    shadows: src.shadows === true,
+    ...(finite(src.size) && src.size > 0 ? { size: Math.min(src.size, COMPONENTS.light.ranges.size.max) } : {}),   // a point's when absent
     decay: decay ?? 1.7,
     daytime: daytime ?? 'dim',
+    bakeMode: src.bakeMode === 'disabled' || src.bakeMode === 'static' ? src.bakeMode : 'dynamic',
+    // a directional light's alone; absent or unknown reads light-only (componentspec absentMeans: what a sun did before the field)
+    ...(src.kind === 'directional' ? { skyMode: COMPONENTS.light.enums.skyMode.includes(src.skyMode) ? src.skyMode : 'light-only' } : {}),
     ...(src.kind === 'spot' ? (() => { const angle = finite(src.angle) && src.angle > 0 && src.angle <= Math.PI / 2 ? src.angle : Math.PI / 4;
-      return { kind: 'spot', angle, inner: finite(src.inner) && src.inner >= 0 && src.inner < angle ? src.inner : 0 }; })()
+      return { kind: 'spot', angle, inner: finite(src.inner) && src.inner >= 0 && src.inner < angle ? src.inner : 0, ...(mediaTier(src.cookie, 'image').tier !== 'bad' ? { cookie: src.cookie } : {}) }; })()
       : src.kind === 'directional' ? { kind: 'directional' } : {}),
   };
 }
@@ -432,8 +483,14 @@ export function compRefusal(type, data, ent = null) {
     if (data.range !== undefined && !(finite(data.range) && data.range > 0)) return 'light range is a number of metres > 0';
     if (data.important !== undefined && typeof data.important !== 'boolean') return 'light important is true or false';
     if (data.daytime !== undefined && !COMPONENTS.light.enums.daytime.includes(data.daytime)) return 'light daytime is dim (follows the day) or full (burns at noon too)';
+    if (data.skyMode !== undefined && !COMPONENTS.light.enums.skyMode.includes(data.skyMode)) return 'light skyMode is light-only (it lights; the sky keeps its clock sun), light-and-sky (the sky’s sun follows it too) or sky-only (the sky’s sun, lighting nothing)';
+    if (data.atmosphere !== undefined && typeof data.atmosphere !== 'boolean') return 'light atmosphere is true (the air colours a low sun) or false';
+    if (data.bakeMode !== undefined && !COMPONENTS.light.enums.bakeMode.includes(data.bakeMode)) return 'light bakeMode is dynamic (its bounce light is baked), disabled (a bake leaves it out) or static (all of its light is baked)';
+    if (data.cookie !== undefined) { const t = mediaTier(data.cookie, 'image'); if (t.tier === 'bad') return `light cookie: ${t.why}. It takes ${t.fix}`; }
+    if (data.size !== undefined && !(finite(data.size) && data.size >= 0 && data.size <= 10)) return 'light size is the lamp’s radius in metres, 0 to 10 (0: every shadow edge the same)';
+    if (data.angularDistance !== undefined && !(finite(data.angularDistance) && data.angularDistance >= 0 && data.angularDistance <= Math.PI / 2)) return 'light angularDistance is how wide the sun looks, 0 to π/2 radians (the real sun: 0.0093)';
     if (data.decay !== undefined && !(finite(data.decay) && data.decay >= 0 && data.decay <= 4)) return 'light decay is a falloff exponent 0..4 (2 = inverse square)';
-    return null;
+    return spotConeRefusal(materialize('light', data).value, isBag(ent?.light) ? ent.light : null);
   }
   if (type === 'collider') {
     if (!isBag(data) || (data.shape !== 'mesh' && data.shape !== 'exact' && data.shape !== 'box' && data.shape !== 'sphere')) return 'a collider component is {shape: "mesh"} (its triangles), {shape: "box"} (its bounding box) or {shape: "sphere"} (a ball, for physics); remove it (data: null) to let the size decide';
@@ -443,8 +500,8 @@ export function compRefusal(type, data, ent = null) {
 }
 
 /** A socket's body block (shared by the authority, the client and the agent): present = a person can attach there by
- *  using it. The whole shape and its defaults live in shared/sockbody.js; read here so every consumer has one name. */
-export { bodyOf } from './sockbody.js';
+ *  using it. The whole shape and its defaults live in shared/socket-body.js; read here so every consumer has one name. */
+export { bodyOf } from './socket-body.js';
 
 /** A socket's full rotation in its thing's frame (Unreal sockets: a transform, not a heading): a rocket's seat lies
  *  on its back, a bunk lies flat. A socket written with a bare yaw is read the same way. */

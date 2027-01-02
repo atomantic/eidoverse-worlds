@@ -15,8 +15,9 @@ import { generateKeyPairSync, createPublicKey, sign as cryptoSign } from "node:c
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { foundWorlds, scratchState, startServer } from "../harness/harness.ts";
+import { createTestWorlds, scratchState, startServer } from "../harness/harness.ts";
 import { suite } from "../gate/suite.ts";
+import { until } from "../gate/wait.ts";
 import { verifyToken } from "../../server/aid1.ts";
 import { accountTag, nameTagKey } from "../../server/directory.ts";
 import { helloOf } from "../../shared/protocol/hello.js";
@@ -76,7 +77,7 @@ const snap = (s: Sock) => s.msgs.find((m) => m.type === "snapshot");
 
 // ---- boot scratch sequencer ----
 const worldsDir = mkdtempSync(join(tmpdir(), "ew-authtest-"));
-foundWorlds(worldsDir, ["authtest"]);   // joining never founds a world
+createTestWorlds(worldsDir, ["authtest"]);   // joining never founds a world
 // the agent enrolments (reserved names) are this run's own, not whatever the checkout's mcpl/tokens.json holds
 const tokensPath = join(worldsDir, "tokens.json");
 await Bun.write(tokensPath, JSON.stringify({ "authtest-claude-bearer": { id: "claude" } }));
@@ -141,9 +142,13 @@ try {
   check("same nick, different person → suffixed, no takeover",
     snap(t2)?.you === `Twin-${accountTag("human:discord:5550002", nameTagKey(worldsDir))}` && t1.closedWith === null,   // a hash: none of the account's digits
     `you=${snap(t2)?.you} t1closed=${t1.closedWith}`);
+  t1.ws.send(JSON.stringify({ type: "pose", pose: { p: [2, 0, 1], yaw: 1, speed: 0, clip: "sit", anim: "wave" } }));
+  await until("the other one sees Twin sit", () => t2.msgs.some((m) => m.type === "frame" && m.poses?.Twin?.clip === "sit"), { ms: 5000 });
   const t1b = await open({}, (await auth(mint({ sub: "human:discord:5550001", name: "Twin" }))).cookie);
   check("same person re-arriving → takeover still works", snap(t1b)?.you === "Twin" && t1.closedWith === 4002,
     `t1closed=${t1.closedWith}`);
+  const back = snap(t1b)?.restore;
+  check("...and comes back where and as they are now, without the gesture they were making", back?.clip === "sit" && String(back.p) === "2,0,1" && back.anim === undefined, JSON.stringify(back));
 
   const spoof = await auth(mint({ sub: "human:discord:6660001", name: "claude" }));
   const s6 = await open({}, spoof.cookie);
@@ -181,6 +186,21 @@ try {
   const manifest = imPath ? JSON.parse(readFileSync(join(optDir, "store", "images", "manifest.json"), "utf8")) : {};
   const entry = manifest[imPath.replace(/^store\/images\//, "").replace(/\.[a-z]+$/, "")];
   check("...credited to the signed-in name, not the forged ?by=", entry?.by === "Guest One", `status=${im.status} by=${entry?.by}`);
+  // proven agent identity also beats ?by=, and re-uploading an existing catalog GLB preserves original by/ts
+  const minGlb = new Uint8Array(24);
+  new DataView(minGlb.buffer).setUint32(0, 0x46546c67, true);
+  const agGlb1 = await fetch(`${HTTP}/upload?name=orig&by=spoofed`, { method: "POST", body: minGlb, headers: { authorization: `Bearer ${upTok}` } });
+  const agPath = agGlb1.status === 200 ? (await agGlb1.json()).path as string : "";
+  const agHash = agPath.replace(/^store\//, "").replace(/\.glb$/, "");
+  const readModelMan = () => JSON.parse(readFileSync(join(optDir, "store", "manifest.json"), "utf8")) as Record<string, { name?: string; by: string; ts: number }>;
+  const m1 = agHash ? readModelMan()[agHash] : null;
+  check("aid1 upload credits the proven agent identity, not forged ?by=", agGlb1.status === 200 && m1?.by === "ferro", `status=${agGlb1.status} by=${m1?.by}`);
+  const agGlb2 = await fetch(`${HTTP}/upload?name=hijacked&by=other`, { method: "POST", body: minGlb, headers: { cookie: a1.cookie, "sec-fetch-site": "same-origin" } });
+  const m2 = agHash ? readModelMan()[agHash] : null;
+  check("re-uploading an existing catalog model by another user preserves original by, ts, and name", agGlb2.status === 200 && m2?.by === m1?.by && m2?.ts === m1?.ts && m2?.name === "orig", JSON.stringify({ m1, m2 }));
+  const agGlb3 = await fetch(`${HTTP}/upload?name=fixed-name`, { method: "POST", body: minGlb, headers: { authorization: `Bearer ${upTok}` } });
+  const m3 = agHash ? readModelMan()[agHash] : null;
+  check("original uploader re-uploading their own model can fix its name while preserving by and ts", agGlb3.status === 200 && m3?.by === m1?.by && m3?.ts === m1?.ts && m3?.name === "fixed-name", JSON.stringify({ m1, m3 }));
   check("...the cookie from another site's page is not taken", (await upAs({ cookie: a1.cookie, "sec-fetch-site": "same-site" })).status === 401);
   check("no session, no key → 401", (await upAs({ "sec-fetch-site": "same-origin" })).status === 401);
   const spectOnly = await auth(mint({ sub: "human:discord:7770001", name: "Watcher", scopes: ["worlds:spectate"] }));

@@ -10,7 +10,7 @@ These files, at a given commit, are the eidoverse world protocol. Nothing else i
 
 | File | What it fixes |
 |---|---|
-| `spec/PROTOCOL.md` | The log, the fold, components, rights, presence, speech, actors, the door. |
+| `spec/PROTOCOL.md` | The log, the fold, components, rights, presence, speech, actors, access control. |
 | `spec/PHYSICS.md` | Bodies, motion, flight, the clock a sample carries. |
 | `spec/NORMATIVE.md` | This file: the set itself, and the tables below. |
 | `spec/kernel-pin.json` | The kernel, what the fold reads: the log envelope, the fold, the identity grammar, the version, and the field shapes of `roles` and `access`. Machine-checked. |
@@ -24,7 +24,7 @@ These files, at a given commit, are the eidoverse world protocol. Nothing else i
 | `spec/conformance/physics/` | Throw scenarios (each a log holding a throw's inputs and no rest) and `digests.json` (rests to the millimetre) with `digests-exact.json` (rests bit for bit, with the engine's final state): what each must come to rest as, per engine version. A server carries a version when it reproduces both of that version's digests. Machine-checked. |
 
 **Informative, never normative:** all code (including `shared/protocol/*`, the reference implementation, even where the
-prose names a file as the place to look: a file named in the spec or in a pin's `when` is a pointer to the reference, never the rule), `spec/history/`, `spec/fixtures/`, `spec/EIDO-URIS.md` (informative until a world needs portable blobs: no reader fetches an `eido:` URI from elsewhere today; a host serves its own `eido:sha256/<hex>` bytes, server/libfile.ts), and every `docs/` file. Where the
+prose names a file as the place to look: a file named in the spec or in a pin's `when` is a pointer to the reference, never the rule), `spec/history/`, `spec/fixtures/`, `spec/EIDO-URIS.md` (informative until a world needs portable blobs: no reader fetches an `eido:` URI from elsewhere today; a host serves its own `eido:sha256/<hex>` bytes, server/lib-file.ts), and every `docs/` file. Where the
 reference implementation and this set disagree, the implementation is wrong, with one exception: the pins are generated from the
 reference registry, so for them a change to the code is a change to the pin, and it lands only with an acknowledged re-pin
 (`spec/REGISTRY-CHANGELOG.md`).
@@ -50,9 +50,9 @@ The bone (normative): **every act on someone else's body goes through one reques
 
 | What | Rule | Status |
 |---|---|---|
-| The gates | Two per body, each on or off: `move` (shove — a `/boom`'s force too — and displace: dragged, carried, seated, occupied) and `touch` (near, touch, intimate, pose) | trial |
+| The gates | Two per body, each on or off: `move` (shove — a `/boom`'s force too — and displace: dragged, carried, seated, occupied) and `touch` (near, touch, pose). `intimate` has no gate: only the allow list opens it | trial |
 | The lists | `allow` (always yes, every class, whatever the gates say) and `block` (always no, whatever the gates say), per person, standing until changed | trial |
-| Order | `block` > `allow` > my gate for the class > the world's `body-default` for that gate > the default | trial |
+| Order | `block` > `allow` > (intimate: no) > my gate for the class > the world's `body-default` for that gate > the default | trial |
 | Default | `move` on, `touch` off; a world sets its own with `@world.body-default {move?, touch?}` | default |
 | A no | Reads the same to the requester whatever caused it (a gate, a block). The owner's own record keeps the real cause. A world's range (`@world.body-default.range`) is a separate, distance-only no, said before consent is asked at every act on another body (presence acts, the body verbs, a blast's bodies, a script's), so it reads the same whatever the gates and lists. The one exception: a drag under way was admitted in range and keeps answering to consent out to its break distance (1.5 × the range), so its dragger learns the target's gates there | **guarantee** |
 | Who sets it | Only the body's owner | **guarantee** |
@@ -73,7 +73,7 @@ does, and no role overrides it).
 | Guests and members | account words, defined in `AGENTS.md` (Words): never rungs, orthogonal to role, and reserved (neither can be a role id). A guest starts with the basic role even where newcomers build, unless the world raises `default-role.guests`; an owner may give one guest any role, builder included, which lasts as long as that connection (there's no identity to keep it on) | trial · ratified tel0s 11-06 (delegated) |
 | The basic role's id | `basic`, renamed from `member` so `member` can mean an account. A stored `member` in a role position folds as `basic` (PROTOCOL §3, §7); a write naming it there stores `basic` | decided · R (the fork's maintainer), 2026-12-06 10:25: "I'd just rebuild the 448 PR to touch protocol, explain that we were missing an 'account' word and 'member' was the most intuitive, we're changing the bottom rung role to 'basic'" |
 | No rung below the floor | `none` is gone: a grant of it is refused; a stored one (old logs) reads as no grant; a ban or a mute does what it did | trial · ratified tel0s 11-06 (delegated) |
-| Doors | client presets that write `access` and the newcomer role: `open` (newcomers build) · `public` (newcomers play) · `invite-only` · `watch` | trial · ratified tel0s 11-06 (delegated) |
+| Access modes | client presets that write `access` and the newcomer role: `open` (newcomers build) · `public` (newcomers play) · `invite-only` · `watch` | trial · ratified tel0s 11-06 (delegated); renamed from "Doors" 2026-12-23 |
 | Permissions | `build`, `inspect`, `editOthers`, `editWorld`, `generate`, `fly`, `scripts`, `pauseScripts`, `mute`, `kick`, `ban`, `grantRoles`, `readChat` | trial · ratified tel0s 11-06 (delegated); `inspect` trial since 2026-12-15 (Rab), not yet ratified |
 | Built-in roles | basic: none · builder: build, editOthers, scripts · moderator: those + pauseScripts, mute, kick, ban, grantRoles · owner: all. `inspect` is in no set: split out of `build`, it reads as build wherever a `can` stores none, so builder and moderator hold it and basic doesn't. PROTOCOL §7 "Permissions" freezes this table. It is pinned in `spec/registry-pin.json` (`role-defs.vocab`), with each permission's `needs` and `parents` | trial · ratified tel0s 11-06 (delegated) |
 | Granting | only roles ranked below yours, with only permissions you hold | trial · ratified tel0s 11-06 (delegated) |
@@ -100,5 +100,5 @@ write paths (the hand and physics path, copying, and others in the audit) don't 
 ### Not yet listed
 
 Speech (decided · maintainers 10-18), translation and owner binding (decided · maintainers 10-18, lead's design),
-the registry's component shapes (trial, pinned), the kernel (trial, pinned), physics, the door. To follow in the same
+the registry's component shapes (trial, pinned), the kernel (trial, pinned), physics, access control. To follow in the same
 shape once consent and roles have been kibitzed.

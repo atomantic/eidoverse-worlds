@@ -1,12 +1,12 @@
 import { cowState, applyCow, DIALECT, VERSION, emptyState, keyOk, utf8Len } from "../fold.js";
-import { checkRequires, KNOWN_FEATURES, NEW_WORLD_FEATURES } from "../features.js";
+import { checkRequires, KNOWN_FEATURES, NEW_WORLD_FEATURES, OBJECT_ROOTS } from "../features.js";
 import { NEWER_ENGINE } from "../hello.js";
 import { valueCheck } from "./checks.js";
-import { COMPONENTS, STATUSES, defOf } from "../componentspec.js";
+import { COMPONENTS, STATUSES, defOf } from "../component-spec.js";
 import { normalizeCaptionArgs, captionRefusal, foldCaption } from "../../captions.js";
-import { effectFor, ESSENTIAL_NAMES } from "../../particle_effects.js";
+import { effectFor, ESSENTIAL_NAMES } from "../../particle-effects.js";
 import { CTX, UP } from "./ctx.js";
-import { BATCH_OPS, validate } from "../verbspec.js";
+import { BATCH_OPS, validate } from "../verb-spec.js";
 import { Refusal, refuse } from "./refuse.js";
 import { VOLATILE, createOps, delOp, nonce16, setOp } from "./storage.js";
 import { stored } from "./storage.js"; // separate from line 11 so scale-check's mutant anchor on line 11 stays verbatim
@@ -17,12 +17,18 @@ import { buildSculpt, buildSky, buildUndo, buildWeather } from "./undo.js";
 import { scriptCeiling, scriptDefaults, scriptMemo } from "./scripts.js";
 import { CAPACITY, CAPACITY_CEILING } from "./capacity.js";
 import { SAY_MAX, admit, rateCheck, spokenOf } from "./gate.js";
-import { actOf, buildCreate, buildDelete, buildPlace, buildSet, buildTurn, changeEntry, commit } from "./writes.js";
+import { isValidLang } from "../replica.js";
+import { rigOf } from "../../default-lighting.js";
+import { NEW_WORLD_SPEECH } from "../../speech.js";
+import { requestOf, buildCreate, buildDelete, buildPlace, buildSet, buildTurn, changeEntry, commit } from "./writes.js";
 
 const FOUNDING_VERBS = {
   "create-world"(w, actor, a) {
     if (w.exists) refuse("exists", `world '${w.name}' exists`, "you're in it already: look shows what's here; help shows your role");
-    if (a.dry) return { ok: true, dry: true, would: { found: w.name, you: "owner", title: a.title ?? w.name } };
+    const template = a.template ?? "empty";
+    if (template !== "empty" && template !== "outdoor")
+      refuse("shape", `'template' should be one of empty | outdoor, got ${JSON.stringify(a.template)}`, "leave template out for 'empty', or pass 'outdoor'");
+    if (a.dry) return { ok: true, dry: true, would: { found: w.name, you: "owner", title: a.title ?? w.name, ...(a.template !== undefined ? { template } : {}) } };
     // a fork or a reset names the world it came from, so its shape is checked. A FORK names its parent with the seq it was
     // copied at ({world, seq, head}): that's genesis.parent, part of the new world's id, the merge base a later merge folds
     // from (PROTOCOL §13). A reset names its predecessor without a seq: provenance in the founding act only (no merge base)
@@ -40,17 +46,26 @@ const FOUNDING_VERBS = {
       const u = requires.filter((id) => !KNOWN_FEATURES.has(id)); if (u.length) refuse("unsupported-feature", `${NEWER_ENGINE}\n(this server doesn't implement ${u.join(", ")}, so it couldn't read a world requiring it)`, "leave it out, or found the world on a server that implements it"); }
     const cu = w.custody(); if (!cu) throw new Error("authority bug: founding needs io.custody (the sequencer and founder keys, §13)");
     if (a.ownerKey !== undefined && (a.ownerKey === cu.operator() || a.ownerKey === cu.sequencer())) refuse("shape", "ownerKey must be your own key, not this server's", "");
+    const rig = rigOf();
     const ops = [setOp("@world", "about", { name: a.title ?? w.name, text: a.text ?? "" }), setOp("@world", "bounds", { min: [-1024, -50, -1024], max: [1024, 1024, 1024] }),
       setOp("@world", `roles:${actor}`, { role: "owner" }),
       setOp("@world", "default-role", { role: "builder" }),
       setOp("@world", "role-defs", { moderator: { can: { readChat: true } } }),
-      setOp("@world", "speech", { proximity: true, near: 3, radius: 20 })];
-    for (const op of ops) valueCheck(emptyState(), op, { now: w.now() });
+      setOp("@world", "speech", { ...NEW_WORLD_SPEECH }),
+      // a new world's tone curve is Neutral (absent stays ACES for every world before it). "empty" (default) gets tiled ground
+      // and a directional light thing + ambient colour (shared/default-lighting.js). "outdoor" replaces ground with flat terrain
+      // at y=0, adds a 10:00 sky (rate 0), and omits key-light + dark-construct ambient so the sky's sun illuminates directly.
+      // A fork copies its parent's state instead.
+      ...(a.from?.seq === undefined ? (template === "outdoor"
+        ? [setOp("@world", "environment", { tonemapMode: "neutral" }), setOp("@world", "terrain", { size: 120, amplitude: 0, seed: 1, layers: [{ color: 0x769454 }] }), setOp("@world", "sky", { hours: 10, rate: 0 })]
+        : [setOp("@world", "environment", { tonemapMode: "neutral", ...rig.environment }), setOp("@world", "ground", { style: "tiles" }),
+          ...createOps(rig.id, { ...rig.components, ...(requires.includes(OBJECT_ROOTS) ? { "object-root": {} } : {}) })]) : [])];
+    for (const op of ops) if (op.op === "set") valueCheck(emptyState(), op, { now: w.now() });
     w.append({ kind: "genesis", actor: "system", body: { dialect: DIALECT, v: VERSION, nonce: nonce16(w), owners: [a.ownerKey ? [a.ownerKey] : [], [cu.operator()]], sequencer: cu.sequencer(),
       ...(a.from?.seq !== undefined ? { parent: { world: a.from.world, seq: a.from.seq, head: a.from.head } } : {}),
       ...(requires.length ? { requires: [...requires] } : {}), ...(w.provenance?.() ? { provenance: w.provenance() } : {}) } });
-    const plan = admit(w, w.state(), { actor, cap: { kind: "founding", ids: ["@world"], comps: ops.map((o) => o.comp) } }, ops);
-    changeEntry(w, plan, w.append(actOf(w, actor, "create-world", a)));
+    const plan = admit(w, w.state(), { actor, cap: { kind: "founding", ids: ops.map((o) => o.id), comps: ops.map((o) => o.comp) } }, ops);
+    changeEntry(w, plan, w.append(requestOf(w, actor, "create-world", a)));
     return { ok: true, world: w.name, you: "owner", ...(a.ownerKey ? {} : { governance: "tier 0 is empty: this server's operator key is the world's top governance key (PROTOCOL §13). Founding with ownerKey (your own ed25519 key) puts you there instead; tier 0 can't be filled later" }) };
   },
 };
@@ -76,7 +91,8 @@ const SAY_VERBS = {
       refuse("muted", `you're muted in this world's chat${m.until !== undefined ? ` until ${new Date(m.until).toISOString()}` : ""}${m.reason ? ` (${m.reason})` : ""}`, "it ends on its own; the moderator who muted you can lift it sooner", { until: m.until ?? null }); }
     if (typeof a.text !== "string" || a.text.length > SAY_MAX) refuse("too-big", `a say is at most ${SAY_MAX} characters (this one is ${String(a.text).length})`, "split it, or put a long text in a blob");
     if (a.to !== undefined && (typeof a.to !== "string" || a.to.length > 64)) refuse("shape", "say.to names one person: a string of at most 64 characters", "say {text, to: '<identity>'}");
-    const body = { text: a.text, ...(a.to ? { to: a.to } : {}), ...spokenOf(a, w.now()) };
+    if (a.lang !== undefined && !isValidLang(a.lang)) refuse("shape", "say.lang must be a BCP 47 language tag (at most 35 ASCII characters, e.g. 'en', 'ja', 'pt-BR')", "say {text, lang: 'en'} — or omit lang when unknown");
+    const body = { text: a.text, ...(a.to ? { to: a.to } : {}), ...(a.lang !== undefined ? { lang: a.lang } : {}), ...spokenOf(a, w.now()) };
     rateCheck(w, actor, "say", utf8Len(JSON.stringify(body))); const seq = w.append({ kind: "say", actor, body }); (w.sayQ ??= []).push(seq); return { ok: true, seq }; },
   undo: (w, actor, a) => commit(w, actor, "undo", a, (ctx) => stored(buildUndo(ctx, a, w))),
   caption: (w, actor, a) => commit(w, actor, "caption", a, (ctx) => {
@@ -94,7 +110,7 @@ const BATCH_VERBS = {
   weather: (w, actor, a) => commit(w, actor, "weather", a, (ctx) => buildWeather(ctx, a, w)),
   sculpt: (w, actor, a) => commit(w, actor, "sculpt", a, (ctx) => buildSculpt(ctx, a)),
   batch(w, actor, a) { return commit(w, actor, "batch", a, (ctx) => buildBatch(ctx, a, w)); },
-  // This is the fork's copy of its parent (server/worldlog.ts forkWorld). It is logged under its own verb, so a reader can
+  // This is the fork's copy of its parent (server/world-log.ts forkWorld). It is logged under its own verb, so a reader can
   // tell inherited things from new ones (PROTOCOL §13). Each value is written as the parent holds it. The gate still
   // checks rights, shapes, ids and locks. No builder or follow-up runs, so nothing adds defaults, rounds a value, stamps a
   // time or sets a home. Only forkCopy (authority.js) reaches this verb, and no request word does.

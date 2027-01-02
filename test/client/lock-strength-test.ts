@@ -3,7 +3,7 @@
 //
 //   BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 bun test/client/lock-strength-test.ts
 import { scratchBench, mkCheck } from '../harness/harness.ts';
-import { pagedEval } from '../harness/idalias.ts';
+import { pagedEval } from '../harness/id-alias.ts';
 import { pageWaiter, tryUntil } from '../gate/wait.ts';
 import { helloOf } from '../../shared/protocol/hello.js';
 
@@ -48,6 +48,7 @@ try {
   check('(setup) bob, a builder, locks it again', set?.ok === true && await folded(`!!e['crate']?.c.lock`), JSON.stringify(set));
   check('LS2 …and its row says "Builder and up", the new lock\'s strength, not the lifted lock\'s', await word('crate', 'Builder and up'), JSON.stringify(await evalJson(rowOf('crate'))));
 
+  await evalJson(`import('/lib/ui/windows.js').then((w) => { w.getFrame('hierarchy').show(); return true; })`);   // a closed panel isn't painted, and asks nothing
   // LS3 a refused ask is asked again: the page's first inspect of the chest goes out naming nothing there, and is refused
   await evalJson(`import('/lib/net.js').then((m) => { window.__refused = 0; const real = m.net.ws.send.bind(m.net.ws); m.net.ws.send = (x) => { const r = JSON.parse(x);
     if (r.type === 'request' && r.verb === 'inspect' && r.args?.id === 'chest' && window.__refused === 0) { window.__refused++; r.args = { id: 'no-such-thing' }; return real(JSON.stringify(r)); } return real(x); }; return true; })`);
@@ -56,6 +57,7 @@ try {
   check('LS3 …and is asked again: the row comes to say "owners only"', await word('chest', 'owners only'), JSON.stringify(await evalJson(rowOf('chest'))));
   // LS4 (#291) the Console frame's scripts list tells a roster read the world never answered from a world with no scripts
   await evalJson(`import('/lib/edit/build.js').then((b) => { b.setBuildMode(true); return true; })`);   // the panels poll the roster while build mode is on
+  await evalJson(`import('/lib/ui/windows.js').then((w) => { w.getFrame('console').show(); return true; })`);   // entering build mode closes it
   // what the list says and what the frame shows: a list has no in-place update, so the two can part
   const cwatch = `import('/lib/edit/panels.js').then((E) => ({ said: E.editPanelsDebug().consoleFields().find((f) => f.k === 'cwatch')?.empty ?? null, shown: E.editPanelsDebug().consoleEmpty() }))`;
   const both = (re: string) => `${cwatch}.then((e) => ${re}.test(e.said ?? '') && ${re}.test(e.shown ?? ''))`;
@@ -120,14 +122,14 @@ try {
   const c7b = await evalJson(consoleNow);
   check("LS7b …and shows no earlier answer as its current log while that read is out", idleAge < 7500 && /^chest\/blink — …$/.test(c7b.log ?? '') && !c7b.lines?.length, JSON.stringify({ idleAge, c7b }));
   await evalJson(`import('/lib/edit/panels.js').then((E) => E.editPanelsDebug().watch(null)).then(() => (window.__debugMode = 'pass', true))`);
-  // LS8 (#386 review, auto-review 2): "Unlock it?" can wait (asks queue, edit/confirmcenter.js), so the lock it named may
+  // LS8 (#386 review, auto-review 2): "Unlock it?" can wait (asks queue, edit/confirm-center.js), so the lock it named may
   // have been lifted and another set by the time it is answered: its Unlock must not lift the new lock unasked
   const card = `(document.querySelector('#confirm-center #cc-title')?.textContent ?? null)`;
   const armedUnlock = `${card} === 'Unlock it?' && document.querySelector('#confirm-center')?.dataset.armed !== undefined`;
   const press = (label: string) => evalJson(`(() => { const b = [...document.querySelectorAll('#confirm-center button')].find((x) => x.textContent === ${JSON.stringify(label)}); b?.click(); return !!b; })()`);
   check('(setup) LS8 the crate holds bob\'s lock', await folded(`!!e['crate']?.c.lock`));
   // the owner's page has read who set it (the inspector names bob): the question is asked, as it is once the panel has painted
-  await evalJson(`import('/lib/scenegraph.js').then((S) => { S.sceneSelect('crate'); return true; })`);
+  await evalJson(`import('/lib/scene-graph.js').then((S) => { S.sceneSelect('crate'); return true; })`);
   await tryUntil('LS8: the inspector has read the lock', async () => (await evalJson(`/bob/.test(document.querySelector('[data-frame="inspector"]')?.textContent ?? '')`)) || null, { ms: 15000 });
   await evalJson(`import('/lib/edit/panels.js').then((E) => { E.editPanelsDebug().hierDo('lock', 'crate'); return true; })`);
   const asked1 = await waitFor(armedUnlock);

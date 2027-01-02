@@ -3,11 +3,10 @@ import { join, basename } from "node:path";
 import { currentToolsDigest, toolVersions, toolsStamp } from "./tools-stamp.ts";
 import { R_BASE, DIAG_K, LOD_FRACTION, LOD_HYST } from "../shared/lod-distance.js";
 import { sha256Bytes } from "../shared/protocol/hash.js";
+import { libraryDiskPath } from "./extras-layout.ts";
 
-/** The variant suffix. `<hash>.glb` + this = the KTX2 shadow's file name. */
 export const KTX2_SUFFIX = ".ktx2.glb";
 
-// ---- the texel budget ------------------------------------------------------
 // The KTX2 arm takes the webp shadow's house budget (1024², optimize.ts), GPU-native: downscale (never up) so the
 // longest side is KTX2_TEXEL_CAP, 4-aligned for the block format (toktx --resize). Why: docs/research/store-variants-design.md#the-texel-budget-ktx2_texel_cap
 export const KTX2_TEXEL_CAP = 1024;
@@ -138,7 +137,7 @@ export function variantSource(rel: string, dirs: { opt: string; library: string 
     const o = inside(dirs.opt);
     if (o && existsSync(o)) return o;
   }
-  return inside(dirs.library) ?? "";
+  return libraryDiskPath(dirs.library, rel) ?? "";
 }
 
 export type VerdictKind = LodVerdictKind | "size" | "nothing" | "unsupported" | "unsuitable" | "failure" | "unknown";

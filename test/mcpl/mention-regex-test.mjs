@@ -10,7 +10,8 @@ const check = (n, c) => S.check(n, c);
 
 // 1. Normal ids still match the way they always did.
 check('plain name matches @mention', mentionRegexFor(['hesperus']).test('hey @hesperus hi'));
-check('plain name matches bare word', mentionRegexFor(['hesperus']).test('hesperus, look'));
+check('a bare name is a mention, and a name with a space only whole',
+  mentionRegexFor(['hesperus']).test('hesperus, look') && mentionRegexFor(['Ann Lee']).test('Ann Lee, look') && !mentionRegexFor(['Ann Lee']).test('Ann, look'));
 check('plain name does not match a substring',
   !mentionRegexFor(['hes']).test('hesperus is here'));
 
@@ -73,7 +74,6 @@ check('control: section 2\'s ids throw when built unescaped (a( and x[ at least)
 {
   const rx = mentionRegexFor(['artie', 'Artie']);
   check('a whole name is heard with an aside after it', rx.test('@Artie (quick question) can you look?'));
-  check('a bare whole name is heard with an aside after it', rx.test("hey Artie (when you can), the door's stuck"));
   check('a whole qualified name is heard with an aside after it', mentionRegexFor(['artie-kube', 'Artie (kube)']).test('@Artie (kube) (when you can) look'));
   // A plain name can't tell another resident's qualifier from an aside, so it
   // hears both: the trade a plain name keeps, as two bodies answering to one

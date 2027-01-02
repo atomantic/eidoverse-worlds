@@ -52,7 +52,7 @@
 //                 redactionsIn / redactedBodies.
 //   role-words    WORLD_ADMIN / "world admin" / "world operator" for the server's operator (R 10-27): say "server operator".
 //   raw-server-spawn  a raw spawn of server/server.ts or mcpl/net-server.ts outside test/harness/harness.ts (use
-//                 startServer / startDoor / scratchSequencer / ownedWorld so port ownership, nonce verification,
+//                 startServer / startMcpl / scratchSequencer / ownedWorld so port ownership, nonce verification,
 //                 squatter retry and signal reaping stay in one place). Checked over gated suites (test/labs/ ignored).
 //   authority-async  `async` or `await` under shared/protocol/authority*: UP and CTX are sound only because the authority never
 //                 yields mid-request (tel0s #260 11-06). Zero, no baseline.
@@ -67,6 +67,7 @@ import os from "node:os";
 import { ENGINE, linkInto } from "./common.ts";
 import { ALL_SUITES as SUITES, localImports, suitePath } from "./suites.ts";   // every OS's: a Linux-only suite is still gated code
 import { suite } from "./suite.ts";
+import { SETTINGS } from "../../client/lib/settings.js";
 import { SHIMS, expiredShims } from "../../shared/shims.js";
 
 export const RULES: Record<string, RegExp> = {
@@ -92,7 +93,7 @@ export const RULES: Record<string, RegExp> = {
   "raw-server-spawn": /\b(?:Bun\.)?spawn\w*\s*\([^;\n]*(?:["'`][^"'`\n]*(?:server\/server|mcpl\/net-server)\.ts["'`]|join\([^)]*(?:["']server["']\s*,\s*["']server\.ts["']|["']mcpl["']\s*,\s*["']net-server\.ts["']))/g,
 };
 const SELF = "test/gate/hygiene-check.ts";   // its fixtures are the bad shapes on purpose
-const EXEMPT: Record<string, string[]> = { "chrome-flags": ["test/gate/chrome.ts"], "raw-symlink": ["test/gate/common.ts"], "bare-wait": ["test/gate/wait.ts"], "own-until": ["test/gate/wait.ts", "test/gate/vtimers.ts"], "lab-clock": ["test/gate/clock.ts"], "own-ok": ["test/gate/suite.ts"], "agent-url": ["test/harness/dummy.ts"], "redaction-parse": ["shared/protocol/fold.js"], "raw-server-spawn": ["test/harness/harness.ts"] };   // dummy is the show host's service: WORLD_URL is how it is told where to connect
+const EXEMPT: Record<string, string[]> = { "chrome-flags": ["test/gate/chrome.ts"], "raw-symlink": ["test/gate/common.ts"], "bare-wait": ["test/gate/wait.ts"], "own-until": ["test/gate/wait.ts", "test/gate/v-timers.ts"], "lab-clock": ["test/gate/clock.ts"], "own-ok": ["test/gate/suite.ts"], "agent-url": ["test/harness/dummy.ts"], "redaction-parse": ["shared/protocol/fold.js"], "raw-server-spawn": ["test/harness/harness.ts"] };   // dummy is the show host's service: WORLD_URL is how it is told where to connect
 const SUITE_ONLY = new Set(["bare-wait", "own-until", "playwright", "own-ok", "posix-mode", "raw-server-spawn"]);   // the waiting rules are about tests; server code may wait on purpose
 const ALL_TOOLS = new Set(["chrome-flags", "agent-url", "slash-path", "console-less"]);   // slash-path: a --preload file is no import, so the gate set misses it
 const TOOLS_ONLY = new Set(["agent-url"]);   // mcpl/ has its own owner and its server builds its agent from the env on purpose
@@ -139,6 +140,14 @@ export function wholeBodyHits(root = ENGINE): string[] {
   return walk(path.join(root, "server"), []).filter((p) => !p.endsWith("request-body.ts"))
     .flatMap((p) => fs.readFileSync(p, "utf8").split("\n").flatMap((l, n) => (wholeBody(l) ? [`${relTo(root, p)}:${n + 1}`] : [])));
 }
+/** An old storage key that client/lib/settings.js now reads once (a row's `was`), spelled anywhere else in client/. */
+const OLD_SETTING_KEYS = Object.values(SETTINGS).map((r: any) => r.was).filter(Boolean) as string[];
+const OLD_KEY = new RegExp(`["'\`](?:${OLD_SETTING_KEYS.join("|")})["'\`]`, "g");
+export const looseSettingKey = (text: string) => [...text.matchAll(OLD_KEY)].length;
+export function looseSettingKeyHits(root = ENGINE): string[] {
+  return walk(path.join(root, "client"), []).filter((p) => relTo(root, p) !== "client/lib/settings.js")
+    .flatMap((p) => fs.readFileSync(p, "utf8").split("\n").flatMap((l, n) => (looseSettingKey(l) ? [`${relTo(root, p)}:${n + 1}`] : [])));
+}
 /** A spawn of the mcpl server with no MCPL_STATE writes mcpl/state.json in the checkout (CI 40956937323: client-tools imports
  *  every test, so a top-level spawn runs). True when the text spawns net-server.ts without naming MCPL_STATE. */
 export const spawnsMcplStateless = (text: string) => /spawn\([^)]*mcpl\/net-server\.ts/.test(text) && !/MCPL_STATE/.test(text);
@@ -177,7 +186,6 @@ const BASE = path.join(ENGINE, "test/gate/hygiene-baseline.json");
 
 /** Test-named files no SUITES row reaches: each one is a red (gate it, move it to test/labs/, or delete it). */
 export const TEST_NAME = /(?:-test|-check|-probe|\.test|-bench|-mutants)\.(?:ts|mjs|js)$/;
-const US_LIST = path.join(ENGINE, "test/gate/underscore-names.json");
 /** A tracked source file whose name has an underscore (vendored code and node_modules aside; Python keeps its own convention). */
 export const underscoreName = (f: string): boolean => /\.(?:js|mjs|ts)$/.test(f) && !/(?:^|\/)(?:vendor|node_modules)\//.test(f) && path.posix.basename(f).includes("_");
 export function underscoreNames(): string[] {
@@ -272,7 +280,7 @@ if (import.meta.main) {
     "raw-server-spawn": 'Bun.spawn(["bun", "server/server.ts"], {});\nspawn("bun", ["mcpl/net-server.ts"]);\nspawnChild([process.execPath, join(ROOT, "server", "server.ts")], env);',
   };
   const want: Record<string, number> = { "bare-wait": 7, "own-until": 2, "url-path": 1, "shell-interp": 1, "raw-symlink": 1, "colon-list": 1, "version-regex": 1, "slash-path": 3, "chrome-flags": 2, "lab-clock": 3, "redaction-parse": 2, "playwright": 2, "agent-url": 3, "own-ok": 2, "posix-mode": 2, "console-less": 3, "raw-server-spawn": 3 };
-  const good = 'await untilDrawn("the pose", posed, 8000);\nconst ALLOWED = ["mcpl/agent.ts"]; ALLOWED.includes(slashed(f));\nb.onLoad({ filter: new RegExp(pathEnd(m.file)) }, f);\n(/\\/client\\/lib\\/x\\.js$/.test(a.importer.replace(/\\\\/g, "/")));\nS.mode("W10 private", f, 0o600);\nok(WIN ? isFile : st.mode === 0o600);\nok(process.platform === "win32" || m === 0o600);\nawait until("the crate rests", () => crate.rest); await pause("the 2 s refractory window", 2000); const d = fileURLToPath(new URL("../f/", import.meta.url)); Bun.spawnSync(["sh", "-c", \'git archive "$1"\', "sh", c]); linkInto(t, at); if (/[\\\\/]tools[\\\\/]/.test(p)) walk(p); const poll = (p) => post("/native/poll", p); const r = pathList(process.env.PROTOCOL_WORLDS); ok(translatorVersion(TRANSLATOR) >= 14); Bun.spawn([CHROME, ...chromeArgs({ port, profile }), url]); const n = rows.filter((r) => /chrom(e|ium).*--headless/.test(r)); // a --headless Chrome clock.advance(100); pin(LAB_EPOCH); const t = pinned(); if (process.env.PROTOCOL_NOW === "1") unpinned(f); const { ok, done } = suite("x"); let pass = rows.length; new WorldAgent({ name: "a", url: noWorldUrl() }); new WorldAgent({ url, name }); new WorldAgent(opts); const red = redactionsIn(E); const body = redactedBodies(E, red); const values = Object.values(body);\nspawn(bun, [f], { detached: process.platform !== "win32", windowsHide: true }); spawn(bun, [f], { detached: !win });\nspawn(bun, [leaf], { detached: true });   // win32 too: a leaf, it starts nothing\nif (!WIN) spawn(bun, [f], { detached: true });\nstartServer(env, logDir); startDoor(env, logDir); Bun.spawn(["bun", "mcpl/server.ts"]); Bun.spawn([process.execPath, join(ROOT, "mcpl", "server.ts")]);';
+  const good = 'await untilDrawn("the pose", posed, 8000);\nconst ALLOWED = ["mcpl/agent.ts"]; ALLOWED.includes(slashed(f));\nb.onLoad({ filter: new RegExp(pathEnd(m.file)) }, f);\n(/\\/client\\/lib\\/x\\.js$/.test(a.importer.replace(/\\\\/g, "/")));\nS.mode("W10 private", f, 0o600);\nok(WIN ? isFile : st.mode === 0o600);\nok(process.platform === "win32" || m === 0o600);\nawait until("the crate rests", () => crate.rest); await pause("the 2 s refractory window", 2000); const d = fileURLToPath(new URL("../f/", import.meta.url)); Bun.spawnSync(["sh", "-c", \'git archive "$1"\', "sh", c]); linkInto(t, at); if (/[\\\\/]tools[\\\\/]/.test(p)) walk(p); const poll = (p) => post("/native/poll", p); const r = pathList(process.env.PROTOCOL_WORLDS); ok(translatorVersion(TRANSLATOR) >= 14); Bun.spawn([CHROME, ...chromeArgs({ port, profile }), url]); const n = rows.filter((r) => /chrom(e|ium).*--headless/.test(r)); // a --headless Chrome clock.advance(100); pin(LAB_EPOCH); const t = pinned(); if (process.env.PROTOCOL_NOW === "1") unpinned(f); const { ok, done } = suite("x"); let pass = rows.length; new WorldAgent({ name: "a", url: noWorldUrl() }); new WorldAgent({ url, name }); new WorldAgent(opts); const red = redactionsIn(E); const body = redactedBodies(E, red); const values = Object.values(body);\nspawn(bun, [f], { detached: process.platform !== "win32", windowsHide: true }); spawn(bun, [f], { detached: !win });\nspawn(bun, [leaf], { detached: true });   // win32 too: a leaf, it starts nothing\nif (!WIN) spawn(bun, [f], { detached: true });\nstartServer(env, logDir); startMcpl(env, logDir); Bun.spawn(["bun", "mcpl/server.ts"]); Bun.spawn([process.execPath, join(ROOT, "mcpl", "server.ts")]);';
   let i = 1;
   for (const k of Object.keys(RULES)) check(`H${i++} ${k}: caught in its known-bad form (${want[k]}), and not in the right way`, (scan(bad[k])[k] ?? 0) === want[k] && !(scan(good)[k] ?? 0), { bad: scan(bad[k]), good: scan(good) });
   // own-until has one false friend in the tree ('const poll = (p: any) => post(...)', native-login-test): a request, not a
@@ -313,22 +321,21 @@ if (import.meta.main) {
   check(`H${i++} ungated: every test-named file runs in the gate (a manual check lives in test/labs/; anything else is deleted)`, out.length === 0, out.join("\n      "));
   // the scan reaches every depth of tools/, bench/ and mcpl/, not only test/ (G4-101): a planted test in a subfolder is found
   { const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "hyg-101-"));
-    for (const f of ["tools/assets/a-test.ts", "tools/water/b-check.ts", "mcpl/vectors/deep/c-probe.ts", "bench/seatlab/d-bench.ts", "test/x/e-test.ts", "mcpl/node_modules/p/f-test.ts", "test/harness/g-test.ts", "tools/h.ts",
+    for (const f of ["tools/assets/a-test.ts", "tools/water/b-check.ts", "mcpl/vectors/deep/c-probe.ts", "bench/seat-lab/d-bench.ts", "test/x/e-test.ts", "mcpl/node_modules/p/f-test.ts", "test/harness/g-test.ts", "tools/h.ts",
       "tools/assets/fixtures/i-test.ts", "mcpl/labs/j-check.ts", "elsewhere/k-test.ts", "elsewhere/sub/l-test.ts", "tools/protocol/.siblings/mcpl-core-ts/n-test.ts"]) { fs.mkdirSync(path.dirname(path.join(tmp, f)), { recursive: true }); fs.writeFileSync(path.join(tmp, f), ""); }
     // links (review #375 17): a linked test file, a linked folder of tests, and a link back up the tree (scanned once, no loop)
     linkInto(path.join(tmp, "elsewhere/k-test.ts"), path.join(tmp, "tools/assets/m-test.ts")); linkInto(path.join(tmp, "elsewhere/sub"), path.join(tmp, "bench/linked")); linkInto(path.join(tmp, "tools"), path.join(tmp, "tools/assets/up"));
     const got = testFilesUnder(tmp), viaUngated = ungatedTests(tmp, []); fs.rmSync(tmp, { recursive: true, force: true });
-    const want = ["bench/linked/l-test.ts", "bench/seatlab/d-bench.ts", "mcpl/labs/j-check.ts", "mcpl/vectors/deep/c-probe.ts", "test/x/e-test.ts", "tools/assets/a-test.ts", "tools/assets/fixtures/i-test.ts", "tools/assets/m-test.ts", "tools/water/b-check.ts"];
+    const want = ["bench/linked/l-test.ts", "bench/seat-lab/d-bench.ts", "mcpl/labs/j-check.ts", "mcpl/vectors/deep/c-probe.ts", "test/x/e-test.ts", "tools/assets/a-test.ts", "tools/assets/fixtures/i-test.ts", "tools/assets/m-test.ts", "tools/water/b-check.ts"];
     check(`H${i++} ungated: the scan finds a test-named file at any depth of tools/, bench/, mcpl/ and test/, once each, through links too (not node_modules, nor a dot folder such as a sibling checkout in tools/protocol/.siblings, nor test/'s helper folders: a tools/fixtures test is found)`, JSON.stringify(got) === JSON.stringify(want), got);
     // …and the gate's ungated list is that scan (less what the rows reach): the row above can't stay green over a shallower list (review #375 26)
     check(`H${i++} ungated: ungatedTests reads that scan (a scratch tree with no rows: every planted test is ungated)`, JSON.stringify(viaUngated) === JSON.stringify(want), viaUngated); }
   console.log(`[hygiene] tests still out of the gate: ${out.length}`);
 
-  // underscore-names: new files are lowercase-hyphen (CONTRIBUTING); underscore-names.json is today's exceptions, and it only shrinks
+  // underscore-names: source files are lowercase-hyphen (CONTRIBUTING)
   check(`H${i++} underscore-names: caught in its known-bad form, and not in hyphen names, vendored code or Python`, underscoreName("client/lib/foo_bar.js") && !underscoreName("client/lib/foo-bar.js") && !underscoreName("client/vendor/a/b_c.js") && !underscoreName("spec/x/test_vectors.py"));
-  const usNow = underscoreNames(), usListed: string[] = JSON.parse(fs.readFileSync(US_LIST, "utf8"));
-  check(`H${i++} underscore-names: no new file name with an underscore (name it with hyphens)`, usNow.every((f) => usListed.includes(f)), usNow.filter((f) => !usListed.includes(f)).join("\n      "));
-  check(`H${i++} underscore-names: the list names only files that still exist (a renamed one comes off)`, usListed.every((f) => usNow.includes(f)), usListed.filter((f) => !usNow.includes(f)).join("\n      "));
+  const usNow = underscoreNames();
+  check(`H${i++} underscore-names: no file name with an underscore (name it with hyphens)`, usNow.length === 0, usNow.join("\n      "));
 
   // authority-async (tel0s #260 11-06): nothing under shared/protocol/authority* yields, so UP and CTX stay sound
   check(`H${i++} authority-async: caught in its known-bad form (3), and not in words that only contain it`, authorityAsync("async function f() { await g(); } const h = async () => 1;") === 3 && authorityAsync("// it awaits nothing; asynchronous work stays outside") === 0, "pattern");
@@ -345,6 +352,12 @@ if (import.meta.main) {
   const bodyHits = wholeBodyHits();
   check(`H${i++} whole-body: server/ reads no request body whole (${bodyHits.length ? "found" : "none"})`, bodyHits.length === 0 && fs.existsSync(path.join(ENGINE, "server/request-body.ts")), bodyHits.join("\n      "));
 
+  check(`H${i++} setting-key: caught in its known-bad form (2), and not in a row id or a key that is no setting`,
+    OLD_SETTING_KEYS.length > 0 && looseSettingKey(`localStorage.getItem('ew-foliage'); const KEY = "ew-grass-quality";`) === 2
+      && looseSettingKey(`settings.get('grass.density'); localStorage.getItem('ew-lite'); 'ew-shadows-x'`) === 0, OLD_SETTING_KEYS);
+  { const keyHits = looseSettingKeyHits();
+    check(`H${i++} setting-key: no file in client/ but settings.js spells an old key settings.js reads once (${keyHits.length ? "found" : "none"})`,
+      keyHits.length === 0, keyHits.join("\n      ")); }
   // dated-shims (R 12-06): each compat alias states its removal date where it's born, and this row holds it to that date
   check(`H${i++} dated-shims: caught in its known-bad form (a passed date, a malformed one), and not a date still ahead`,
     JSON.stringify(expiredShims([{ old: "a", new: "b", removeAfter: "2027-02-28" }, { old: "c", new: "d", removeAfter: "soon" }, { old: "e", new: "f", removeAfter: "2027-03-01" }], "2027-03-01").map((s) => s.old)) === '["a","c"]', "pattern");

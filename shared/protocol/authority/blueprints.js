@@ -1,6 +1,6 @@
 import { foldedValue, isEntityId, REDACTED } from "../fold.js";
 import { isObj } from "../is.js";
-import { COMPONENTS, mapRefs } from "../componentspec.js";
+import { COMPONENTS, mapRefs } from "../component-spec.js";
 import { r3 } from "../round.js";
 import { UP } from "./ctx.js";
 import { refuse, said, unseen } from "./refuse.js";
@@ -12,7 +12,7 @@ import { unstampShape } from "../objects.js";
 /** A copy's top is an object (objects.js) where the world has objects; where it doesn't, a copy carries no roots. */
 const rooted = (w, c, top) => { if (!objectsOn(w)) delete c["object-root"]; else if (top && c.socket === undefined) c["object-root"] = {}; return c; };   // a socket is never a root
 const guess = (...a) => UP.guess(...a);
-const guessThing = (...a) => UP.guessThing(...a);
+const guessEntity = (...a) => UP.guessEntity(...a);
 const mint = (...a) => UP.mint(...a);
 const resolve = (...a) => UP.resolve(...a);
 
@@ -34,7 +34,7 @@ function publishLinks(ctx, a, inside, keyOf, partsOf) {
 }
 function buildPublish(ctx, a, w) {
   const roots = Array.isArray(a.from) ? a.from : [a.from];
-  for (const r of roots) if (!ctx.st.entities[r]) refuse("not-found", `no '${r}'`, "look lists what's here", { didYouMean: guessThing(r, ctx.st) });
+  for (const r of roots) if (!ctx.st.entities[r]) refuse("not-found", `no '${r}'`, "look lists what's here", { didYouMean: guessEntity(r, ctx.st) });
   if (roots.length > 1) return publishGroup(ctx, a, w, roots);
   const from = roots[0];
   const ids = [from, ...descendants(ctx.st, from)];
@@ -43,7 +43,7 @@ function buildPublish(ctx, a, w) {
     if (id === from) { delete c.parent; c.transform = { ...c.transform, pos: [0, 0, 0] }; }
     else if (c.parent) c.parent = { ...c.parent, to: keyOf(c.parent.to) };
     return { key: keyOf(id), components: fix(id, c) }; }));
-  const record = { name: a.name ?? from, root: keyOf(from), parts, by: ctx.actor };
+  const record = { name: a.name ?? from, root: keyOf(from), parts };
   const hash = w.putBlob(record);
   ctx.notes.push({ record: hash, parts: parts.length });
   ctx.refs.add("@world");
@@ -59,7 +59,7 @@ function publishGroup(ctx, a, w, roots) {
       if (roots.includes(id)) { const t = worldT(ctx.st, id); c.transform = { ...t, pos: [r3(t.pos[0] - cx), r3(t.pos[1]), r3(t.pos[2] - cz)] }; c.parent = { to: "root" }; }
       else c.parent = { ...c.parent, to: keyOf(c.parent.to) };
       return { key: keyOf(id), components: fix(id, c) }; }))];
-  const record = { name: a.name ?? "group", root: "root", parts, by: ctx.actor };
+  const record = { name: a.name ?? "group", root: "root", parts };
   const hash = w.putBlob(record); ctx.notes.push({ record: hash, parts: parts.length, roots: roots.length }); ctx.refs.add("@world");
   return [setOp("@world", blueprintKey(hash), { name: record.name, parts: parts.length })];
 }
@@ -177,7 +177,7 @@ function buildCreateFrom(ctx, a) {
 
 function buildDuplicate(ctx, a) {
   const st = ctx.st, src = a.from;
-  if (src === "@world" || !st.entities[src]) refuse("not-found", `no thing called '${src}' to copy`, "from takes a blueprint hash (sha256:…) or the id of a thing here", { didYouMean: guessThing(String(src), st) });
+  if (src === "@world" || !st.entities[src]) refuse("not-found", `no thing called '${src}' to copy`, "from takes a blueprint hash (sha256:…) or the id of a thing here", { didYouMean: guessEntity(String(src), st) });
   const all = [src, ...descendants(st, src)];
   const sc = st.entities[src].c;
   const id = a.id ?? mint(st);

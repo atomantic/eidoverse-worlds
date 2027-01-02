@@ -1,11 +1,25 @@
 import { isFiniteVec3 } from "./protocol/is.js";
+import { quoted, nameWords, oneLine, graphemeList, cleanText } from "./text.js";
+import { unshown } from "./entity-ref.js";
 
 /** @typedef {[number, number, number]} Vec3 */
-/** @typedef {{ name: string, label?: string, kind: "point" | "region" | "door" | "seat", at?: Vec3, min?: Vec3, max?: Vec3, source: "model" | "component" }} Place
- *  at: a point, door or seat; min/max: a region */
+/** @typedef {{ name: string, label?: string, description?: string, kind: "point" | "region" | "door" | "seat", at?: Vec3, min?: Vec3, max?: Vec3, source: "model" | "component" }} Place
+ *  at: a point, door or seat; min/max: a region; description: what its builder says of it */
+/** An entry with words and no position: they lie over the model's own place of that name.
+ *  @typedef {{ name: string, label?: string, description?: string, kind: "words" }} PlaceWords */
 /** The thing a place belongs to: pos, q ([x, y, z, w]) or yaw, scale (a number or [x, y, z]), and name (how a reader calls
  *  it: its unique label, else its handle).
  *  @typedef {{ id: string, pos: number[], yaw?: number, q?: number[], scale?: number | number[], name?: string }} PlaceHolder */
+
+export const DESCRIPTION_MAX = 500;
+/** Has an entry of the `places` component a position of its own? */
+export const placed = (p) => p?.at !== undefined || p?.min !== undefined || p?.max !== undefined;
+/** What a model's file says of a place, its lines kept. No authority checked it, so it is cleaned and cut here; one that can't be is left out. */
+function saidIn(x) {
+  if (typeof x?.description !== "string") return undefined;
+  const t = graphemeList(x.description.slice(0, 20 * DESCRIPTION_MAX).split(/\r\n?|[\n\v\f\x85\u2028\u2029]/).map(oneLine).join("\n").trim()).slice(0, DESCRIPTION_MAX).join("");
+  return t && !cleanText(t) ? t : undefined;
+}
 
 const NAME = /^[A-Za-z0-9_][A-Za-z0-9_ .:'-]{0,47}$/;
 
@@ -14,7 +28,7 @@ const NAME = /^[A-Za-z0-9_][A-Za-z0-9_ .:'-]{0,47}$/;
 export function placesFromModel(meta) {
   const out = new Map();
   if (!meta || typeof meta !== "object") return out;
-  const add = (p) => { if (NAME.test(p.name) && !out.has(p.name)) out.set(p.name, p); };
+  const add = (p, x) => { const description = saidIn(x); if (NAME.test(p.name) && !out.has(p.name)) out.set(p.name, description ? { ...p, description } : p); };
   for (const r of Array.isArray(meta.rooms) ? meta.rooms : []) {
     if (typeof r?.id !== "string" || !isFiniteVec3(r.min) || !isFiniteVec3(r.max)) continue;
     const min = [Math.min(r.min[0], r.max[0]), Math.min(r.min[1], r.max[1]), Math.min(r.min[2], r.max[2])];
@@ -22,48 +36,52 @@ export function placesFromModel(meta) {
     const floor = typeof r.level === "string" && Array.isArray(meta.levels)
       ? meta.levels.find((l) => l?.id === r.level)?.floor : undefined;
     if (Number.isFinite(floor)) min[1] = floor;
-    add({ name: r.id, label: typeof r.name === "string" ? r.name : undefined, kind: "region", min, max, source: "model" });
+    add({ name: r.id, label: typeof r.name === "string" ? r.name : undefined, kind: "region", min, max, source: "model" }, r);
   }
   for (const p of Array.isArray(meta.portals) ? meta.portals : []) {
     if (typeof p?.id !== "string" || !isFiniteVec3(p.center)) continue;
-    add({ name: p.id, kind: "door", at: p.center, label: p.id.replace(/_/g, " "), source: "model" });
+    add({ name: p.id, kind: "door", at: p.center, label: p.id.replace(/_/g, " "), source: "model" }, p);
   }
   for (const s of Array.isArray(meta.seats) ? meta.seats : []) {
     if (typeof s?.id !== "string" || !isFiniteVec3(s.pos)) continue;
-    add({ name: s.id, kind: "seat", at: s.pos, label: s.id.replace(/_/g, " "), source: "model" });
+    add({ name: s.id, kind: "seat", at: s.pos, label: s.id.replace(/_/g, " "), source: "model" }, s);
   }
   for (const a of Array.isArray(meta.arrivals) ? meta.arrivals : []) {
     if (typeof a?.id !== "string" || !isFiniteVec3(a.pos)) continue;
-    add({ name: a.id === "outside" ? "entrance" : `arrive_${a.id}`, kind: "point", at: a.pos, source: "model" });
+    add({ name: a.id === "outside" ? "entrance" : `arrive_${a.id}`, kind: "point", at: a.pos, source: "model" }, a);
   }
   return out;
 }
 
 /** Normalize a `places` component; malformed entries name nothing (they still fold and persist).
- *  @returns {Map<string, Place | null>} */
+ *  @returns {Map<string, Place | PlaceWords | null>} */
 export function placesFromComponent(data) {
   const out = new Map();
   if (!data || typeof data !== "object" || Array.isArray(data)) return out;
   for (const [name, v] of Object.entries(data)) {
     if (!NAME.test(name)) continue;
     if (v === null) { out.set(name, null); continue; }
-    const label = typeof v?.label === "string" ? v.label.slice(0, 80) : undefined;
-    if (isFiniteVec3(v?.at)) out.set(name, { name, label, kind: "point", at: v.at, source: "component" });
+    const label = typeof v?.label === "string" ? v.label : undefined;   // as long as the authority let it be; a reader's marks cut it
+    const words = { name, label, ...(typeof v?.description === "string" ? { description: v.description } : {}) };
+    if (isFiniteVec3(v?.at)) out.set(name, { ...words, kind: "point", at: v.at, source: "component" });
     else if (isFiniteVec3(v?.min) && isFiniteVec3(v?.max)) {
       const min = [0, 1, 2].map((k) => Math.min(v.min[k], v.max[k]));
       const max = [0, 1, 2].map((k) => Math.max(v.min[k], v.max[k]));
-      out.set(name, { name, label, kind: "region", min, max, source: "component" });
-    }
+      out.set(name, { ...words, kind: "region", min, max, source: "component" });
+    } else if (!placed(v) && (label !== undefined || words.description !== undefined)) out.set(name, { ...words, kind: "words" });
   }
   return out;
 }
 
-/** An entity's places: the model's defaults, then its component on top.
+/** An entity's places: the model's defaults, then its component on top: an entry with a position in place of the model's, one
+ *  with only words over it (the box stays the model's, and moves when the model's does), null without it.
  *  @returns {Place[]} */
 export function placesOf(meta, comp) {
   const all = placesFromModel(meta);
   for (const [name, p] of placesFromComponent(comp)) {
-    if (p === null) all.delete(name); else all.set(name, p);
+    if (p === null) all.delete(name);
+    else if (p.kind !== "words") all.set(name, p);
+    else if (all.has(name)) { const { kind, label, ...words } = p; all.set(name, { ...all.get(name), ...(label !== undefined ? { label } : {}), ...words }); }
   }
   return [...all.values()];
 }
@@ -101,10 +119,10 @@ export function inRegion(e, p, w) {
 const norm = (s) => s.trim().toLowerCase().replace(/^the\s+/, "").replace(/[\s_-]+/g, " ");
 
 /** Does `query` name this place? By its name, or by its label, loosely
- *  ("the reading room", "reading_room" and "Reading Room" all do). */
+ *  ("the reading room", "reading_room" and "Reading Room" all do), written plainly or in the marks a reader shows it in. */
 export function names(p, query) {
-  const q = norm(query);
-  return norm(p.name) === q || (p.label != null && norm(p.label) === q);
+  const asked = [norm(query), norm(unshown(query))];
+  return [p.name, p.label].some((n) => n != null && asked.some((q) => q === norm(n) || q === norm(unshown(n))));
 }
 
 /** A destination a walk can aim for: a world point, the floor height to arrive on, and how far from the point a place to
@@ -127,7 +145,7 @@ export const SEAT_STANDOFF = 0.7, SEAT_HALF = 0.3;
  *  @param {PlaceHolder} e @param {Place} p @returns {Destination} */
 export function destinationOf(e, p) {
   const s = mag3(e.scale);
-  const label = `${e.name ?? e.id}/${p.name}${p.label ? ` (${p.label})` : ""}`;
+  const label = `${e.name ?? e.id}/${nameWords(p.name)}${p.label ? ` (${quoted(p.label, 80)})` : ""}`;
   if (p.kind === "region") {
     const mid = toWorld(e, [(p.min[0] + p.max[0]) / 2, p.min[1], (p.min[2] + p.max[2]) / 2]);
     const half = Math.hypot((p.max[0] - p.min[0]) * s[0], (p.max[2] - p.min[2]) * s[2]) / 2;

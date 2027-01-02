@@ -1,8 +1,8 @@
 import { bodyOf } from "../../components.js";
-import { inOccupyReach, OCCUPY_REACH } from "../../sockbody.js";
+import { inOccupyReach, OCCUPY_REACH } from "../../socket-body.js";
 import { grabOf } from "../../grab.js";
 import { REDACTED } from "../fold.js";
-import { COMPONENTS, PENDULUM, unitTransform } from "../componentspec.js";
+import { COMPONENTS, PENDULUM, unitTransform } from "../component-spec.js";
 import { r3 } from "../round.js";
 import { CTX, UP } from "./ctx.js";
 import { Refusal, cantRun, idSaid, refuse, said, unseen } from "./refuse.js";
@@ -12,13 +12,14 @@ import { partsIn, objectAabb, objectGeom, seenAround } from "./spatial.js";
 import { implicitOpens, isSocketC, socketsOf, toggleOf } from "./sockets.js";
 import { objectIn } from "../objects.js";
 import { admits } from "./rights.js";
+import { footing } from "./footing.js";
 import { whoWords } from "../roles.js";
 const ABSENT_MAX_AMP = 1.1;
-const actOf = (...a) => UP.actOf(...a);
+const requestOf = (...a) => UP.requestOf(...a);
 const activate = (...a) => UP.activate(...a);
 const commit = (...a) => UP.commit(...a);
 const guess = (...a) => UP.guess(...a);
-const guessThing = (...a) => UP.guessThing(...a);
+const guessEntity = (...a) => UP.guessEntity(...a);
 const homeScale = (...a) => UP.homeScale(...a);
 const lastTouch = (...a) => UP.lastTouch(...a);
 const offRefuse = (...a) => UP.offRefuse(...a);
@@ -48,7 +49,7 @@ function reactionCap(ctx, id, comp, action) {
   const implicit = !ctx.st.entities[id]?.c.reactions?.[action] && action === "open" && implicitOpens(ctx.st.entities[id]);
   const lt = lastTouch(ctx.w, id, implicit ? "openable" : "reactions", { editsOnly: implicit, authored: true }); if (!lt) refuse("no-handler", `nobody set up '${action}' on ${id}`, `inspect {id: '${id}'} shows what it offers; a builder can set up '${action}' in its reactions, and asking again won't change it until then`);
   if (lt.actor == null) refuse("rights", `a purge erased who set up '${action}' on ${id}, so it acts for nobody`, `someone who may change ${id}'s reactions can set it up again`);
-  ctx.actExtra = { capability: { reaction: action, author: lt.actor, grantedAt: lt.seq } };
+  ctx.requestExtra = { capability: { reaction: action, author: lt.actor, grantedAt: lt.seq } };
   ctx.cap = { kind: "reaction", ids: [id], comps: [comp], author: lt.actor, action };
 }
 /** The actions this asker is told a thing offers: all of them to a reader who inspects; else those in the thing as they
@@ -57,7 +58,7 @@ function reactionCap(ctx, id, comp, action) {
 const toldOf = (ctx, id, offers) => (CTX.seen ? actionsOf(seenAround(ctx.st, [id]), id).filter((x) => offers.includes(x)) : offers);
 function buildUse(ctx, a) {
   // a thing a reader without inspect can't perceive was refused at the dispatch, just like one that isn't there
-  const e = ctx.st.entities[a.id]; if (!e) refuse("not-found", `no '${a.id}'`, "", { didYouMean: guessThing(a.id, ctx.st) });
+  const e = ctx.st.entities[a.id]; if (!e) refuse("not-found", `no '${a.id}'`, "", { didYouMean: guessEntity(a.id, ctx.st) });
   offRefuse(ctx.st, a.id, "used");
   // to a reader without inspect, a secret action (hint: false) they may not use is one the thing doesn't have: its name
   // answers as any other name it doesn't offer
@@ -88,8 +89,8 @@ function buildUse(ctx, a) {
     const pick = socket != null ? ok.find((x) => x.slot === socket) : ok.find((x) => !taken(x)) ?? ok[0];
     { const t = taken(pick); if (t) refuse("occupied", `${t.who ? said(t.who) : idSaid(t.thing)} ${t.who ? "sits" : "is"} in ${pick.host}'s ${pick.slot}${socket == null && ok.length > 1 ? `, and its other ${action} sockets are taken too` : ""}`, "one body per socket: wait till it's free, or pick another (args: {socket})", t.who ? { by: t.who } : { thing: t.thing }); }
     let near = false;
-    if (ctx.w) { const me = ctx.w.presence.bodies?.[ctx.actor], cur = occupantOf(ctx.w, ctx.st, ctx.actor);
-      const from = cur && ctx.st.entities[cur.to] ? worldT(ctx.st, cur.to).pos : Array.isArray(me?.at) ? me.at : null;
+    if (ctx.w) { const cur = occupantOf(ctx.w, ctx.st, ctx.actor);
+      const from = cur && ctx.st.entities[cur.to] ? worldT(ctx.st, cur.to).pos : footing(ctx.w, ctx.st, ctx.actor, ctx.w.presence.bodies?.[ctx.actor])?.at ?? null;
       if (from) { const sp = worldT(ctx.st, pick.id).pos;
         if (!inOccupyReach(from, sp, OCCUPY_REACH.lag)) refuse("out-of-reach", `${pick.host}'s ${pick.slot} is ${r3(Math.hypot(sp[0] - from[0], sp[2] - from[2]))} m from you${Math.abs(sp[1] - from[1]) > 1 ? `, ${r3(sp[1] - from[1])} m up` : ""}; a seat is within ${OCCUPY_REACH.r} m to sit on`, `walk up to it first (move {to: '${pick.host}'})`);
         near = true; } }
@@ -215,28 +216,28 @@ const USE_VERBS = {
     }
     if (probe.script) {
       const key = `script:${probe.script}`; const v = w.state().entities[a.id].c[key];
-      if (!v || typeof v !== "object") { const wc = w.state().entities["@world"]?.c ?? {};
-        const old = Object.entries(wc).find(([k, b]) => k.startsWith("imported-behavior:") && (k === `imported-behavior:${probe.script}` || b?.attach === a.id));
+      if (!v || typeof v !== "object") { const worldComp = w.state().entities["@world"]?.c ?? {};
+        const old = Object.entries(worldComp).find(([k, b]) => k.startsWith("imported-behavior:") && (k === `imported-behavior:${probe.script}` || b?.attach === a.id));
         const lt = lastTouch(w, a.id, "reactions", { authored: true }); const ce = lt ? w.entries[w.entries[lt.seq]?.cause] : null;
         if (old || (isE(ce) && ce.kind === "request" && ce.verb === "imported"))
           refuse("no-runtime", `${a.id}'s '${probe.action}' runs the imported behaviour '${old ? old[0].slice("imported-behavior:".length) : probe.script}', carried by translation; the authority doesn't run the old script API`, `re-install it as script:${probe.script} on ${a.id} (docs/guide/SCRIPTS.md); scripts lists imported behaviours as needs-reinstall`);
         refuse("no-handler", `${a.id}'s '${probe.action}' runs ${key}, which isn't installed on it`, "scripts {id} lists what runs here"); }
       const ev = { on: "use", action: probe.action, ...(a.args !== undefined ? { args: a.args } : {}), ...(held ?? {}) };
       if (a.dry) return { ok: true, dry: true, script: activate(w, a.id, probe.script, { ...ev, by: actor, dry: true, requester: actor }) };
-      rateCheck(w, actor); const act = w.append(actOf(w, actor, "use", sent, { runs: key, ...(held ? { held, action: probe.action } : {}) }));
+      rateCheck(w, actor); const act = w.append(requestOf(w, actor, "use", sent, { runs: key, ...(held ? { held, action: probe.action } : {}) }));
       const script = activate(w, a.id, probe.script, { ...ev, by: actor, seq: act, cause: act }), world = worldHears(w, a.id, probe.action, actor, act, a.args, held, probe.script);
       return { ok: true, act, recorded: true, ...(held ? { held } : {}), script, ...(world.length ? { world } : {}) };
     }
     let action = a.action;
-    const r = commit(w, actor, "use", sent, (ctx) => { const ops = buildUse(ctx, a); action = ctx.action; if (held) ctx.actExtra = { ...(ctx.actExtra ?? {}), held, action: a.action }; return ops; });
+    const r = commit(w, actor, "use", sent, (ctx) => { const ops = buildUse(ctx, a); action = ctx.action; if (held) ctx.requestExtra = { ...(ctx.requestExtra ?? {}), held, action: a.action }; return ops; });
     if (!r.ok || r.dry || r.act === undefined) return r;
     const world = worldHears(w, a.id, action, actor, r.act, a.args, held, null);
     return world.length ? { ...r, world } : r;
   },
 };
 function worldHears(w, id, action, by, act, args, held, ran) {
-  const wc = w.state().entities["@world"]?.c ?? {}, out = [];
-  for (const [k, v] of Object.entries(wc)) { const name = k.slice(7);
+  const worldComp = w.state().entities["@world"]?.c ?? {}, out = [];
+  for (const [k, v] of Object.entries(worldComp)) { const name = k.slice(7);
     if (!k.startsWith("script:") || !v || typeof v !== "object" || Array.isArray(v) || v === REDACTED || !(Array.isArray(v.on) && v.on.includes("use"))) continue;
     if (by === "script:@world" || (id === "@world" && name === ran)) continue;
     out.push(activate(w, "@world", name, { on: "use", id, action, ...(args !== undefined ? { args } : {}), ...(held ?? {}), by, seq: act, cause: act })); }
@@ -261,11 +262,11 @@ function scriptUse(w, sid, sponsor, cause, u, cap) {
     if (probe.presence) refuse("no-action", `a script can't take a seat: ${u.id}'s '${u.action}' seats a body`, "a seat is a person's presence");
     if (probe.script) { const key = `script:${probe.script}`; const v = w.state().entities[u.id].c[key];
       if (!v || typeof v !== "object") refuse("no-handler", `${u.id}'s '${probe.action}' runs ${key}, which isn't installed on it`, "scripts {id} lists what runs here");
-      const act = w.append({ ...actOf(w, actor, "use", req, { runs: key, sponsor }), cause });
+      const act = w.append({ ...requestOf(w, actor, "use", req, { runs: key, sponsor }), cause });
       const script = activate(w, u.id, probe.script, { on: "use", action: probe.action, ...(u.args !== undefined ? { args: u.args } : {}), by: actor, seq: act, cause: act });
       worldHears(w, u.id, probe.action, actor, act, u.args, null, probe.script); return { ...out, status: "ran", act, script }; }
     let action = u.action;
-    const r = commit(w, actor, "use", req, (ctx) => { ctx.asker = sponsor; ctx.cause = cause; const ops = buildUse(ctx, req); action = ctx.action; ctx.actExtra = { ...(ctx.actExtra ?? {}), sponsor }; return ops; });
+    const r = commit(w, actor, "use", req, (ctx) => { ctx.asker = sponsor; ctx.cause = cause; const ops = buildUse(ctx, req); action = ctx.action; ctx.requestExtra = { ...(ctx.requestExtra ?? {}), sponsor }; return ops; });
     worldHears(w, u.id, action, actor, r.act, u.args, null, null); return { ...out, status: "ran", act: r.act };
   } catch (e) { if (!(e instanceof Refusal)) throw e; return { ...out, status: "refused", code: e.code, why: e.reason }; }
 }

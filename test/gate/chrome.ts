@@ -1,6 +1,6 @@
 // test/gate/chrome.ts — the one place a Chromium is found and its launch flags are chosen: the gate's preflight
 // (run.ts), the bench harness (test/harness/harness.ts), browser-check's CDP launch (cdpPage), and most standalone
-// benches (bench/drawbench.ts and test/labs/roaming-renderer.lab.ts pick their own).
+// benches (bench/draw.ts and test/labs/roaming-renderer.lab.ts pick their own).
 //   findChrome()            CHROME, else playwright's own build, else this OS's installed Chrome/Edge, else (Linux) the
 //                           newest full Chromium in playwright's cache, else its newest headless shell
 //   chromeArgs({…})         a CDP-driven launch: headless, debugging port, fresh profile, quiet profile flags, this OS's flags
@@ -14,7 +14,7 @@ import { createRequire } from "node:module";
 import net from "node:net";
 import { spawn } from "node:child_process";
 import { until } from "./wait.ts";
-import { killChild, killTreeAtExit } from "./procgroup.ts";
+import { killChild, killTreeAtExit } from "./proc-group.ts";
 
 const SYSTEM: Record<string, string[]> = {
   win32: [
@@ -85,13 +85,20 @@ export function platformArgs(platform: NodeJS.Platform = process.platform): stri
   ];
 }
 
+// Windows 11 22H2+ and Server 2025 (GitHub's windows-latest): since 141 Chromium asks for a random local port on every
+// connection, and Windows refuses about 1 in 16,000 of those with WSAENOBUFS, however few are open
+// (issues.chromium.org/issues/572515601; measured on GitHub's runners in clast-dev/browser#703). A page asks for a few hundred
+// scripts, and one lost (net::ERR_NO_BUFFER_SPACE) stops it loading: "the page never booted", 12-26. Chrome reads only the last
+// --disable-features, so this one goes first: a caller's own list replaces it.
+const WIN_FEATURES = "--disable-features=TcpPortRandomizationWin";
+
 /** A Chromium driven over CDP on `port`, with its own profile dir. `extra` goes before platformArgs, so the env still wins. */
 export function chromeArgs({ headed = false, port, profile, extra = [] }: { headed?: boolean; port: number; profile: string; extra?: string[] },
   platform: NodeJS.Platform = process.platform): string[] {
   return [
     ...(headed ? [] : ["--headless=new"]), `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`,
     "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--disable-background-networking", "--disable-sync", "--mute-audio",
-    ...extra, ...platformArgs(platform),
+    ...(platform === "win32" ? [WIN_FEATURES] : []), ...extra, ...platformArgs(platform),
   ];
 }
 

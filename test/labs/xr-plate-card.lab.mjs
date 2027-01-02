@@ -3,23 +3,23 @@
 // emulated CONTROLLERS are posed so their target rays point where the probe wants, and everything after that is the
 // product's own frame: xr.js's per-hand laser loop → platecard.platePick → the hover timer → the card's quad.
 //
-//   BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 bun test/labs/xr-plate-card.lab.mjs      (one Chrome at a time; run it when platecard.js, xr.js's plate pick or the occlusion query change)
+//   BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 bun test/labs/xr-plate-card.lab.mjs      (one Chrome at a time; run it when plate-card.js, xr.js's plate pick or the occlusion query change)
 //
 // What must hold:
 //   the laser resting on a remote's plate opens that person's card, only after HOVER_MS, and draws out to the plate at
 //     full strength; the card is the real #platecard DOM on a quad (panel colour handling), beside the plate at its
 //     depth, right of the pill, upright and facing the eye, at the panels' angular size; it shows the rows (name, mic,
-//     hearing, VR), and its desktop-only "mention" button is there but hidden;
+//     hearing, VR) and the "⋯" that opens the menu;
 //   aiming away closes it; the LEFT hand opens it too; the head under the plate counts as the plate;
 //   a panel in front of the plate claims the laser and opens nothing — and with that panel hidden, the same aim opens
 //     the card (so the red is about the panel, not a missed aim);
 //   leaving VR drops the quad and puts the desktop card back as it was.
 // The gate's part is xr-pointer-probe.mjs's rows C (the card opened by hover, placed, sized, drawn, closed), sharing its boot.
 // Mutations, each seen red (12-06): in xr.js, never pick a plate (`const seen = null`: the open row and all after it);
-// in platecard.js followXR, no pill half-width in the offset (beside the plate), no lookAt (facing), scale × 1.2 (size);
-// in index.html, show the mention button in VR (the mention row).
+// in plate-card.js followXR, no pill half-width in the offset (beside the plate), no lookAt (facing), scale × 1.2 (size).
 import { launchBrowser, ownedWorld, checker, iwerInit, xrGLOrNa } from '../harness/probe-harness.mjs';
 import { helloOf } from '../../shared/protocol/hello.js';
+import { SKY_GUARD } from '../harness/sky-guard.mjs';
 
 const C = checker(), { check, done } = C;
 const WORLD = 'plates';
@@ -47,7 +47,7 @@ try {
   const L = await launchBrowser(); browser = L.browser;
   await xrGLOrNa('xr-plate-card', L.page, C, async () => { await browser.close(); await world.close(); });
   const pg = await L.page();
-  await pg.addInitScript(() => { if (window.__probeInit) return; window.__probeInit = true; try { localStorage.setItem('ew-cloud-quality', 'off'); } catch {} });   // THE SKY GUARD
+  await pg.addInitScript(SKY_GUARD);   // THE SKY GUARD
   await iwerInit(pg);
   pg.on('pageerror', (e) => errs.push(String(e)));
   pg.on('console', (m) => { if (m.type() === 'error') conErrs.push(m.text().slice(0, 200)); });
@@ -62,7 +62,7 @@ try {
 
   // in-page helpers: frames, the head, the hands, controller aiming (one calibration per hand: ray world = R · pose)
   await ev(pg, async () => {
-    const xr = await import('./lib/xr/xr.js'), pc = await import('./lib/avatar/platecard.js'), dq = await import('./lib/xr/domquad.js');
+    const xr = await import('./lib/xr/xr.js'), pc = await import('./lib/avatar/plate-card.js'), dq = await import('./lib/xr/dom-quad.js');
     const T = EW.THREE, dev = window.__iwerDevice;
     const H = globalThis.__h = { xr, pc, dq, T, R: {} };
     H.frames = (n) => new Promise((res) => { const f0 = globalThis.__perf.frameNo; const t0 = performance.now();
@@ -153,7 +153,7 @@ try {
       facing: +nz.dot(toEye).toFixed(4), upright: +Math.abs(new T.Vector3(1, 0, 0).applyQuaternion(m.getWorldQuaternion(new T.Quaternion())).y).toFixed(4),
       radPerPx: +(meshW / w / dist).toFixed(5), raster: +(cv.width / w).toFixed(2), rasterH: +(cv.height / h).toFixed(2), cssW: w, cssH: h,
       fontPx: parseFloat(getComputedStyle(card).fontSize), solid: +(solid / (cv.width * cv.height)).toFixed(3), bright,
-      xr: card.dataset.xr !== undefined, mention: (() => { const b = card.querySelector('[data-act=mention]'); return b ? getComputedStyle(b).display : 'absent'; })(), text: card.textContent.replace(/\s+/g, ' ').trim(),
+      xr: card.dataset.xr !== undefined, buttons: [...card.querySelectorAll('button')].map((b) => b.dataset.act).join(), text: card.textContent.replace(/\s+/g, ' ').trim(), icons: [...card.querySelectorAll('.pc-icon')].map((i) => `${i.getAttribute('aria-label')} ${i.dataset.on}${i.querySelector('svg') ? '' : ' undrawn'}`),
       offDesk: card.getBoundingClientRect().right < 0,
       laser: { vis: hand.laser.visible, len: +hand.laser.scale.z.toFixed(3), op: hand.laser.userData.opacity.value, want: +ray0.distanceTo(P).toFixed(3) } };
   });
@@ -166,10 +166,8 @@ try {
   check('…at the panels\' angular size (0.002 rad per CSS px), rasterised at 2.5 px per CSS px', Math.abs(geo.radPerPx - 0.002) < 0.0001 && Math.abs(geo.raster - 2.5) < 0.05,
     JSON.stringify({ radPerPx: geo.radPerPx, raster: geo.raster, fontPx: geo.fontPx, textDeg: +(geo.fontPx * 0.002 * 57.3).toFixed(2) }));
   check('…drawn: an opaque card with ink on it (not an empty or faded raster)', geo.solid > 0.8 && geo.bright > 200, JSON.stringify({ solid: geo.solid, bright: geo.bright }));
-  check('rows: name, mic off, headphones off, not in VR', /vrmute/.test(geo.text) && /mic off/.test(geo.text) && /headphones off/.test(geo.text) && /not in VR/.test(geo.text), geo.text);
-  // the buttons row shows in VR since the person menu (d48157cc2: its "⋯" is a VR surface too); the desktop-only button,
-  // "mention" (it types into the chat box), stays hidden there
-  check('…its "mention" button is on the card and hidden in VR (a desktop surface); the DOM card is off the desktop mirror', geo.xr && geo.mention === 'none' && geo.offDesk, JSON.stringify({ xr: geo.xr, mention: geo.mention, offDesk: geo.offDesk }));
+  check('the name, and an icon each for mic off and headphones off', /vrmute/.test(geo.text) && ['mic off false', 'headphones off false'].every((i) => geo.icons.includes(i)), JSON.stringify({ text: geo.text, icons: geo.icons }));
+  check('…its one button is the "⋯" that opens the menu; the DOM card is off the desktop mirror', geo.xr && geo.buttons === 'more' && geo.offDesk, JSON.stringify({ xr: geo.xr, buttons: geo.buttons, offDesk: geo.offDesk }));
 
   // ---- 2. aim away: it closes ---------------------------------------------------------------------------------------
   await ev(pg, () => __h.down('right'));
@@ -210,7 +208,7 @@ try {
   // ---- 4. a panel in front claims the laser -------------------------------------------------------------------------
   const pan = await ev(pg, async () => {
     const T = __h.T, dq = __h.dq, id = dq.domQuadIds().includes('settings') ? 'settings' : dq.domQuadIds()[0];
-    dq.domQuadShow(id, true);   // built and shown synchronously (domquad.js setVisible)
+    dq.domQuadShow(id, true);   // built and shown synchronously (dom-quad.js setVisible)
     const mesh = dq.domQuadMesh(id), from = __h.handFrom('right'), to = __h.plateOf('vrmute');
     // a SMALL panel 0.3 m down the hand's laser: it blocks the laser but not the eye's line to the plate, so the plate's
     // occlusion query stays clear and a red here is about the claim (a full-size panel also hid the plate from the eye,
@@ -280,7 +278,7 @@ try {
   check('leaving VR closes the card, drops its quad, and clears the VR styling', !after.s.open && !after.s.vr && after.hidden && !after.xr && after.mesh === null && !after.inScene,
     JSON.stringify(after));
   check('no page errors', errs.length === 0, errs.slice(0, 3).join(' | '));
-  // IWER's null eye framebuffer is client/lib/xr/xr_nullfb.js's: its WeakMap error is a regression here, not an artifact
+  // IWER's null eye framebuffer is client/lib/xr/xr-null-fb.js's: its WeakMap error is a regression here, not an artifact
   const other = conErrs.filter((t) => !/401|whoami/.test(t));
   check('no console errors', other.length === 0, other.slice(0, 3).join(' | '));
 } catch (e) { check('probe ran', false, e?.stack?.split('\n').slice(0, 3).join(' ') ?? String(e)); }

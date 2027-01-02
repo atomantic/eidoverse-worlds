@@ -3,10 +3,11 @@ import { attribute, mix, smoothstep, vec3, float, positionGeometry, uniform, sin
 import { OCEAN, RIVER, STILL, waveClock, cyc, surfaceOffset } from '../../shared/waves.js';
 import { setWaterField } from './terrain.js';
 import { onWorldChange } from './state.js';
-import { dryAt } from './realize/watervolumes.js';
-import { waterParams } from '../../shared/terrainshape.js';
-import { analyzeWater, waterGridSeg } from '../../shared/waterkind.js';
-import { warm, P_AMBIENT } from './render/warmqueue.js';
+import { dryAt } from './realize/water-volumes.js';
+import { waterParams } from '../../shared/terrain-shape.js';
+import { analyzeWater, waterGridSeg } from '../../shared/water-kind.js';
+import { warm, asIf, P_AMBIENT } from './render/warm-queue.js';
+import { alsoReady } from './render/shader-prewarm.js';
 import { rippleField, tickRipples, clearRipples } from './realize/ripples.js';
 
 let current = null;
@@ -18,9 +19,8 @@ export function setWaveClock(fn) { clock = fn; }
 /** Wave time now, in seconds into the period — what the shader and the floating bodies both read. */
 export const waveTime = () => waveClock(clock());
 
-/** The world's water level, or null when it has none. */
 export const waterLevel = () => current?.level ?? null;
-/** The level water's look and extent, for the underwater optics (watervolumes.js), or null. */
+/** The level water's look and extent, for the underwater optics (water-volumes.js), or null. */
 export const levelWaterInfo = () => current ? { level: current.level, color: current.color, size: current.size } : null;
 /** Where the water's surface stands at (x, z) this instant — the level plus the same wave swimmers and floating
  *  bodies ride (shared/waves.js) — or null where there is no water (dry ground, no level). */
@@ -29,7 +29,6 @@ export function surfaceHeightAt(x, z) {
   return w ? current.level + surfaceOffset(w, x, z, waveTime()) : null;
 }
 
-/** Build (or replace, or remove) the water for terrain-verb args over the ground `heightAt`. */
 export function applyWater(args, heightAt) {
   if (current) {
     if (current.mesh) {
@@ -122,7 +121,9 @@ export function applyWater(args, heightAt) {
   const sZ = cos(pz.mul(1.1).add(t.mul(cyc(0.45)))).mul(0.018).add(cos(px.mul(1.9).add(t.mul(cyc(0.35)))).mul(0.01));
   const along = cos(ph1).mul(0.085).add(cos(ph2).mul(0.04)), across = cos(ph2).mul(0.05);
   const rX = F.x.mul(along).sub(F.y.mul(across)), rZ = F.y.mul(along).add(F.x.mul(across));
-  const rip = rippleField(px, pz);   // the rings bodies make in it (realize/ripples.js)
+  const rp = args?.water?.ripples;
+  const ripScale = rp === false ? 0 : rp && typeof rp === 'object' && Number.isFinite(rp.intensity) ? Math.max(0, Math.min(4, rp.intensity)) : 1;
+  const rip = rippleField(px, pz).mul(float(ripScale));   // the rings bodies make in it (realize/ripples.js)
   const nx = still.mul(sX).add(river.mul(rX.add(sX.mul(0.5)))).add(ocean.mul(S.x.mul(oSlope).negate().add(sX))).add(rip.x);
   const nz = still.mul(sZ).add(river.mul(rZ.add(sZ.mul(0.5)))).add(ocean.mul(S.y.mul(oSlope).negate().add(sZ))).add(rip.y);
   mat.normalNode = transformNormalToView(normalize(vec3(nx, float(1), nz)));
@@ -182,14 +183,13 @@ function dressUnderside(c) {
   warm('water underside', async () => {
     await new Promise((r) => requestAnimationFrame(r));
     if (current?.under !== under || under.material !== m) return;
-    const { visible, frustumCulled } = under; let compiled;
-    try { under.visible = true; under.frustumCulled = false; compiled = renderer.compileAsync(under, camera, scene); }
-    finally { under.visible = visible; under.frustumCulled = frustumCulled; }
-    await compiled.catch(() => {});
+    await asIf(under, { visible: true, frustumCulled: false }, () => renderer.compileAsync(under, camera, scene)).catch(() => {});
   }, { p: P_AMBIENT });
 }
 
-/** Show the sheet's underside while the eye is within a metre of the level or below it (watervolumes.js, every frame). */
+alsoReady(() => current?.under);
+
+/** Show the sheet's underside while the eye is within a metre of the level or below it (water-volumes.js, every frame). */
 export function showUnderside(eyeY) {
   if (!current?.under) return;
   if (current.underOf !== current.mesh.material.version) dressUnderside(current);
@@ -198,5 +198,5 @@ export function showUnderside(eyeY) {
 
 onWorldChange((ev) => { if (ev.type === 'reset') { applyWater(null); clearRipples(); } });
 
-/** What kind of water is at a point, for the HUD and probes (shared/waterkind.js sample). */
+/** What kind of water is at a point, for the HUD and probes (shared/water-kind.js sample). */
 export const waterAt = (x, z) => current?.analysis?.sample(x, z) ?? null;

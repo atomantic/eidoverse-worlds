@@ -1,9 +1,12 @@
 import { THREE, renderer, scene, camera } from '../core.js';
 import { CONFIG, bus, tee, report } from '../base.js';
-import { DrawBatches } from './draw_batches.js';
-import { warm, warmDepth, P_AMBIENT } from './warmqueue.js';
-import { gpuBegin, gpuEnd } from '../debug/gputime.js';
-import { quadMaterial } from '../xr/quadcolour.js';
+import { DrawBatches } from './draw-batches.js';
+import { warm, warmDepth, P_AMBIENT } from './warm-queue.js';
+import { gpuBegin, gpuEnd } from '../debug/gpu-time.js';
+import { quadMaterial } from '../xr/quad-colour.js';
+import { postPass, sceneDrawnWith } from './post.js';
+import { compileAsDrawn } from './shader-prewarm.js';
+import { drawMirrors } from './mirrors.js';
 
 const batches = new DrawBatches({ warm: async (mesh, live) => {
   let error;
@@ -37,16 +40,17 @@ export const renderCensus = { perFrame: 0, maxPerFrame: 0, foreign: null, frames
 let mainPassCam = null;
 if (typeof renderer.render === 'function') { const orig = renderer.render.bind(renderer);
   renderer.render = (sc, cam) => {
-    // a lost GPU (gpulost.js) draws nothing, by any pass: each render into a dead device throws and leaks a render context
+    // a lost GPU (gpu-lost.js) draws nothing, by any pass: each render into a dead device throws and leaks a render context
     if (globalThis.__gpuLost?.fired) return;
-    if (renderer.xr?.isPresenting) renderCensus.perFrame++;   // renderCensusTick runs only in XR: desktop renders would pile up
-    if (renderer.xr?.isPresenting && cam !== mainPassCam) {
-      const rt = renderer.getRenderTarget();
-      renderCensus.foreign = { cam: cam?.type, name: cam?.name || null, fov: cam?.fov ?? null, parent: !!cam?.parent, target: rt ? (rt.isXRRenderTarget ? 'xr' : 'rt') : 'canvas', xrEnabled: renderer.xr.enabled, t: +performance.now().toFixed(0) };
+    // What is drawn with a headset's cameras: three rewrites the eyes from the camera of any such pass. A lamp's shadow, a mirror or a sky
+    // bake turns them off round itself (renderAside), and a full-screen pass (vr-glow.js) draws through none. Ticked only in a session, so the desktop never piles up
+    if (renderer.xr?.isPresenting && renderer.xr.enabled && !sc?.isQuadMesh) {
+      renderCensus.perFrame++;
+      if (cam !== mainPassCam) { const rt = renderer.getRenderTarget(); renderCensus.foreign = { cam: cam?.type, name: cam?.name || null, fov: cam?.fov ?? null, parent: !!cam?.parent, target: rt ? (rt.isXRRenderTarget ? 'xr' : 'rt') : 'canvas', t: +performance.now().toFixed(0) }; }
     }
     return orig(sc, cam);
   }; }
-if (typeof renderer.compileAsync === 'function') { const origCompile = renderer.compileAsync.bind(renderer);
+if (typeof renderer.compileAsync === 'function') { const origCompile = compileAsDrawn(renderer.compileAsync.bind(renderer), () => sceneDrawnWith(renderer));
   renderer.compileAsync = (...args) => (globalThis.__gpuLost?.fired ? Promise.resolve() : origCompile(...args)); }
 export function renderCensusTick() { renderCensus.frames++; if (renderCensus.perFrame > renderCensus.maxPerFrame) renderCensus.maxPerFrame = renderCensus.perFrame; renderCensus.perFrame = 0; }
 export const renderCensusPeek = () => renderCensus.foreign;
@@ -88,9 +92,9 @@ export const xrCurtainOn = () => curtainOn;
 /** Render the world from another camera the way the main pass does (draw batches included): the desktop mirror. */
 export const renderWorldFrom = (cam) => batches.render(renderer, scene, cam);
 let healed = 0;
-let beforeWorld = null;
-/** One pass to run just before each frame of the world (the selection outline's mask), or null. */
-export const setBeforeWorld = (fn) => { beforeWorld = fn; };
+const beforeWorld = new Map();
+/** Register a pass to run just before each frame of the world (e.g. selection outline or perf-lens mask), or null to clear. */
+export const setBeforeWorld = (fn, key = 'select') => { if (fn) beforeWorld.set(key, fn); else beforeWorld.delete(key); };
 let worldHold = false;
 export function setWorldHold(on) { worldHold = !!on; }
 export function renderWorld() {
@@ -106,14 +110,15 @@ export function renderWorld() {
     const xc = renderer.xr.getCamera(); const e = xc.matrixWorld.elements; curtain.userData.shell.position.set(e[12], e[13], e[14]);
     { const t = curtain.userData.text; if (t) { const yaw = Math.atan2(e[8], e[10]); t.quaternion.setFromAxisAngle(_yAxis, yaw); t.position.set(e[12] - Math.sin(yaw) * 1.6, e[13], e[14] - Math.cos(yaw) * 1.6); } }
     { const d = Math.floor(performance.now() / 300) % 4; if (d !== curtain.userData.lastDots) { curtain.userData.lastDots = d; curtain.userData.paint?.(d); const t = curtain.userData.text; if (t?.material?.map) t.material.map.needsUpdate = true; } }
+    postPass(renderer, scene, camera);   // nothing drawn: a glowing world's passes get compiled while nobody sees a frame go missing (vr-glow.js)
     renderer.render(curtain, camera);
     return;
   }
-  try { beforeWorld?.(); } catch (e) { beforeWorld = null; report('before-world pass', e); }
+  for (const [k, fn] of beforeWorld) { try { fn(); } catch (e) { beforeWorld.delete(k); report('before-world pass', e); } }
   const before = { ...renderer.info.render };
   if (renderer.xr?.isPresenting) renderer.xr.updateCamera(camera);
   gpuBegin();
-  try { batches.render(renderer, scene, camera); } finally { gpuEnd(); }
+  try { drawMirrors(renderWorldFrom); batches.render(renderer, scene, camera, postPass(renderer, scene, camera)); } finally { gpuEnd(); }   // postPass: null = the plain pass (post.js)
   const after = renderer.info.render;
   lastRender = {
     drawCalls: after.drawCalls - before.drawCalls,

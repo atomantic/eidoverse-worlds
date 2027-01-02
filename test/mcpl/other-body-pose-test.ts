@@ -1,9 +1,9 @@
 // Posing someone else, and letting them go, on the OTHER body's path and from
 // each seat a request can come from: an agent's tools, and the browser
-// console's verbs (client/lib/debug/posecommands.js, EW.pose, EW.clearPose and
+// console's verbs (client/lib/debug/pose-commands.js, EW.pose, EW.clearPose and
 // EW.animate), here sending through an agent's socket instead of the
 // browser's. (An agent's pose is anim {joints, target}, its release anim {stop: true, target}.) The receiver is a headless body; a browser receiver
-// (client/lib/player/localbody.js) needs a browser. Also: a body knocked over while
+// (client/lib/player/local-body.js) needs a browser. Also: a body knocked over while
 // kneeling falls from its kneel.
 // Run: bun test/mcpl/other-body-pose-test.ts
 process.env.WORLD_TOKEN = "";
@@ -11,7 +11,7 @@ process.env.AGENT_BODY_ENGINE = "verlet";
 const { WorldAgent } = await import("../../mcpl/agent.ts");
 const { handleTool } = await import("../../mcpl/tools.ts");
 const { puppetPose } = await import("../../shared/humanoid.js");
-const { poseCommands } = await import("../../client/lib/debug/posecommands.js");
+const { poseCommands } = await import("../../client/lib/debug/pose-commands.js");
 const { scratchSequencer, mkCheck } = await import("../harness/harness.ts");
 const { tryUntil, pause } = await import("../gate/wait.ts");
 const { fixture } = await import("../fixtures/body-fixture.ts");
@@ -227,6 +227,35 @@ try {
   EW.animate({ dur: 1, tracks: { head: [{ t: 0, q: [0, 0, 0, 1] }] } }, { target: held.name, replace: true });
   check("a replacing animation that ends a held pose is told as a release", posedFirst
     && await holds(() => heard.includes("act: released your pose, with an animation")) && held.heldPose == null, heard.join(" | "));
+
+  // Saying no to someone lets go of what they put on this body at once, every way there is to say it, for whoever looks
+  // too; what this body set itself stays. (A browser body: client-check A1b.)
+  const her = held.actorIds.get(poser.name), onScreen = () => poser.people.get(held.name)?.pose?.pose ?? null;
+  for (const [how, no, yes] of [
+    ["closing the touch gate", { touch: false }, { touch: true }],
+    ["blocking them", { block: her }, { unlist: her }],
+    ["taking them off the allow list", { unlist: her }, { touch: true }],
+    ["hiding them", null, null],
+  ] as const) {
+    if (how.startsWith("taking")) { await held.request("consent", { allow: her }); await held.request("consent", { touch: false }); }
+    await tool(held, "anim", { joints: { head }, replace: true });
+    await tool(poser, "anim", { joints: arm, target: held.name });
+    const both = await holds(() => eq(held.heldPose, { head, ...arm }) && eq(Object.keys(onScreen() ?? {}), ["head", "leftUpperArm"]));
+    await held.request("consent", { space: 0.5 });   // a consent change that says no to nobody
+    const kept = eq(held.heldPose, { head, ...arm });
+    if (no) await held.request("consent", no); else held.setHidden(her!, "hide", true, poser.name);
+    check(`${how}: the pose they put on this body is gone with the answer, and its own stays`, both && kept && !!her && eq(held.heldPose, { head }), JSON.stringify({ both, kept, now: held.heldPose }));
+    check("...and everyone else sees it go", await holds(() => eq(Object.keys(onScreen() ?? {}), ["head"])), JSON.stringify(onScreen()));
+    if (!yes) held.setHidden(her!, "hide", false, poser.name);
+    await held.request("consent", yes ?? { space: 0.5 });   // answered, so the server has it before anything the poser sends next
+  }
+  held.setPose(null);
+  { const sent: any[] = [], ws = held.ws, send = ws.send.bind(ws); ws.send = (d: string) => { const m = JSON.parse(d); if (m.type === "anim") sent.push(m); return send(d); };
+    EW.animate({ dur: 1, loop: true, tracks: { head: [{ t: 0, q: [0, 0, 0, 1] }] } } as any, held.name);
+    const on = await holds(() => sent.length === 1);
+    await held.request("consent", { block: her });
+    check("...a looping animation they put on it stops too", on && sent.at(-1)?.stop === true, JSON.stringify(sent));
+    ws.send = send; await held.request("consent", { unlist: her }); }
 
   // Knocked over while kneeling: the fall starts from the kneel, as a
   // browser's does (its sim starts from the bones it draws). The ragdoll's

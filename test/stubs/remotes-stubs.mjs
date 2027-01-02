@@ -33,18 +33,18 @@ export const avatarMounts = new Map();
 export const vrmaShaLoaded = () => null;
 export const pendingMounts = new Map();
 export const mountTransform = () => null;
-// world.js's seat surface (presence seats): remotes.js sets a body's seat from its frames, and occupybody.js reads the
+// world.js's seat surface (presence seats): remotes.js sets a body's seat from its frames, and occupy-body.js reads the
 // thing's components, objects and parts. Empty here — the lifecycle under test is bodies, not seats
 export const seatCalls = [];   // remotes-lifecycle-test: a dropped body's seat is cleared (house review I15)
 export const setBodySeat = (id, seat) => { seatCalls.push([id, seat]); };
 export const comps = new Map();
 export const entityMeta = new Map();
-export const bagOf = (id) => comps.get(id) ?? null;
+export const componentMapOf = (id) => comps.get(id) ?? null;
 export function* bags() { yield* comps; }
 export const metaOf = (id) => entityMeta.get(id) ?? null;
 export const entities = new Map();
 export const findPart = () => null;
-/* world.js grew these in the sockets merge (10-14); occupybody.js imports seatSocket, so the shared stub must offer it (headless: no sockets) */
+/* world.js grew these in the sockets merge (10-14); occupy-body.js imports seatSocket, so the shared stub must offer it (headless: no sockets) */
 export const seatSocket = () => null;
 export const socketsOn = () => [];
 export const parentIdOf = () => null;
@@ -103,14 +103,14 @@ const fakeAvatar = () => {
   };
 };
 
-export const makeCapsuleAvatar = (id) => ({ id, isCapsule: true, root: { position: { set() {}, copy() {} } }, vrm: { scene: {}, humanoid: null }, actions: {}, setClip() {}, setPose() {}, playOnce() {}, update() {}, dispose() {}, hydrateClips() { return Promise.resolve(); } });   // the floor makeAvatar falls to (fixes PR); shaped like the real one's surface
-export const makeAvatar = (id, path) => {
-  avatarCalls.push({ id, path });
+export const makeCapsuleAvatar = (id) => ({ ...fakeAvatar(), id, isCapsule: true, actions: {}, hydrateClips() { return Promise.resolve(); } });   // the floor makeAvatar falls to, and a hidden person's figure
+export const makeAvatar = (id, path, { posture } = {}) => {
+  avatarCalls.push({ id, path, posture });
   if (!holdLoads) return Promise.resolve(fakeAvatar());
   return new Promise((resolve) => pendingLoads.push({ id, path, resolve: () => resolve(fakeAvatar()) }));
 };
 
-// xrbody.js (VR PR): remotes.js drives a remote's VR pose through these; no-ops here — the lifecycle under test is bodies, not arms
+// xr-body.js (VR PR): remotes.js drives a remote's VR pose through these; no-ops here — the lifecycle under test is bodies, not arms
 export const applyRemoteXR = () => {};
-export const xrHandWorld = () => null;   // occupybody.js asks where a tracked hand is (a socket's vr policy): never tracked here
+export const xrHandWorld = () => null;   // occupy-body.js asks where a tracked hand is (a socket's vr policy): never tracked here
 export const resetFingers = () => {};

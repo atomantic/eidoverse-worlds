@@ -2,17 +2,17 @@ import { plugin } from "bun";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import { poseChannels } from "../shared/humanoid.js";
-import { clampBodyScale } from "../shared/presencewire.js";
+import { clampBodyScale } from "../shared/presence-wire.js";
 import { isFiniteVec3 } from "../shared/protocol/is.js";
 import { CONTACT_POINTS, FAIL_CLOSED_BODY_BOUNDS, contactSeed, bodyProfileFromGltf, resolveContactAnchor, type BodyBounds, type ContactPoint } from "../shared/contact.js";
-import { bodyTagsFromGltf, advertisedReachNames } from "../shared/bodytags.js";
-import { solveTaggedChain } from "../shared/bodyreach.js";
-import { leafForceFor, DEFAULT_LEAF_FORCE } from "../shared/leafforce.js";
+import { bodyTagsFromGltf, advertisedReachNames } from "../shared/body-tags.js";
+import { solveTaggedChain, floatingLimb } from "../shared/body-reach.js";
+import { leafForceFor, DEFAULT_LEAF_FORCE } from "../shared/leaf-force.js";
 import { bodyFrame, fromBody } from "../shared/joints.js";
-import { colliderFor } from "../shared/bodyscale.js";
-import { NAV_NUDGE, type NavProbe } from "../shared/navgrid.js";
+import { colliderFor } from "../shared/body-scale.js";
+import { NAV_NUDGE, type NavProbe } from "../shared/nav-grid.js";
 import { findFreeSpot, colliderProbes } from "../shared/unstuck.js";
-import { gltfFor, ModelRefusal } from "./rigbones.ts";
+import { gltfFor, ModelRefusal } from "./rig-bones.ts";
 
 const HEADLESS_CORE = fileURLToPath(new URL("./headless-core.mjs", import.meta.url));
 const CLIENT_CORE = fileURLToPath(new URL("../client/lib/core.js", import.meta.url));
@@ -46,13 +46,13 @@ function loadSim(): Promise<typeof simMods> {
       const rig = await import("./rig.ts");
       const terrain = await import("../client/lib/terrain.js");
       const colliders = await import("../client/lib/colliders.js");
-      const reachbone = await import("../client/lib/avatar/reachbone.js");
+      const reachbone = await import("../client/lib/avatar/reach-bone.js");
       let Body: any = rag.Ragdoll;
       let engine = "verlet";
       const want = process.env.AGENT_BODY_ENGINE ?? "ammo";
       if (want === "ammo") {
         try {
-          const ammo = await import("../client/lib/ragdoll/ammodoll.js");
+          const ammo = await import("../client/lib/ragdoll/ammo-ragdoll.js");
           if (await (await import("../client/lib/ragdoll/ammo-load.js")).ensureAmmo()) { Body = ammo.AmmoRagdoll; engine = "ammo"; }
           else console.warn("[physics] ammo wasm did not open — falling back to verlet");
         } catch (e) {
@@ -79,7 +79,7 @@ export async function setHeightField(fn: ((x: number, z: number) => number) | nu
   m.terrain.setTerrain(fn ? { mesh: null, heightAt: fn } : null);
 }
 
-/** Hand the sim the world's water, so a body that falls in floats (ammodoll.js, via terrain.js's seam):
+/** Hand the sim the world's water, so a body that falls in floats (ammo-ragdoll.js, via terrain.js's seam):
  *  {level, sample(x, z), time()} — the agent's own water analysis and wave clock — or null. */
 export async function setWaterField(f: { level: number; sample: (x: number, z: number) => unknown; time: () => number } | null) {
   const m = await loadSim();
@@ -266,7 +266,7 @@ export function withoutColliders<T>(ids: Iterable<string>, fn: () => T): T {
   try { return fn(); } finally { for (const id of out) C.suspendCollider(id, false); }
 }
 
-/** The route planner's view of the world (navgrid.js): the feet's own surfaceUnder and resolveColliders. Null while
+/** The route planner's view of the world (nav-grid.js): the feet's own surfaceUnder and resolveColliders. Null while
  *  unloaded. */
 export function navProbe(heightAt: (x: number, z: number) => number): NavProbe | null {
   if (!simMods) { void loadSim(); return null; }
@@ -278,7 +278,7 @@ export function navProbe(heightAt: (x: number, z: number) => number): NavProbe |
       const ground = C.resolveColliders(v, heightAt, PLAN_R, WALKING.tall, true);
       const push = Math.hypot(v.x - x, v.z - z);
       v.set(x, y + WALKING.tall / 2, z);
-      C.resolveColliders(v, heightAt, PLAN_R, WALKING.tall, false);
+      C.resolveColliders(v, heightAt, PLAN_R, WALKING.tall, false, y + WALKING.tall);   // and no higher than the head: a box was looked at over the whole body above
       return { ground, push: Math.max(push, Math.hypot(v.x - x, v.z - z)) };
     },
   };
@@ -331,7 +331,6 @@ async function skeletonFor(httpBase: string, avatarPath: string): Promise<Record
   return P;
 }
 
-/** The skeleton in this glTF, or null for one with none. */
 async function skeletonOf(g: any, key: string): Promise<Record<string, any> | null> {
   const m = await loadSim();
   if (!m) return null;
@@ -395,7 +394,7 @@ export class HeadlessBody {
       : m.rig.makeAvatar(P, { vrm0: this.vrm0 });
   }
 
-  /** This body's water, read on every step it floats (ammodoll.js _water) — set by its agent, so a body
+  /** This body's water, read on every step it floats (ammo-ragdoll.js _water) — set by its agent, so a body
    *  floats on its own world's water whatever another agent in the process last handed setWaterField. */
   waterSource: (() => { level: number; sample: (x: number, z: number) => unknown; time: () => number } | null) | null = null;
 
@@ -434,6 +433,7 @@ export class HeadlessBody {
     rootY?: number;
     pins?: Array<{ j: string; at: number[] }>;
     sim?: { j: string[]; p: number[]; v: number[] } | null;
+    v?: number[] | null;   // the body's velocity as it goes down (a handover's `sim` has its own)
   }) {
     this.pose(opts.x, opts.z, opts.yaw, opts.pose ?? null);
     if (opts.rootY != null) {
@@ -452,6 +452,8 @@ export class HeadlessBody {
     // free the previous body first: a Bullet body owns a wasm world, and dropping the reference leaks it
     this.rd?.dispose?.();
     this.rd = new this.m.Body(this.av, lean, this.av.restBonePositions(), seed);
+    if (opts.v && !seed) this.rd.carry(new this.m.THREE.Vector3(opts.v[0], opts.v[1], opts.v[2]));
+    this.rootWas = this.av.root.position.toArray();
     if (this.rd) this.rd.waterSource = this.waterSource;
     for (const p of opts.pins ?? []) this.setPin(p.j, p.at);
     if (process.env.BODY_DEBUG && this.rd) {
@@ -471,7 +473,7 @@ export class HeadlessBody {
   }
 
   /** Aerodynamic forces on every body this step, so a limp fall flutters like a leaf: forces on the real ragdoll,
-   *  not a scripted path (shared/leafforce.js: normal drag plus a forward centre of pressure; the tumble emerges).
+   *  not a scripted path (shared/leaf-force.js: normal drag plus a forward centre of pressure; the tumble emerges).
    *  A no-op on the Verlet fallback. */
   applyLeaf(cfg: any, t: number) {
     const rd: any = this.rd;
@@ -519,16 +521,18 @@ export class HeadlessBody {
     return this._bv;
   }
 
-  private stepIn(dt: number): { pose: Record<string, number[]>; p: number[]; hipsY: number; done: boolean; settled: boolean; supported: boolean } | null {
+  private rootWas = [0, 0, 0];
+  private stepIn(dt: number): { pose: Record<string, number[]>; p: number[]; v: number[]; hipsY: number; done: boolean; settled: boolean; supported: boolean } | null {
     if (!this.rd) return null;
     this.rd.step(dt);
     const pose = this.rd.done ? this.rd.finalPose : this.rd.pose;
     if (!pose) return null;
     const r = this.av.root.position;
     const out = {
-      pose, p: [r.x, r.y, r.z], hipsY: Number(this.rd.p?.hips?.y),
+      pose, p: [r.x, r.y, r.z], v: r.toArray().map((n: number, i: number) => (n - this.rootWas[i]) / dt), hipsY: Number(this.rd.p?.hips?.y),
       done: !!this.rd.done, settled: !!this.rd.settled, supported: !!this.rd.supported,
     };
+    this.rootWas = out.p;
     if (this.rd.done && process.env.BODY_DEBUG) {
       let lo = Infinity, who = "";
       for (const [j, v] of Object.entries(this.rd.p ?? {})) {
@@ -695,6 +699,14 @@ export class ReachBody {
     return total;
   }
 
+  /** One limb at the CURRENT pose, as shared/reach-meet.js takes it, or null for one that can't go to a given place. */
+  limb(limb: string): any {
+    const ch = this.chain(limb);
+    if (ch) return this.solverView(() => this.m.reachbone.limbOf(ch));
+    const tag = this.bodyTags?.ok ? this.bodyTags.chains?.[limb] : null, joints = tag && this.taggedJoints(tag);
+    return joints ? floatingLimb(tag, joints.map((j) => this.av.root.localToWorld(new this.m.THREE.Vector3(...j.pos)).toArray())) : null;
+  }
+
   private taggedJoints(tagChain: any): { name: string; pos: number[] }[] | null {
     if (!tagChain || !this.anchorCtx) return null;
     const T = this.m.THREE;
@@ -718,11 +730,11 @@ export class ReachBody {
 
   /** Solve one limb toward a world target at the CURRENT pose. Returns plain
    *  data — the same verdict fields the browser's reachStatus reports. */
-  solve(limb: string, target: number[] | { pos: number[]; normal?: number[] }, opts: { palm?: boolean; apply?: boolean; history?: any; dt?: number } = {}) {
+  solve(limb: string, target: number[] | { pos: number[]; normal?: number[]; meet?: boolean }, opts: { palm?: boolean; apply?: boolean; history?: any; dt?: number } = {}) {
     return this.solverView(() => this.solveNormalized(limb, target, opts));
   }
 
-  private solveNormalized(limb: string, target: number[] | { pos: number[]; normal?: number[] }, opts: { palm?: boolean; apply?: boolean; history?: any; dt?: number }) {
+  private solveNormalized(limb: string, target: number[] | { pos: number[]; normal?: number[]; meet?: boolean }, opts: { palm?: boolean; apply?: boolean; history?: any; dt?: number }) {
     const ch = this.chain(limb);
     if (!ch) {
       // Non-humanoid / tagged `reach:<name>` chain via shared `solveTaggedChain` (Aim Chain FK or Stretchy/Floating Position IK)
@@ -752,7 +764,7 @@ export class ReachBody {
       const localNormal = Array.isArray(n) && n.length === 3
         ? new T.Vector3(n[0], n[1], n[2]).transformDirection(invRoot).toArray()
         : null;
-      const solved = solveTaggedChain(tagChain, joints, localTarget, { targetNormal: localNormal });
+      const solved = solveTaggedChain(tagChain, joints, localTarget, { targetNormal: localNormal, start: opts.history?.tagStart ?? null });
       if (!solved.ok) return { ok: false as const, why: String(solved.why) };
       const worldShoulder = this.av.root.localToWorld(new T.Vector3(...solved.shoulder)).toArray() as number[];
       const worldTip = this.av.root.localToWorld(new T.Vector3(...solved.tip)).toArray() as number[];
@@ -766,14 +778,14 @@ export class ReachBody {
         tip: worldTip,
         mode: solved.mode,
         stretched: solved.stretched,
-        history: {},
+        history: solved.floating ? {} : { tagStart: solved.joints.map((sj: any) => sj.q) },
       };
     }
     const tw = Array.isArray(target) ? target : target.pos;
     const n = !Array.isArray(target) && opts.palm !== false ? target.normal : null;
     const palm = Array.isArray(n) && n.length === 3 ? { dir: [-n[0], -n[1], -n[2]] } : null;
     const out = this.m.reachbone.solveChain(ch, this.av, tw, opts.history?.elbowOffset ?? null,
-      { palm, ...opts.history, dt: opts.dt });
+      { palm, ...opts.history, dt: opts.dt, meet: !Array.isArray(target) && target.meet === true });
     if (!out.ok) return { ok: false as const, why: String(out.why) };
     if (opts.apply) {
       ch.nodes.upper.quaternion.fromArray(out.upper);

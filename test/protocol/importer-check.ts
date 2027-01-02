@@ -18,7 +18,7 @@
 //   IM-I7   lines of the old log that don't parse are counted, in the report and in the result
 //   IM-I15  a deferred feature removed on the old server (comp null, or the thing removed) no longer refuses
 //   IM-C1/2 main #248's collision toggle → collider.enabled; its climb routes → climb children (the rest imported, listed)
-//   IM-E1   main #248's environment → @world.spawn/bounds/sky.gradient/terrain (flat at the floor) + sun and particles things; the rest imported, listed
+//   IM-E1   main #248's environment → @world.spawn/bounds/sky.color/terrain (flat at the floor) + sun and particles things; the rest imported, listed
 //   IM-E2   a floor where the world already has a terrain: the terrain kept, the floor listed as the conflict
 //   IM-E3   (#248) a floor below @world.bounds.min.y lowers it to 2 m under the floor, listed under mapped
 //   IM-E5   two environments: only main's first (localeCompare id order) is drawn; the other rides imported, listed
@@ -57,10 +57,10 @@ const W1 = await import("../../tools/import-v1/world.ts");
 const TV1 = await import("../../tools/import-v1/translate-v1.js");
 const { readLog, fold } = await import("../../shared/protocol/fold.js");
 const { custodyAt } = await import("../../server/custody.ts");
-const { custodyFileIn } = await import("../../server/keyfiles.ts");
+const { custodyFileIn } = await import("../../server/key-files.ts");
 const { isMinted, directoryFor } = await import("../../server/directory.ts");
 const { bindIdentity } = await import("../../tools/operator/operator-bind.ts");
-const { HN_ISS } = await import("../../server/auth.ts");
+const { IDENTITY_ISSUER } = await import("../../server/auth.ts");
 const { emptyState: v1Empty, foldEntry: v1Fold } = await import("../../tools/import-v1/fold.js");
 const FEAT = await import("../../shared/protocol/features.js");
 
@@ -181,7 +181,7 @@ row("IM-I5", () => {
   const w = oldWorld([BASIC[0], { actor: "world", verb: "grant", args: { id: "Moth", role: "builder", sub: "agent:moth@home.test" } },
     { actor: "Moth", verb: "spawn", args: { id: "m", lib: "m.glb", pos: [0, 0, 0] } }]);
   const r = W1.translateV1World(w.src, w.dest); const subs = Object.values<any>(r.planned).flatMap((e) => e.subs);
-  ok(r.identities === 1 && JSON.stringify(subs) === JSON.stringify([`aid1:${HN_ISS}:agent:moth@home.test`]),
+  ok(r.identities === 1 && JSON.stringify(subs) === JSON.stringify([`aid1:${IDENTITY_ISSUER}:agent:moth@home.test`]),
     "IM-I5 a v1 agent's home-node sub is filed as the account a live join from this host's home node wears (aid1:<iss>:<sub>)", subs);
 });
 
@@ -334,19 +334,18 @@ row("IM-E1", () => {
     { actor: "Ann", verb: "spawn", args: { id: "zz", lib: "t.glb", pos: [0, 0, 0] } }, { actor: "Ann", verb: "comp", args: { id: "zz", type: "environment", data: { spawn: [1, 2, 3] } } }]);
   const r = TV1.translate(L), T = r.final.translated, W = T["@world"];
   const floorKid = T[TV1.envChildId("land", "floor")], sun = T[TV1.envChildId("land", "sun")], fx = T[TV1.envChildId("land", "particles")], sp2 = T[TV1.envChildId("zz", "spawn")];
-  const lin = (h: number) => [16, 8, 0].map((k) => { const x = ((h >> k) & 255) / 255; return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; });
   const near = (a: number[], b: number[]) => a?.length === b.length && a.every((x, i) => Math.abs(x - b[i]) < 1e-5);
   const toward = sun ? (() => { const [x, y, z, w] = sun.transform.q; return [2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y)]; })() : [];
   const d = Math.hypot(0.4, 0.8, 0.2);
   ok(r.stats.divergences === 0 && JSON.stringify(W.spawn) === JSON.stringify({ pos: [-29, -25, 89] }) && JSON.stringify(W.bounds) === JSON.stringify({ min: [-800, -262, -800], max: [800, 100, 800] })
-    && near(W.sky?.gradient?.top, lin(0x338ac1)) && near(W.sky?.gradient?.horizon, lin(0xbedce6)) && W.sky.gradient.bottom === undefined
+    && JSON.stringify(W.sky?.color) === JSON.stringify({ stops: [{ at: 0, color: 0xbedce6 }, { at: 1, color: 0x338ac1 }], blend: "linear", space: "linear" }) && W.sky.gradient === undefined
     && JSON.stringify(W.terrain) === JSON.stringify({ kind: "flat", height: -260 }) && floorKid === undefined && !Object.values(T).some((c: any) => c?.label === "floor")
     && sun?.light?.kind === "directional" && sun.light.color === 0xfff4df && sun.light.intensity === 3 && near(toward, [0.4 / d, 0.8 / d, 0.2 / d])
     && fx?.parent?.to === "land" && /^sha256:/.test(fx.particles?.effect) && fx.particles.params === undefined && r.effects.get(fx.particles.effect)?.emitters?.[0]?.spawn?.amount === 1400 && r.effects.get(fx.particles.effect).emitters[0].shape.extents[0] === 16 && r.effects.get(fx.particles.effect).emitters[0].color.base === 0xaec8b4
     && sp2 === undefined && JSON.stringify(T.zz["imported:environment"]) === JSON.stringify({ spawn: [1, 2, 3] }) && !("environment" in T.land) && !Object.keys(T.land).some((k) => /^[^:]*\/environment/.test(k))
     && JSON.stringify(T.land["imported:environment"]) === JSON.stringify({ sky: { ambient: 1.5 }, fogDensity: 0.2 })
     && JSON.stringify(r.stats.unmapped?.find((u: any) => u.component === "environment")?.fields) === JSON.stringify(["sky.ambient", "fogDensity"]),
-    "IM-E1 environment: spawn → @world.spawn (a second environment, which main never read, rides imported: IM-E5), bounds → @world.bounds (its min.y under the floor: IM-E3), floor → @world.terrain {kind: 'flat', height: floor} (no floor thing), sky → @world.sky.gradient (linear) + a directional sun thing (main's defaults), particles → a child naming a derived dust document (main's range and colour; all 1,400 motes, within the effect limit since @38); ambient and unknown keys ride imported:environment, each listed in the report",
+    "IM-E1 environment: spawn → @world.spawn (a second environment, which main never read, rides imported: IM-E5), bounds → @world.bounds (its min.y under the floor: IM-E3), floor → @world.terrain {kind: 'flat', height: floor} (no floor thing), sky → @world.sky.color (two stops) + a directional sun thing (main's defaults), particles → a child naming a derived dust document (main's range and colour; all 1,400 motes, within the effect limit since @38); ambient and unknown keys ride imported:environment, each listed in the report",
     { W: { spawn: W.spawn, bounds: W.bounds, sky: W.sky, terrain: W.terrain }, floorKid, sun, fx, sp2, land: T.land, unmapped: r.stats.unmapped });
 });
 row("IM-E2", () => {
@@ -372,7 +371,7 @@ row("IM-E5", () => {   // review full-260 L29: main drew only environmentSetting
     { actor: "Ann", verb: "spawn", args: { id: "a-sky", lib: "t.glb", pos: [0, 0, 0] } }, { actor: "Ann", verb: "comp", args: { id: "a-sky", type: "environment", data: { sky: { zenith: "#0000ff" } } } }]);
   const r = TV1.translate(L), T = r.final.translated, W = T["@world"], suns = Object.values<any>(T).filter((c) => c?.light?.kind === "directional");
   const first = TV1.enc("a-sky"), second = TV1.enc("B-sea");
-  ok(r.stats.divergences === 0 && suns.length === 1 && T[TV1.envChildId(first, "sun")] && W.sky?.gradient?.top?.[2] > 0.9 && W.sky.gradient.top[0] < 0.1 && W.terrain === undefined
+  ok(r.stats.divergences === 0 && suns.length === 1 && T[TV1.envChildId(first, "sun")] && (W.sky?.color?.stops?.[1]?.color & 255) > 240 && W.sky.color.stops[1].color >> 16 < 90 && W.terrain === undefined
     && JSON.stringify(T[second]["imported:environment"]) === JSON.stringify({ sky: { zenith: "#ff0000", sunIntensity: 9 }, floor: -5 }) && r.stats.unmapped?.some((u: any) => u.component === "environment" && /main drew only the first/.test(u.fields?.join(" "))),
     "IM-E5 two environments: only the first by id in main's order (a-sky before B-sea in localeCompare, after it in code units) is drawn — its sky and its one sun; the other rides whole as imported:environment, listed", { suns: suns.length, sky: W.sky, terrain: W.terrain, second: T[second], unmapped: r.stats.unmapped });
 });
@@ -386,7 +385,7 @@ row("IM-W4", () => {
   ok(o.open === TV1.waterChildId("tank") && o.room === null && o.unturned === TV1.waterChildId("tank") && o.above === null, "IM-W4 the translated world's medium (shared/zone.js mediumOf): open water wet, the air box dry where its thing's yaw puts it, above the surface dry", o);
 });
 row("IM-W5", () => {
-  // main sized both by its host's scale (client/lib/realize/watervolumes.js at ccd5c53fa: size × |matrixWorld scale|; an air box through the inverse matrixWorld)
+  // main sized both by its host's scale (client/lib/realize/water-volumes.js at ccd5c53fa: size × |matrixWorld scale|; an air box through the inverse matrixWorld)
   const L = seqd([BASIC[0], { actor: "Ann", verb: "spawn", args: { id: "big", lib: "b.glb", pos: [0, -10, 0], scale: 2 } },
     { actor: "Ann", verb: "comp", args: { id: "big", type: "water", data: { center: [1, 0, 0], size: [10, 2, 4] } } }, { actor: "Ann", verb: "comp", args: { id: "big", type: "air", data: { boxes: [{ center: [0, 0, 1], size: [1, 1, 1] }] } } }]);
   const r = TV1.translate(L), T = r.final.translated, st = { entities: Object.fromEntries(Object.entries(T).map(([id, c]) => [id, { c }])) }, z = ZN.zonesOf(st);
@@ -396,7 +395,7 @@ row("IM-W5", () => {
     "IM-W5 a scaled host's water and air boxes are main's size in metres: the host keeps its scale, its children's zones are read through it (main: size × the host's scale), no correction needed", o);
 });
 
-row("IM-W6", () => {   // main's water box stayed world-axis-aligned on a turned host (watervolumes.js: q discarded)
+row("IM-W6", () => {   // main's water box stayed world-axis-aligned on a turned host (water-volumes.js: q discarded)
   const L = seqd([BASIC[0], { actor: "Ann", verb: "spawn", args: { id: "barge", lib: "b.glb", pos: [0, -10, 0], yaw: Math.PI / 2 } },
     { actor: "Ann", verb: "comp", args: { id: "barge", type: "water", data: { center: [0, 0, 0], size: [20, 2, 4] } } }]);
   const T = TV1.translate(L).final.translated, st = { entities: Object.fromEntries(Object.entries(T).map(([id, c]) => [id, { c }])) }, z = ZN.zonesOf(st);

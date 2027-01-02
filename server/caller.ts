@@ -1,9 +1,9 @@
-// server/caller.ts — the ONE "who is this caller?" module for both the world server (HTTP + WS) and the MCPL door.
+// server/caller.ts — the ONE "who is this caller?" module for both the world server (HTTP + WS) and the MCPL server.
 // Pure: zero imports from server/config.ts or server/auth.ts, so mcpl/net-server.ts and unit tests import it without
 // creating WORLDS_DIR/OPT_DIR or loading .sessions.json.
 import { verifyToken, aid1Slug, type Aid1Payload } from "./aid1.ts";
 
-export type HnSession = {
+export type IdentitySession = {
   sub: string;
   name: string;
   scopes: string[];
@@ -53,7 +53,7 @@ export type Aid1Config = {
 };
 
 export type CallerStore<TMcpl = unknown> = {
-  sessions?: Map<string, HnSession>;
+  sessions?: Map<string, IdentitySession>;
   agentTokens?: () => AgentTokenIndex;
   lookupMcplToken?: (tok: string) => TMcpl | undefined;
   aid1?: Aid1Config;
@@ -86,10 +86,8 @@ export type ResolvedCaller<TMcpl = unknown> = {
   /** Credential display name or enrolled agent id / aid1 slug, or null. */
   name: string | null;
   /** Live session object (resolve again after any await; never cache across awaits). */
-  session: HnSession | null;
-  /** Session id when a session matched. */
+  session: IdentitySession | null;
   sid: string | null;
-  /** Verified aid1 identity when aid1 matched. */
   aid1: { slug: string; payload: Aid1Payload } | null;
   /** Enrolled agent id from tokens.json when matched directly. */
   enrolledAgent: string | null;
@@ -97,15 +95,12 @@ export type ResolvedCaller<TMcpl = unknown> = {
   mcplAuth?: TMcpl;
   /** True when the supplied token matches store.joinToken (even when allowJoinToken is false or it is also enrolled as an agent). */
   isJoinToken: boolean;
-  /** True when the supplied token is authorized as the door key (`allowJoinToken && isJoinToken`). */
+  /** True when the supplied token is authorized as the join token (`allowJoinToken && isJoinToken`). */
   key: boolean;
-  /** True when the supplied token matches store.rendererToken. */
   renderer: boolean;
   /** Every currently valid principal id on this input, in precedence order. */
   ids: string[];
-  /** True when `req` carried an `Authorization: Bearer` header. */
   hasBearer: boolean;
-  /** Extracted raw token string (or ""). */
   rawToken: string;
   /** Human-readable refusal when a credential token was supplied and rejected. */
   refused?: string;
@@ -118,7 +113,7 @@ function resolveLiveSession(
   store: CallerStore,
   policy: CallerPolicy,
   now: number,
-): { sid: string; session: HnSession } | null {
+): { sid: string; session: IdentitySession } | null {
   if (!policy.allowSession || !store.sessions) return null;
   let sid: string | null = null;
   if (input.sid !== undefined) {

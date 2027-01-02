@@ -19,7 +19,7 @@ const SPY = fileURLToPath(new URL("../stubs/unknown-comp-report-spy.mjs", import
 plugin({
   name: "compose-stub",
   setup(b) {
-    for (const f of ["^\\.\\./(core|assets|colliders|(render/)?lightrig|(render/)?lightgizmo|world|(render/)?materials)\\.js$"]) stubResolve(b, new RegExp(f), () => ({ path: STUB }));
+    for (const f of ["^\\.\\./(core|assets|colliders|(render/)?light-rig|(render/)?light-gizmo|world|(render/)?materials)\\.js$"]) stubResolve(b, new RegExp(f), () => ({ path: STUB }));
     stubResolve(b, /^\.\.\/base\.js$/, (args) => (args.importer.replace(/\\/g, "/").endsWith("realize/models.js") ? { path: SPY } : undefined));
   },
 });
@@ -51,17 +51,20 @@ const view0: any = { entities: {
   meshbulb: { pos: [12, 0, 0], mesh: { shape: "sphere", size: [1, 1, 1] }, light: { intensity: 3 } },
 } };
 M.initModelsRealizer();
+(await import("../../client/lib/base.js")).bus.emit("build-mode", true);   // a light's ball is there only while building: "no gizmo" below means the thing draws
 S.hydrate(structuredClone(view0));
 await settle();
 const mixed = stub.entities.get("mixed"), mb = stub.entities.get("meshbulb");
 check("model + mesh + light + socket on one thing: the model loads, the mesh is drawn on it, it is a socket, and the light rides it",
   !!mixed?.userData?.lib && part(mixed)?.userData.meshShape === "box" && mixed.userData.socket === true && rq("mixed")?.obj === mixed && rq("mixed").intensity === 4 && mixed.userData.empty === false,
   { lib: mixed?.userData?.lib, part: part(mixed)?.userData, socket: mixed?.userData?.socket, light: !!rq("mixed") });
-check("…it draws, so it wears no light gizmo and holds a caster slot (riding its host, it collides as the host)", !gizmo(mixed) && stub.casters.has("mixed") && !stub.colliders.has("mixed"),
+check("…it draws, so it wears no light gizmo, holds a caster slot, and keeps its own collider", !gizmo(mixed) && stub.casters.has("mixed") && stub.colliders.has("mixed"),
   stub.colliderLog.filter((e: any) => e[1] === "mixed"));
 check("a mesh beside a light (no model): a frame drawing its mesh, lit, with a collider and no gizmo",
   !!mb && mb.isGroup && part(mb)?.userData.meshShape === "sphere" && mb.userData.empty === false && rq("meshbulb")?.obj === mb && stub.colliders.has("meshbulb") && !gizmo(mb),
   { part: part(mb)?.userData, empty: mb?.userData?.empty, collider: stub.colliders.has("meshbulb") });
+{ const g = part(mb)?.geometry?.parameters;
+  check("…a sphere is Godot's SphereMesh: 64 radial segments, 32 rings (at 32 × 16 a metal ball's silhouette glittered)", g?.widthSegments === 64 && g?.heightSegments === 32, g); }
 { const v = structuredClone(view0); v.entities.meshbulb.mesh = { shape: "box", size: [2, 1, 2] }; S.applyView(v); }
 check("…a reshaped mesh is reshaped in place (the same frame and the same part)", stub.entities.get("meshbulb") === mb && part(mb)?.userData.meshShape === "box" && part(mb)?.userData.meshSize?.[0] === 2, part(mb)?.userData);
 { const v = structuredClone(view0); delete v.entities.meshbulb.mesh; S.applyView(v); }
@@ -74,8 +77,8 @@ check("the realizer reported nothing", spy.reports.length === 0, spy.reports);
 
 console.log("\nthe door, capacity, delete and a late join agree (a scratch world behind the real authority)");
 {
-  const { scratchWorld } = await import("../harness/scratchworld.ts");
-  const { openWorld } = await import("../harness/filehost.ts");
+  const { scratchWorld } = await import("../harness/scratch-world.ts");
+  const { openWorld } = await import("../harness/file-host.ts");
   const { viewState } = await import("../../shared/protocol/view.js");
   const { SOCKETS_PER_HOST } = await import("../../shared/protocol/authority/sockets.js");
   S.reset();

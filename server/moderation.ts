@@ -1,9 +1,9 @@
 import { existsSync, readFileSync } from "node:fs";
-import { writePrivate } from "./fsutil.ts";
+import { writePrivate } from "./fs-util.ts";
 import { join } from "node:path";
 import { WORLDS_DIR } from "./config.ts";
 import { ACCOUNT_SHAPE } from "./directory.ts";
-import { mainKnowledge, type Known } from "./mainknew.ts";
+import { oldAccountsByName, type Known } from "./old-known-accounts.ts";
 type Any = any;
 
 export type BanRec = { by: string; ts: number; reason?: string; name?: string; account?: string; addr?: string; until?: number; world?: string; legacySub?: boolean; boundFrom?: string };
@@ -16,11 +16,11 @@ export const pendingBans: Record<string, BanRec & { why: string }> = {};
 export const BOUND_BY_NAME = "the name was typed, so a guest who wore it may have been someone else; server-unban <the name> lifts it";
 const PENDING_WORDS = "pre-account ban: bind to a person (server-ban <the name> binds whoever wears it here) or lift (server-unban <the name>)";
 const unreadable = new Set<string>();
-/** The ban or sanction files that couldn't be read at boot: while any is, the door is locked (access.ts entryFor): owners,
+/** The ban or sanction files that couldn't be read at boot: while any is, the server is locked (access.ts entryFor): owners,
  *  operators and role holders get in, everyone else is refused. */
-export const doorLocked = (): boolean => unreadable.size > 0;
+export const serverLocked = (): boolean => unreadable.size > 0;
 export const LOCKED_WHY = "this server can't read its ban list right now, so only its owner, operators and role holders can join until it's fixed";
-/** One line for the boot log and the operator's list while the door is locked, else null. */
+/** One line for the boot log and the operator's list while the server is locked, else null. */
 export const lockedLine = (): string | null => unreadable.size ? `LOCKED: ${LOCKED_WHY} (${[...unreadable].join(", ")}; fix or move aside and restart)` : null;
 const keptAside = (f: string, what: string) => { if (!unreadable.has(f)) return null; const why = `${f} couldn't be read at boot and is kept as it was; fix or move it aside and restart`; console.log(`[mod] ${what} not saved: ${why}`); return why; };
 /** The words a reply and the moderated line carry when a sanction's file wasn't written: it holds in memory only
@@ -37,7 +37,7 @@ export function saveServerBans(): string | null {
 /** The ban list as stored, made current. A record from before accounts carried the principal's bare `sub`: a signed-in
  *  person's account is that sub still, but an aid1 agent's is now `aid1:<iss>:<sub>`, so such a record is kept with
  *  `legacySub` and matches the aid1 account whose sub it names. A name-keyed record with neither is
- *  bound to the one account main recorded for that name (`known`: mainknew.ts); one
+ *  bound to the one account main recorded for that name (`known`: old-known-accounts.ts); one
  *  main's records bind to no one account is never enforced (it would hit namesakes): kept in `pending`, listed. */
 export function restoreBans(raw: Record<string, BanRec>, refused: Record<string, BanRec> = {}, { known = () => null, pending = {} }: { known?: (name: string) => Known | null; pending?: Record<string, BanRec & { why: string }> } = {}): Record<string, BanRec> {
   const out: Record<string, BanRec> = {}; const dropped: string[] = [], bound: string[] = [];
@@ -64,7 +64,7 @@ try {
     const raw = JSON.parse(readFileSync(BANS_FILE, "utf8")) as Record<string, BanRec>;
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("not an object of ban records");
     const nameOnly = Object.values(raw ?? {}).some((b) => b && !b.account && !b.addr && !(b as any).sub);
-    Object.assign(serverBans, restoreBans(raw, refusedBans, { pending: pendingBans, ...(nameOnly ? { known: mainKnowledge(WORLDS_DIR) } : {}) }));
+    Object.assign(serverBans, restoreBans(raw, refusedBans, { pending: pendingBans, ...(nameOnly ? { known: oldAccountsByName(WORLDS_DIR) } : {}) }));
     if (Object.entries(serverBans).some(([k, b]) => b.boundFrom && !(k in raw))) saveServerBans();
     if (Object.keys(serverBans).length) console.log(`[mod] ${Object.keys(serverBans).length} server ban(s) loaded`);
   }
@@ -89,7 +89,7 @@ function banHoldsAgainst(b: BanRec, account: string | null | undefined): boolean
   return b.account === account || (!!b.legacySub && account.startsWith("aid1:") && account.endsWith(`:${b.account}`));
 }
 /** The keys of the server bans an unban of `id` lifts: the one filed under it, any filed under that name, and any that
- *  holds against one of `accounts` (the account `id` names, or those wearing that name), by the rule a door checks. */
+ *  holds against one of `accounts` (the account `id` names, or those wearing that name), by the rule access control checks. */
 export function bansLiftedBy(map: Record<string, BanRec>, id: string, accounts: Iterable<string>, fold: (s: string) => string): string[] {
   const accts = [...accounts];
   return Object.entries(map).filter(([k, b]) => k === id.toLowerCase() || (b.name && fold(b.name) === fold(id)) || accts.some((a) => banHoldsAgainst(b, a)) || (b as any).sub === id).map(([k]) => k);

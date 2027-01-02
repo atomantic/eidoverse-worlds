@@ -10,7 +10,7 @@
 // The GET-route contract (JSON, no-store, asking never founds) is version-route-test's loop over every route.
 import { join } from "node:path";
 import { mkdirSync, writeFileSync, appendFileSync, readFileSync, readdirSync, renameSync, cpSync, existsSync } from "node:fs";
-import { mkCheck, scratchSequencer, foundWorlds } from "../harness/harness.ts";
+import { mkCheck, scratchSequencer, createTestWorlds } from "../harness/harness.ts";
 import { tryUntil, pause } from "../gate/wait.ts";
 import { helloOf } from "../../shared/protocol/hello.js";
 
@@ -27,14 +27,14 @@ const seq = await scratchSequencer("worlds-route", { serverEnv: { SKIP_OPT_SWEEP
     writeFileSync(join(worldsDir, "oldv1", "log.jsonl"), JSON.stringify({ seq: 0, ts: 0, actor: "world", verb: "genesis", args: { v: 2, dialect: "eidoverse-log" } }) + "\n");
     mkdirSync(join(worldsDir, ".clientlogs"), { recursive: true });
     // an existing world starting with '_' (and a unique uppercase world): both still served and joinable
-    foundWorlds(worldsDir, ["under-tmp"]);
+    createTestWorlds(worldsDir, ["under-tmp"]);
     renameSync(join(worldsDir, "under-tmp"), join(worldsDir, "_old"));
-    foundWorlds(worldsDir, ["sunflower-tmp"]);
+    createTestWorlds(worldsDir, ["sunflower-tmp"]);
     renameSync(join(worldsDir, "sunflower-tmp"), join(worldsDir, "SunFlower-1"));
     // detect case-sensitivity BEFORE seeding the Linux collision pair so macOS/Windows don't get an extra served world
     caseSensitive = !existsSync(join(worldsDir, "sunflower-1"));
     if (caseSensitive) {
-      foundWorlds(worldsDir, ["lampfall"]);
+      createTestWorlds(worldsDir, ["lampfall"]);
       appendFileSync(join(worldsDir, "lampfall", "world.jsonl"), JSON.stringify({ kind: "change", op: "set", body: { id: "lamp", comp: "script:glow", value: {} } }) + "\n");
       cpSync(join(worldsDir, "lampfall"), join(worldsDir, "Lampfall"), { recursive: true });
     }
@@ -97,14 +97,15 @@ console.log("\n— B. presence —");
       bootLog.split("\n").filter((l) => /Lampfall|lampfall/.test(l)).join(" | "));
   }
   const bot = await joinBody(port, "annex", "bot", { declares: "agent" });
+  const wren = await joinBody(port, "annex", "wren", { declares: "ai" });
   const ghost = await joinBody(port, "commons", "ghost", { spectate: true });
-  await tryUntil("the three joins show in /worlds", async () => byName((await fetchWorlds(port)).rows).annex?.people.length === 2, { ms: 5000 });
+  await tryUntil("the four joins show in /worlds", async () => byName((await fetchWorlds(port)).rows).annex?.people.length === 3, { ms: 5000 });
   const m = byName((await fetchWorlds(port)).rows);
   check("annex now loaded", m.annex?.loaded === true, JSON.stringify(m.annex));
   check("a participant who declared nothing lists under people, untagged", m.annex?.people.some((p) => p.id === "alice" && !("declares" in p)), JSON.stringify(m.annex));
-  check("a participant who declared agent lists in the SAME people list, tagged with the word (R 10-17: one list), and in main's agents (decision table row 21)", m.annex?.people.some((p) => p.id === "bot" && p.declares === "agent") && JSON.stringify(m.annex?.agents) === '["bot"]' && m.annex?.people.length === 2, JSON.stringify(m.annex));
+  check("those who declared agent or ai list in the SAME people list, tagged with the word as sent (R 10-17: one list), and both in main's agents (decision table row 21)", m.annex?.people.some((p) => p.id === "bot" && p.declares === "agent") && m.annex?.people.some((p) => p.id === "wren" && p.declares === "ai") && JSON.stringify((m.annex?.agents as string[]).toSorted()) === '["bot","wren"]' && m.annex?.people.length === 3, JSON.stringify(m.annex));
   check("a spectator appears as nothing", m.commons?.people.length === 0, JSON.stringify(m.commons));
-  alice.close(); bot.close(); ghost.close();
+  alice.close(); bot.close(); wren.close(); ghost.close();
   await tryUntil("the leaves empty the row", async () => byName((await fetchWorlds(port)).rows).annex?.people.length === 0, { ms: 5000 });
   const after = byName((await fetchWorlds(port)).rows);
   check("leaving empties the row (still loaded)", after.annex?.loaded === true && after.annex?.people.length === 0, JSON.stringify(after.annex));

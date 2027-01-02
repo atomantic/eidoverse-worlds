@@ -6,15 +6,15 @@
 // ownIn); one with a record is two people's history, an alias merge, and is refused. Poses are not records: the
 // released identity's pose is dropped from every world. Review runs under an ordinary writer registration; apply
 // runs under the root's maintenance lease (no sequencer), re-checks everything and needs review's exact approval.
-import { WORLD_CLI_RE } from "../../shared/worldname.js";
+import { WORLD_CLI_RE } from "../../shared/world-name.js";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { custodyAt, modLogAt } from "../../server/custody.ts";
 import { directoryFor, foldName, isMinted, accountTag, nameTagKey, type Entry } from "../../server/directory.ts";
-import { directoryFileIn, custodyFileIn } from "../../server/keyfiles.ts";
+import { directoryFileIn, custodyFileIn } from "../../server/key-files.ts";
 import { replaceDurable } from "../../server/durable.ts";
-import { isWorldDir } from "../../server/livehost.ts";
+import { isWorldDir } from "../../server/live-host.ts";
 import { readLog, fold } from "../../shared/protocol/fold.js";
 import { isOwner } from "../../shared/protocol/roles.js";
 import { effectiveIn, isBanned } from "../../shared/protocol/authority.js";

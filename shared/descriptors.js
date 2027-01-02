@@ -1,5 +1,5 @@
 import { rateOf } from './protocol/names.js';
-import { COMPONENTS, materialize } from './protocol/componentspec.js';
+import { COMPONENTS, materialize } from './protocol/component-spec.js';
 import { AXES } from './axes.js';
 
 export { AXES };
@@ -48,12 +48,23 @@ const MOTION_EDITOR = { axis: { wire: AXIS, ui: { t: 'enum', def: false, own: tr
 const CARDS = {
   Transform: { key: 'transform', hand: true, show: ['pos', 'q', 'scale'], editor: { scale: { wire: UNIFORM } } },
   Pivot: { key: 'pivot', extra: ['x', 'y', 'z'] },
-  Collider: { key: 'collider', editor: { shape: { ui: { t: 'enum', def: false } } } },
+  Collider: { key: 'collider', editor: { shape: { ui: { t: 'enum', def: false } }, layer: { ui: { t: 'text', def: false } }, mask: { ui: { t: 'text', def: false } } } },
+  Zone: { key: 'zone', show: ['shape', 'radius', 'height', 'blend', 'weight', 'priority', 'global'], extra: ['size.x', 'size.y', 'size.z'], writeDp: 3,
+    editor: { shape: { ui: { t: 'enum', def: false } }, radius: { ui: { t: 'num', step: 0.1, dp: 2, def: false } }, height: { ui: { t: 'num', step: 0.1, dp: 2, def: false } },
+      blend: { ui: { t: 'num', step: 0.1, dp: 2, absent: 0, def: false } }, weight: { ui: { t: 'num', step: 0.05, dp: 2, absent: 1, def: false } },
+      priority: { ui: { t: 'num', step: 1, dp: 0, absent: 0, def: false } }, global: { ui: { t: 'check' } } } },
+  GiVolume: { key: 'gi-volume', show: ['spacing', 'energy', 'bounces'], writeDp: 3,
+    editor: { spacing: { ui: { t: 'num', step: 0.25, dp: 2, absent: 1.5, def: false } }, energy: { ui: { t: 'num', step: 0.1, dp: 2, absent: 1, def: false } },
+      bounces: { ui: { t: 'num', step: 1, dp: 0, absent: 1, def: false } } } },
+  ReflectionProbe: { key: 'reflection-probe', show: [], editor: {} },
+  Mirror: { key: 'mirror', show: [], editor: {} },
   Mesh: { key: 'mesh', show: ['shape'], extra: ['size.x', 'size.y', 'size.z'], editor: { shape: { ui: { t: 'enum' } } } },
-  Light: { key: 'light', show: ['color', 'intensity', 'range', 'decay', 'important', 'daytime'], writeDp: null,
-    editor: { color: { ui: { t: 'color' } }, intensity: { ui: { t: 'num', step: 1, dp: 0, softMax: 64 } }, range: { ui: { t: 'num', step: 1, dp: 0, softMin: 1, softMax: 40 } },
+  Light: { key: 'light', show: ['kind', 'color', 'intensity', 'range', 'decay', 'angle', 'inner', 'cookie', 'shadows', 'size', 'important', 'daytime', 'bakeMode', 'skyMode', 'atmosphere', 'angularDistance'], writeDp: null,
+    editor: { kind: { ui: { t: 'enum' } }, angle: { ui: { t: 'num', step: 5, deg: true, wdp: 6 } }, inner: { ui: { t: 'num', step: 5, deg: true, wdp: 6 } }, shadows: { ui: { t: 'check' } },
+      size: { ui: { t: 'num', step: 0.05, dp: 2, absent: 0, def: false } }, angularDistance: { ui: { t: 'num', step: 0.5, deg: true, wdp: 6, absent: 0, def: false } },
+      cookie: { ui: { t: 'text' } }, color: { ui: { t: 'color' } }, intensity: { ui: { t: 'num', step: 1, dp: 0, softMax: 64 } }, range: { ui: { t: 'num', step: 1, dp: 0, softMin: 1, softMax: 40 } },
       decay: { ui: { t: 'num', step: 0.1, dp: 2 } },
-      important: { ui: { t: 'check', sparse: true } }, daytime: { k: 'daytime', param: 'burnsAtNoon', wire: NOON, ui: { t: 'check', sparse: true } } } },
+      important: { ui: { t: 'check', sparse: true } }, daytime: { k: 'daytime', param: 'burnsAtNoon', wire: NOON, ui: { t: 'check', sparse: true } }, bakeMode: { ui: { t: 'enum' } }, skyMode: { ui: { t: 'enum' } }, atmosphere: { ui: { t: 'check', sparse: true } } } },
   ...Object.fromEntries(Object.entries(MOTION).map(([card, m]) => [card, { key: 'motion', type: m.type, show: m.show, extra: ['part'], writeDp: 4, editor: { ...MOTION_EDITOR, ...m.editor } }])),
   Grabbable: { key: 'grabbable', whole: 'spec', hand: true, show: ['enabled', 'who', 'steal', 'range', 'priority', 'hold', 'twoHanded', 'throw', 'release', 'returnAfter'], writeDp: 3, extra: ['anim', 'carries', 'fits', 'use', 'prompt'],
     editor: { enabled: { ui: { t: 'check' } }, who: { ui: { t: 'enum' } }, steal: { ui: { t: 'check' } }, range: { ui: { t: 'num', step: 0.1, dp: 2 } },
@@ -68,6 +79,8 @@ const CARDS = {
     editor: { effect: { ui: { t: 'enum', def: false } }, playing: { ui: { t: 'check' } }, scale: { ui: { t: 'num', step: 0.1, dp: 2 } }, part: { ui: { t: 'text' } } } },
   Picture: { key: 'picture', show: ['src', 'width', 'description', 'lit'], writeDp: 3,
     editor: { src: { ui: { t: 'text' } }, width: { ui: { t: 'num', step: 0.1, dp: 2, softMin: 0.05 } }, description: { ui: { t: 'text' } }, lit: { ui: { t: 'enum', def: false } } } },
+  Decal: { key: 'decal', show: ['texture', 'modulate', 'opacity', 'description'], extra: ['size.x', 'size.y', 'size.z'], writeDp: 3,
+    editor: { texture: { ui: { t: 'text' } }, modulate: { ui: { t: 'color', absent: 0xffffff, def: false } }, opacity: { ui: { t: 'num', step: 0.05, dp: 2, absent: 1, def: false } }, description: { ui: { t: 'text' } } } },
   Sound: { key: 'sound', show: ['src', 'playing', 'loop', 'volume', 'pitch', 'near', 'radius', 'spatial', 't0', 'description'], writeDp: 3, extra: ['rings', 'mute'],
     editor: { src: { ui: { t: 'text' } }, description: { ui: { t: 'text' } }, loop: { ui: { t: 'check' } }, spatial: { ui: { t: 'check' } },
       volume: { ui: { t: 'num', step: 0.05, dp: 2 } }, pitch: { ui: { t: 'num', step: 0.05, dp: 2 } },
@@ -113,7 +126,6 @@ function build(card, c) {
   return Object.freeze({ key: c.key, card, ...(c.type ? { type: c.type } : {}), fields: Object.freeze(fields.map(Object.freeze)), extra: Object.freeze([...(c.extra ?? [])]), ...(c.floor ? { floor: true } : {}), ...(c.hand ? { hand: true } : {}), ...(c.writeDp !== undefined ? { writeDp: c.writeDp } : {}) });
 }
 export const DESCRIPTORS = Object.freeze(Object.fromEntries(Object.entries(CARDS).map(([card, c]) => [card, build(card, c)])));
-export const descriptorFor = (card) => DESCRIPTORS[card] ?? null;
 
 /** What a card's value is with its defaults written in, as the AUTHORITY writes them: materialize(key, {type}). */
 export const materializedOf = (card) => { const d = DESCRIPTORS[card]; return d ? materialize(d.key, d.type ? { type: d.type } : {}).value : null; };
@@ -136,8 +148,5 @@ export function claimOf(card, k) {
   for (const seg of String(k).split('|')) { const f = d.fields.find((x) => x.k === seg); if (f) return f; if (d.extra.includes(seg)) return { k: seg, extra: true }; }
   return null;
 }
-/** Every registry key some descriptor speaks for. */
-export const DESCRIBED_KEYS = Object.freeze([...new Set(Object.values(DESCRIPTORS).map((d) => d.key))]);
-export const HAND_CARDS = Object.freeze(Object.values(DESCRIPTORS).filter((d) => d.hand).map((d) => d.card));
 /** The keys a typed card speaks for — not raw JSON on the inspector's floor (the `floor` cards keep theirs there). */
 export const CLAIMED_KEYS = Object.freeze([...new Set(Object.values(DESCRIPTORS).filter((d) => !d.floor).map((d) => d.key))]);

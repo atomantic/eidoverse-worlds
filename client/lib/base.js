@@ -12,11 +12,11 @@ export const bus = {
   },
 };
 
-import { isWorldName } from '../../shared/worldname.js';
+import { isWorldName } from '../../shared/world-name.js';
 
 export const LAST_WORLD_KEY = 'ew-world';
 export const TAB_WORLD_KEY = 'ew-world-tab';
-/** A name a world can have — owned by shared/worldname.js
+/** A name a world can have — owned by shared/world-name.js
  *  (index.html's early-socket script carries its own inline copy: it runs before modules). */
 export { isWorldName };
 export function pickWorld(params, last, tab = null) {
@@ -44,7 +44,7 @@ export function emptyWorldNotice({ world, params, worldRemembered }) {
   return `you are in "${world}", which is empty. Add ?world=<name> to the link to go somewhere else.`;
 }
 
-/** Forget where this person has been (ui-menu.js logOut): the memory is the person's,
+/** Forget where this person has been (main-menu.js logOut): the memory is the person's,
  *  and the browser may be the next person's. */
 export function forgetRememberedWorlds() {
   try { globalThis.localStorage?.removeItem(LAST_WORLD_KEY); } catch { /* private mode */ }
@@ -76,10 +76,9 @@ export const CONFIG = {
 };
 if (params.get('key')) remember('ew-key', CONFIG.token);
 if (!CONFIG.guest) remember('ew-name', CONFIG.name);   // a guest visit keeps the resident's saved name
-if (CONFIG.guest) CONFIG.account = null;
-else { let acct = params.get('account') || remembered('ew-account') || '';
-  if (!acct && !/^guest-/.test(CONFIG.name)) acct = CONFIG.name;
-  CONFIG.account = acct || null; if (acct) remember('ew-account', acct); }
+if (!CONFIG.guest && params.get('account')) remember('ew-account', params.get('account'));
+/** For a resident, the first name accepted by the server (keepAccount); a visitor has no account. */
+CONFIG.account = CONFIG.guest ? null : (params.get('account') || remembered('ew-account') || (/^guest-/.test(CONFIG.name) ? null : CONFIG.name));
 
 /** The name a join ack says we have, minus the transport prefix sendJoin put
  *  on the wire id ("renderer-" / "retina-"). Pure, for net.js onSnapshot.
@@ -94,9 +93,13 @@ export function nameFromJoinAck(you, { renderer = false, spectate = false, verif
 
 export function setName(name) {
   CONFIG.name = name;
+  if (CONFIG.guest) return; // a hosted visit never updates the resident's saved identity
   remember('ew-name', name);
-  if (!CONFIG.account && name && !/^guest-/.test(name)) { CONFIG.account = name; remember('ew-account', name); }
+  if (!CONFIG.account && name && !/^guest-/.test(name)) CONFIG.account = name;
 }
+export const keepAccount = () => { if (!CONFIG.guest && CONFIG.account) remember('ew-account', CONFIG.account); };
+/** The name was refused at the door: the next one gets an account of its own, or everybody who tried this name would share one. */
+export const dropUnkeptAccount = () => { if (CONFIG.account !== remembered('ew-account')) CONFIG.account = null; };
 export function setToken(token) {
   CONFIG.token = token;
   remember('ew-key', token);
@@ -159,7 +162,7 @@ if (typeof window !== 'undefined') {
   tee(`[boot] cause=${cause} host=${location.host} ${location.pathname}${location.search.replace(/key=[^&]+/, 'key=…')} ua=${navigator.userAgent.slice(0, 120)}`);
 }
 
-/** console.warn at most once a minute per key: for a read that fails at tick or frame rate (micstate.js roomHears). */
+/** console.warn at most once a minute per key: for a read that fails at tick or frame rate (mic-state.js roomHears). */
 const _warnedAt = new Map();
 export function warnRarely(key, msg, err) {
   const now = performance.now();
@@ -219,13 +222,11 @@ function preferredColor(name) {
 
 const claimed = new Map();
 
-/** The colour to draw `name` in, anywhere in the UI. */
 export function colorFor(name) {
   const k = String(name ?? '').toLowerCase();
   return claimed.get(k) ?? preferredColor(name);
 }
 
-/** Re-negotiate colours for the people present. Call on roster changes. */
 export function assignColors(names) {
   const present = [...new Set(names.map((n) => String(n ?? '').toLowerCase()))].filter(Boolean).sort();
   const used = new Set();

@@ -1,16 +1,17 @@
 // speech — shared proximity speech & audio-volume law (#67).
-// Pure leaf module used identically by server/speech-gate.ts, client/lib/audio/voicesfubridge.js,
+// Pure leaf module used identically by server/speech-gate.ts, client/lib/audio/voice-sfu-bridge.js,
 // and mcpl/agent.ts. Voice and text share shared/sound.js gainAt(d, near, radius) multiplied by
 // any crossed audio-volume boundary (inOut / outIn). Text stays binary: delivered iff gain > 0.
 
 import { gainAt, TAPER_START } from "./sound.js";
 import { audioVolumesAt } from "./zone.js";
+import { nameWords } from "./text.js";
 import { rolesOf, roleDef } from "./protocol/roles.js";
 
 export const SPEECH_DEFAULTS = Object.freeze({ proximity: false, near: 3, radius: 20 });
 export const NEW_WORLD_SPEECH = Object.freeze({ proximity: true, near: 3, radius: 20 });
 export const SPEECH_HYSTERESIS = 1.10;
-export const EARMUFFS_MIN_M = 0.5;
+export const MAX_HEARING_RADIUS_MIN_M = 0.5;
 export const SPEECH_MAX_RADIUS = 200;
 
 const fin = Number.isFinite;
@@ -26,12 +27,12 @@ export function speechConfigOf(st) {
   return { proximity: raw.proximity === true, near, radius };
 }
 
-/** Clamp a listener's optional earmuffs radius (m), or null when off. */
-export function clampEarmuffs(radius) {
+/** Clamp a listener's optional max hearing radius (m), or null when off. */
+export function clampMaxHearingRadius(radius) {
   if (radius == null) return null;
   const n = Number(radius);
   if (!fin(n) || n <= 0) return null;
-  return Math.max(EARMUFFS_MIN_M, Math.min(SPEECH_MAX_RADIUS, n));
+  return Math.max(MAX_HEARING_RADIUS_MIN_M, Math.min(SPEECH_MAX_RADIUS, n));
 }
 
 const BUILTIN_PLURAL = { owner: "owners", moderator: "moderators", builder: "builders", basic: "basic members" };
@@ -58,17 +59,18 @@ function formatReadChatHolders(readChatRoles) {
   return `${readChatRoles.join(", ")}, ${PERSONAL_READCHAT_HEDGE}`;
 }
 
-/** Server-authored disclosure shown on entering or editing an audio-volume:
- *  - Any containing volume with inOut === 0 (even when wrapped in a higher-priority volume): private booth disclosure
- *    naming every role allowed to read all chat in this world (not only owners).
- *  - Attenuated room (0 < inOut < 1): honest notice that voice is quieter outside while text still carries to full range.
- *  - Reach-changing volume (widening or narrowing speaking radius vs world open-air reach): explicit reach notice.
- *  `entered === false` (in-place edit while stationary inside the same volume) phrases it as "<Name> changed:" instead of "Entered <Name>." */
+/** What a room is called to somebody who may not know its name. */
+export const UNSEEN_ZONE = "this space";
+/** A room's name in a notice: marked as somebody's words unless it's one plain word. */
+export const roomWords = (label) => (label === UNSEEN_ZONE ? label : nameWords(label));
+
+/** Server-authored disclosure on entering (`entered: true`) or editing (`entered: false`) an audio-volume:
+ *  private booth (`inOut === 0`, naming all `readChat` roles), attenuated room (`0 < inOut < 1`), or reach-changing volume. */
 export function audioVolumeNotice(vol, cfg = null, containingVols = null, entered = true, readChatRoles = null) {
   const list = Array.isArray(containingVols) && containingVols.length ? containingVols : (vol ? [vol] : []);
   const priv = list.find((v) => v && v.inOut === 0) ?? null;
   if (priv) {
-    const name = priv.label || priv.id;
+    const name = roomWords(priv.label || priv.id);
     const lead = entered ? `Entered ${name}.` : `${name} changed:`;
     const who = formatReadChatHolders(readChatRoles);
     const outBlocked = list.some((v) => v && v.outIn === 0);
@@ -78,7 +80,7 @@ export function audioVolumeNotice(vol, cfg = null, containingVols = null, entere
     return `${lead} People outside can't hear or read you here. People allowed to read all chat here (${who}) can read it.`;
   }
   if (!vol) return null;
-  const name = vol.label || vol.id;
+  const name = roomWords(vol.label || vol.id);
   const lead = entered ? `Entered ${name}.` : `${name} changed:`;
   const volR = fin(vol.audioRadius) && vol.audioRadius > 0 ? vol.audioRadius : null;
   const worldProx = cfg?.proximity === true;
@@ -118,22 +120,17 @@ export function stepSpeechNotice(prev, msg, worldKey = null) {
       next = { id: z.id, label: z.label || z.id, notice: z.notice, world: worldKey };
     }
   } else if (next) {
-    lines.push(`Left ${next.label}.`);
+    lines.push(`Left ${roomWords(next.label)}.`);
     next = null;
   }
   return { next, lines, warn };
 }
 
-/**
- * Evaluate audibility & perceived loudness (0..1) from speakerPos to listenerPos.
- * - `mode`: "text" (say/caption) or "voice" (SFU/WebAudio).
- * - `wasInRange`: applies SPEECH_HYSTERESIS (1.10×) to the exit rim so boundary steps never flap.
- * - `earmuffs`: listener-side narrow-only radius cap (never widens past world or volume rules).
- * - `bodilessListener`: spectator or unbound aux leg without readChat.
- * Privacy invariant (PB): EVERY containing volume's boundary multiplies `mult` when crossed, so an
- * enclosing higher-priority volume can never dissolve an inner `inOut === 0` (or `outIn === 0`) booth.
- */
-export function speechGain(cfg, volumes, speakerPos, listenerPos, { mode = "text", wasInRange = false, earmuffs = null, bodilessListener = false } = {}) {
+/** Audibility & loudness (0..1) from `speakerPos` to `listenerPos` (`mode`: "text"|"voice", `wasInRange`: 1.10× exit
+ *  hysteresis, `maxHearingRadius`/`earmuffs`: narrow-only cap, `bodilessListener`: spectator/unbound aux).
+ *  Privacy invariant: every crossed containing volume multiplies `mult`, so an outer volume never dissolves an inner
+ *  `inOut === 0` or `outIn === 0` booth. */
+export function speechGain(cfg, volumes, speakerPos, listenerPos, { mode = "text", wasInRange = false, maxHearingRadius = null, earmuffs = null, bodilessListener = false } = {}) {
   const sp = pos3(speakerPos) ? speakerPos : null;
   const lp = pos3(listenerPos) ? listenerPos : null;
   const spkVols = sp ? audioVolumesAt(volumes, sp) : [];
@@ -156,10 +153,10 @@ export function speechGain(cfg, volumes, speakerPos, listenerPos, { mode = "text
   }
 
   const distance = !bodilessListener && sp && lp ? Math.hypot(sp[0] - lp[0], sp[1] - lp[1], sp[2] - lp[2]) : null;
-  const ear = clampEarmuffs(earmuffs);
+  const cap = clampMaxHearingRadius(maxHearingRadius ?? earmuffs);
   const rangedByWorld = mode === "voice" || cfg?.proximity === true || (fin(speakerZone?.audioRadius) && speakerZone.audioRadius > 0);
   const baseRadius = rangedByWorld ? effRadius : Infinity;
-  const effectiveRadius = ear != null ? Math.min(baseRadius, ear) : baseRadius;
+  const effectiveRadius = cap != null ? Math.min(baseRadius, cap) : baseRadius;
 
   if (mult <= 0) {
     return { audible: false, gain: 0, distance, speakerZone, listenerZone, effectiveRadius };

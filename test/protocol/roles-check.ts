@@ -39,7 +39,7 @@ import { readLogBytes, appendDurable, putBlobFile } from "../../server/durable.t
 import { custodyAt, modLogAt } from "../../server/custody.ts";
 import { labClock, pinned } from "../gate/clock.ts";
 import { suite } from "../gate/suite.ts";
-import { LAB_CATALOGUE, MODELS as LAB_MODELS } from "../harness/labmodels.js";
+import { LAB_CATALOGUE, MODELS as LAB_MODELS } from "../harness/lab-models.js";
 
 const argv = process.argv.slice(2);
 // --control was retired (the header says why); refuse it, so a caller asking for it never reads an ordinary green run as one
@@ -73,7 +73,7 @@ const MUTANTS: [string, string, string | [string, string][], string, string[]][]
   ["a reply field that names a thing read as words (attach)", "protocol/perceive.js", "attach: { to: T, host: T, socket: W,", "attach: { to: W, host: W, socket: W,", ["IN16"]],
   ["a lock told to a reader without inspect", "protocol/authority.js", "      if (CTX.seen && e.code === \"locked\") e = notRun(", "      if (false) e = notRun(", ["IN18"]],
   ["a socket's lock told in words to a reader without inspect", "protocol/authority/manipulate.js", "why: CTX.seen ? \"that socket can't take it right now\" : `${lk} is locked`", "why: `${lk} is locked`", ["IN18"]],
-  ["the return-held record keeps what a basic holder was told", "protocol/authority/bodyverbs.js", "returnHeld(w, actor, id, r.refused?.real ?? r.refused?.code, \"left\");", "returnHeld(w, actor, id, r.refused?.code, \"left\");", ["IN19"]],
+  ["the return-held record keeps what a basic holder was told", "protocol/authority/body-verbs.js", "returnHeld(w, actor, id, r.refused?.real ?? r.refused?.code, \"left\");", "returnHeld(w, actor, id, r.refused?.code, \"left\");", ["IN19"]],
   ["a note on a hidden thing told without its id", "protocol/perceive.js", "      if (isObj(x) && isObj(s) && s.id === T && typeof x.id === \"string\" && at(x.id, T, `${p}.id`) === undefined) return;\n", "", ["IN15"]],
   ["a key naming a hidden thing kept", "protocol/perceive.js", "inFlight: { \"*keys\": T, \"*\": W },", "inFlight: W,", ["IN15"]],
   ["a use's @world script array told", "protocol/perceive.js", "world: new Via((v) => (Array.isArray(v) ? undefined : v), W),", "world: W,", ["IN15"]],
@@ -88,8 +88,8 @@ const MUTANTS: [string, string, string | [string, string][], string, string[]][]
   ["a script acting from a hidden thing named by its id", "protocol/perceive.js", "kind === A ? actorSeen(s, sees)", "kind === A ? s", ["IN15"]],
   ["the asker's reply as it is", "protocol/authority.js", "    if (seen) r = perceivedReply(r, w.state(), seen);", "    if (false) r = perceivedReply(r, w.state(), seen);", ["IN7"]],
   ["a guess among things offers one they can't perceive", "protocol/authority.js", "&& (!CTX.seen || CTX.seen(k))));", "));", ["IN2", "IN16"]],
-  ["a hidden solid named as the blocker", "protocol/authority/bodyverbs.js", "...(unseen(block) ? {} : { blocker: block })", "blocker: block", ["IN8"]],
-  ["wait counts rests before it filters them", "protocol/authority/bodyverbs.js", "const rests = recentRests(w, now, sees).map(", "const rests = recentRests(w, now).map(", ["IN17"]],
+  ["a hidden solid named as the blocker", "protocol/authority/body-verbs.js", "...(unseen(block) ? {} : { blocker: block })", "blocker: block", ["IN8"]],
+  ["wait counts rests before it filters them", "protocol/authority/body-verbs.js", "const rests = recentRests(w, now, sees).map(", "const rests = recentRests(w, now).map(", ["IN17"]],
   ["a reset that resets nothing says why to a reader without inspect", "protocol/authority/use.js", "    if (!ops.length && CTX.seen) cantRun(a.id, action);\n", "", ["IN17"]],
   ["a reset's skips told to a reader without inspect", "protocol/authority/use.js", "if (skipped.length && !CTX.seen) ctx.notes.push(", "if (skipped.length) ctx.notes.push(", ["IN17"]],
   ["text names a hidden thing's script by its id", "protocol/authority/refuse.js", "a = CTX.seen ? actorSeen(s, CTX.seen) : s;", "a = s;", ["IN15"]],
@@ -100,10 +100,10 @@ const MUTANTS: [string, string, string | [string, string][], string, string[]][]
   ["undo: a use that moved the thing is taken back", "protocol/authority/undo.js", " && !places(o.op, o.comp));", ");", ["IN16"]],
   ["undo: a use that wrote an inspection component is judged by its writes", "protocol/authority/undo.js", " && perceivedComp(id, o.comp) && !places(", " && !places(", ["IN12", "IN16"]],
   ["a handler's refused write is told why", "protocol/authority/gate.js", "  if (who.cap?.kind !== \"reaction\" || !CTX.seen) return admitAll(w, st, who, ops);\n", "  return admitAll(w, st, who, ops);\n", ["IN16"]],
-  ["a fallen body's arrival list names a hidden one", "protocol/authority/bodyverbs.js", "(${idSaid(s.id)})`).join(\"; \")", "(${s.id})`).join(\"; \")", ["IN16"]],
+  ["a fallen body's arrival list names a hidden one", "protocol/authority/body-verbs.js", "(${idSaid(s.id)})` : \"\"}`).join(\"; \")", "(${s.id})` : \"\"}`).join(\"; \")", ["IN16"]],
   ["a contact push names the hidden wall", "protocol/authority/manipulate.js", "refuse(\"out-of-reach\", `${idSaid(hit)} is between you", "refuse(\"out-of-reach\", `${hit} is between you", ["IN16"]],
   // gate.js's `at` ("something's transform") isn't here: admit's one line answers every refused handler write first
-  ["picking up names the hidden things resting on it", "protocol/authority/bodyverbs.js", "set ${dependents.map(idSaid).join(\", \")} falling", "set ${dependents.join(\", \")} falling", ["IN16"]],
+  ["picking up names the hidden things resting on it", "protocol/authority/body-verbs.js", "set ${dependents.map(idSaid).join(\", \")} falling", "set ${dependents.join(\", \")} falling", ["IN16"]],
   ["a refusal names a hidden thing by its label", "protocol/authority/blueprints.js", "if (unseen(id)) return \"something\";", "", ["IN8"]],
   ["text names a hidden thing by its id", "protocol/authority/refuse.js", "const idSaid = (id) => (unseen(String(id)) ? \"something\" : String(id));", "const idSaid = (id) => String(id);", ["IN8", "IN16"]],
   ["pauseScripts inspects", "protocol/perceive.js", "export const inspects = (eff) => eff?.can?.inspect === true;", "export const inspects = (eff) => eff?.can?.inspect === true || eff?.can?.pauseScripts === true;", ["IN23"]],
@@ -126,7 +126,7 @@ const MUTANTS: [string, string, string | [string, string][], string, string[]][]
   ["a split permission ignores its parent", "protocol/roles.js", "if (!Object.hasOwn(out, k) && Object.hasOwn(out, p)) out[k] = out[p];", "if (false) out[k] = out[p];", ["IN22"]],
   ["build needs inspect (a stored role's build dropped)", "protocol/roles.js", "[\"build\", \"make things, and change or delete what you made; shape the ground; publish the world's blueprints\", []],", "[\"build\", \"make things, and change or delete what you made; shape the ground; publish the world's blueprints\", [\"inspect\"]],", ["IN22"]],
   ["lint and a thing's history open to all", "protocol/authority/reads.js", [["    if (CTX.seen) return inspection(a.id, \"lint\");\n", ""], ["      if (CTX.seen) return inspection(id, \"a thing's history\");\n", ""]], "", ["IN6"]],
-  ["the scripts roster open to all", "protocol/authority/scriptrun.js", "    if (!all) refuse(\"rights\", \"what runs where", "    if (false) refuse(\"rights\", \"what runs where", ["IN6"]],
+  ["the scripts roster open to all", "protocol/authority/script-run.js", "    if (!all) refuse(\"rights\", \"what runs where", "    if (false) refuse(\"rights\", \"what runs where", ["IN6"]],
   ["the world's blueprints listed to all", "protocol/authority/reads.js", ".filter((b) => all && String", ".filter((b) => String", ["IN6"]],
   ["the whole log read back by anyone", "protocol/authority/reads.js", "const yours = (e) => all ||", "const yours = (e) => true ||", ["IN6"]],
   ["history entries as stored", "protocol/authority/reads.js", "const shown = (e) => (all || !isE(e) ? e :", "const shown = (e) => (true ? e :", ["IN7"]],
@@ -154,7 +154,7 @@ const MUTANTS: [string, string, string | [string, string][], string, string[]][]
   ["editOthers on things others made", "protocol/authority/gate.js", "const c = creatorOf(w, op.id); return c && c.rights === holder ? null : \"editOthers\";", "return null;", ["S1"]],
   ["editWorld covers the world's look", "protocol/authority/gate.js", "if (WORLD_LOOK.has(base) || base === \"terrain-paint\") return \"editWorld\";", "", ["S2"]],
   ["scripts permission gates install", "protocol/authority/scripts.js", "if (!may(st, installer, \"scripts\")) refuse(\"rights\"", "if (false) refuse(\"rights\"", ["S3"]],
-  ["scripts permission gates upload", "protocol/authority/scriptrun.js", "if (!may(w.state(), actor, \"scripts\")) refuse(\"rights\", `uploading", "if (false) refuse(\"rights\", `uploading", ["S3"]],
+  ["scripts permission gates upload", "protocol/authority/script-run.js", "if (!may(w.state(), actor, \"scripts\")) refuse(\"rights\", `uploading", "if (false) refuse(\"rights\", `uploading", ["S3"]],
   ["who reads custom ranks", "protocol/authority/rights.js", "const whoRank = (st, name) => R.roleDef(wcOf(st), name)?.rank ?? RANK.owner;", "const whoRank = (st, name) => ({ visitor: 0, builder: 100, moderator: 200, owner: 255 })[name] ?? 0;", ["S4"]],
   ["a who names a role here", "protocol/authority/checks.js", "if (comp === \"grabbable\" && obj) whoOk(v.who, at);", "", ["S4"]],
   ["undo along rank", "protocol/authority/undo.js", "if (!eo || me < them) refuse(\"rank\"", "if (!eo) refuse(\"rank\"", ["S5"]],
@@ -172,7 +172,7 @@ const MUTANTS: [string, string, string | [string, string][], string, string[]][]
   ["a lift needs rights over every record", "protocol/authority/moderation.js", "for (const rec of inForce) {", "for (const rec of inForce.slice(-1)) {", ["V2"]],
   ["nobody lifts their own", "protocol/authority/moderation.js", "if (a.who === actor) refuse(\"rank\", `you can't lift a ${verb} on yourself`", "if (false) refuse(\"rank\", `you can't lift a ${verb} on yourself`", ["V5"]],
   // a refusal appends nothing (scars L1), so V7 sees the text only with the mute gone and an append put back
-  ["a muted refusal isn't logged", "protocol/authority.js", [["\"banned\", \"muted\"]);", "\"banned\"]);"], ["    countRefused(w, actor);\n", "    countRefused(w, actor); w.append(actEntry(w, actor, verb, { refused: { code, args } }));\n"]], "", ["V7"]],
+  ["a muted refusal isn't logged", "protocol/authority.js", [["\"banned\", \"muted\"]);", "\"banned\"]);"], ["    countRefused(w, actor);\n", "    countRefused(w, actor); w.append(requestEntry(w, actor, verb, { refused: { code, args } }));\n"]], "", ["V7"]],
   // …and the count alone: a muted refusal logged without its values must still turn V7 red (logged > 0)
   ["custom ranks are range-checked on read", "protocol/roles.js", "|| d.rank < 1 || d.rank > 254) return null;", ") return null;", ["V9"]],
   ["seniority binds a capability's holder", "protocol/authority/gate.js", "const cap = who.cap; if (cap && cap.kind !== \"reaction\" && cap.kind !== \"script\") return;", "const cap = who.cap; if (cap) return;", ["V10"]],
@@ -195,7 +195,7 @@ const MUTANTS: [string, string, string | [string, string][], string, string[]][]
   ["warn needs a reason", "protocol/authority/moderation.js", "if (typeof a.reason !== \"string\" || !a.reason.trim()) refuse(\"shape\", \"warn {who, reason}", "if (false) refuse(\"shape\", \"warn {who, reason}", ["M9"]],
   ["modlog merges role changes", "protocol/authority/moderation.js", "for (const o of opsQuiet(e)) if (o.id === \"@world\" && String(o.comp ?? \"\").startsWith(\"roles:\")) {", "for (const o of []) {", ["M9"]],
   ["modlog is for moderation powers", "protocol/authority/moderation.js", "modlog: (w, actor, a) => { const st = w.state(); if (!modHolder(st, actor) && roleOf(st, actor) !== \"owner\") refuse(", "modlog: (w, actor, a) => { const st = w.state(); if (false) refuse(", ["M9"]],
-  ["guests rank by their guest role", "protocol/roles.js", "wc[`roles:${id}`].role : anon ? guestRoleOf(wc) : newcomer)?.id ?? BASE;", "wc[`roles:${id}`].role : anon ? BASE : newcomer)?.id ?? BASE;", ["M10", "R6"]],
+  ["guests rank by their guest role", "protocol/roles.js", "worldComp[`roles:${id}`].role : anon ? guestRoleOf(worldComp) : newcomer)?.id ?? BASE;", "worldComp[`roles:${id}`].role : anon ? BASE : newcomer)?.id ?? BASE;", ["M10", "R6"]],
   // member is the basic role's earlier id (R 12-06): the fold reads it as basic (fold.js foldedValue → old-roles.js canonRoles)
   ["the fold reads member as basic", "protocol/fold.js", "    ent.c[comp] = foldedValue(id, comp, op.value); return;", "    ent.c[comp] = clone(op.value); return;", ["PL12", "PL16"]],
   ["entityBefore folds as the fold does", "protocol/authority/undo.js", "ent.c[o.comp] = foldedValue(id, o.comp, o.value);", "ent.c[o.comp] = clone(o.value);", ["PL12", "PL16"]],
@@ -210,7 +210,7 @@ const MUTANTS: [string, string, string | [string, string][], string, string[]][]
   ["the moderation log reads a grant as the fold does", "protocol/authority/moderation.js", "const v = canonRoles(o.id, o.comp, o.value);", "const v = o.value;", ["PL20"]],
   ["a write naming member stores basic", "protocol/authority/gate.js", "if (op.op === \"set\" && \"value\" in op) op.value = writtenRoles(op.id, op.comp, op.value);", "", ["PL11", "PL28"]],
   ["a role-defs naming member and basic is refused", "protocol/authority/checks.js", "Object.hasOwn(v, \"member\") && Object.hasOwn(v, \"basic\"))", "false)", ["PL28", "PL29"]],
-  ["a merge patch reads member as basic before it merges", "protocol/authority/writes.js", "merge7396(e.c[a.component], writtenRoles(a.id, a.component, a.value))", "merge7396(e.c[a.component], a.value)", ["PL27"]],
+  ["a merge patch reads member as basic before it merges", "protocol/authority/writes.js", ": e.c[a.component], writtenRoles(a.id, a.component, a.value))", ": e.c[a.component], a.value)", ["PL27"]],
   ["a reaction's would-be value is checked as the gate will write it", "protocol/authority/checks.js", "valueCheck(s, { id, comp, value: writtenRoles(id, comp, value) })", "valueCheck(s, { id, comp, value })", ["PL11", "PL29"]],
   ["a reaction's would-be role-defs is refused as the gate refuses it", "protocol/authority/checks.js", "valueCheck(s, { id, comp, value: writtenRoles(id, comp, value) })", "valueCheck(s, { id, comp, value: canonRoles(id, comp, value) })", ["PL29"]],
   ["REDACTED folds as itself", "protocol/fold.js", "(v === REDACTED ? v : canonRoles(id, comp, clone(v)))", "canonRoles(id, comp, clone(v))", ["PL30"]],
@@ -221,13 +221,13 @@ const MUTANTS: [string, string, string | [string, string][], string, string[]][]
   ["a who naming guest admits owners only", "protocol/roles.js", "namesReserved(x) ? OWNER : dflt", "dflt", ["PL17"]],
   ["grabOf reads a dynamic thing's who through readWho", "grab.js", "fill({ who: readWho(c.physics.who, DEFAULT_WHO) }", "fill({ who: isWho(c.physics.who) ? c.physics.who : DEFAULT_WHO }", ["PL17"]],
   ["grabOf reads grabbable.who through readWho", "grab.js", "g.who = readWho(v.who, DEFAULTS.who);", "g.who = isWho(v.who) ? v.who : DEFAULTS.who;", ["PL17"]],
-  ["bodyOf reads a seat's who through readWho", "sockbody.js", "who: readWho(b.who, null),", "who: isWho(b.who) ? b.who : null,", ["PL17"]],
+  ["bodyOf reads a seat's who through readWho", "socket-body.js", "who: readWho(b.who, null),", "who: isWho(b.who) ? b.who : null,", ["PL17"]],
   ["a seat's refusal names its who in words", "protocol/authority/use.js", "if (!ok.length) refuse(\"rights\", `only ${whoWords(socks[0].body.who)} may", "if (!ok.length) refuse(\"rights\", `only a ${socks[0].body.who} may", ["PL19"]],
   ["a who naming guest is said as owners", "protocol/roles.js", "const who = readWho(raw, raw);", "const who = raw;", ["PL21"]],
   ["admits reads a stored who through readWho", "protocol/authority/rights.js", "const who = R.readWho(raw, R.OWNER);", "const who = raw;", ["PL21"]],
-  ["elide compares a set as the fold will store it", "protocol/scriptrules.js", "jcs(foldedValue(o.id, o.comp, o.value))", "jcs(o.value)", ["PL22"]],
+  ["elide compares a set as the fold will store it", "protocol/script-rules.js", "jcs(foldedValue(o.id, o.comp, o.value))", "jcs(o.value)", ["PL22"]],
   ["an update reads a record's parts as the fold does", "protocol/authority/blueprints.js", "[k, foldedValue(idOf(key), k, v)]", "[k, v]", ["PL23"]],
-  ["history reads a value as the fold does", "protocol/authority/followups.js", "return foldedValue(id, comp, o.value);", "return o.value;", ["PL24"]],
+  ["history reads a value as the fold does", "protocol/authority/follow-ups.js", "return foldedValue(id, comp, o.value);", "return o.value;", ["PL24"]],
   ["a world's role name keeps its case", "protocol/roles.js", "? name.toLowerCase() : String(name);", "? name.toLowerCase() : String(name).toLowerCase();", ["PL25", "P4"]],
   ["a badge names a role by its label", "protocol/roles.js", "text: roleLabel(null, p.role, p.name ?? p.role)", "text: (p.name ?? p.role).toLowerCase()", ["P4"]],
   ["no id is held for built-ins to come (§7)", "protocol/roles.js", "if (RESERVED_IDS.has(id)) return bad(\"shape\", ", "if (RESERVED_IDS.has(id) || id === \"admin\") return bad(\"shape\", ", ["PL57"]],
@@ -235,14 +235,14 @@ const MUTANTS: [string, string, string | [string, string][], string, string[]][]
   ["a custom shape starts at rank 1 (basic's own 0 is no collision)", "protocol/roles.js", "d.rank >= 1 && d.rank <= 254;", "d.rank >= 0 && d.rank <= 254;", ["PL26"]],
   ["a custom shape ends at rank 254 (owner's 255 is no custom rank)", "protocol/roles.js", "d.rank >= 1 && d.rank <= 254;", "d.rank >= 1 && d.rank <= 255;", ["PL26"]],
   ["a custom member from before 10-28 collides", "protocol/roles.js", "  member: Object.freeze({ since: \"2026-10-28\", now: \"a name for the lowest built-in role\" }),", "", ["PL26"]],
-  ["each colliding id is said with its own meaning", "../server/collided.ts", "const now = own.map((id) => `'${id}' has been ${(COLLIDING as any)[id]?.now ?? \"a word with another meaning\"}`);", "const now = [`'${own[0]}' has been ${(COLLIDING as any)[own[0]]?.now}`];", ["PL31"]],
+  ["each colliding id is said with its own meaning", "../server/role-conflict.ts", "const now = own.map((id) => `'${id}' has been ${(COLLIDING as any)[id]?.now ?? \"a word with another meaning\"}`);", "const now = [`'${own[0]}' has been ${(COLLIDING as any)[own[0]]?.now}`];", ["PL31"]],
   ["translation: v1 visitor and member are written basic", "../tools/import-v1/translate-v1.js", ": r && (r.role === \"visitor\" || r.role === \"member\") ? { ...r, role: \"basic\" } : r; }", ": r; }", ["T1", "T3"]],
   // S5, S6
   ["translation: the v1 projection reads a who as the fold does", "../tools/import-v1/translate-v1.js", " for (const [k, v] of Object.entries(c)) c[k] = canonRoles(id, k, v); }", " }", ["T5"]],
   ["translation: v1 fly/gen → can.fly/can.generate", "../tools/import-v1/translate-v1.js", "return Object.keys(can).length ? { ...rest, can } : rest; };\nconst ownedIn", "return v; };\nconst ownedIn", ["T1"]],
   ["the menu: only below you", "protocol/roles.js", "const below = them.rank < me.rank;", "const below = them.rank <= me.rank;", ["P3"]],
   ["the menu: acts follow permissions", "protocol/roles.js", "if (has(\"ban\")) out.push({ id: \"ban\", label: \"Ban…\" });", "out.push({ id: \"ban\", label: \"Ban…\" });", ["P1"]],
-  ["the menu: unmute when muted", "protocol/roles.js", "out.push(state.muted ? { id: \"unmute\", label: \"Unmute\" } : { id: \"mute\", label: \"Mute…\" });", "out.push({ id: \"mute\", label: \"Mute…\" });", ["P2"]],
+  ["the menu: unmute when muted", "protocol/roles.js", "out.push(state.muted ? { id: \"unmute\", label: \"Unmute for everyone\" } : { id: \"mute\", label: \"Mute for everyone…\" });", "out.push({ id: \"mute\", label: \"Mute for everyone…\" });", ["P2"]],
   ["badges: guests are guests", "protocol/roles.js", "if (p.anon) return { text: \"guest\", tone: \"guest\" };", "", ["P4"]],
   // the review's findings
   ["seniority: the start of the unbroken run", "protocol/authority/gate.js", "if (o.op === \"set\" && o.comp === comp && R.isOwner(o.value)) since = i; else return since; } }", "if (o.op === \"set\" && o.comp === comp && R.isOwner(o.value)) return i; else return since; } }", ["F5"]],
@@ -324,7 +324,7 @@ const oldRecord = (s: any, h: string) => s.w().putBlob(JSON.parse(JSON.stringify
 
 const P = await import(TREE + "shared/protocol/perceive.js"), R = await import(TREE + "shared/protocol/roles.js");
 P.untypedLoud?.(true);   // as fixture-ids.ts does for ENGINE's (a --tree run imports another instance)
-const VS_SPEC = await import(TREE + "shared/protocol/verbspec.js");
+const VS_SPEC = await import(TREE + "shared/protocol/verb-spec.js");
 const RF = await import(TREE + "shared/protocol/authority/refuse.js"), CX = await import(TREE + "shared/protocol/authority/ctx.js");
 /** IN's room: a visible, locked door that offers knock (listed), whisper and chant (hint: false; chant for builders), with a
  *  hidden latch on it; a hidden trap with a pin under it; a switched-off lamp; a statue that turns to face the trap; a
@@ -967,10 +967,10 @@ const cases: Case[] = [
       const a = set(s, "bob", "label", "b", "mine"), b = set(s, "bob", "label", "b", "hers");
       return { mine: show(a), hers: code(b), needs: b.refused?.needs }; },
     good: (o) => o.mine === "ok" && o.hers === "rights" && o.needs === "editOthers" },
-  { id: "S2", what: "editWorld: a crew holder sets sky and about, but not roles:*, access or physics-engine (the owner may)", run(s) { cast(s, { crew: true });
-      return { sky: show(s.call("cy", "sky", { hours: 9 })), about: show(set(s, "cy", "about", { name: "x", text: "y" })), roles: code(set(s, "cy", "roles:vic", { role: "builder" })),
+  { id: "S2", what: "editWorld: a crew holder sets sky, environment (the world's look, 12-07) and about, but not roles:*, access or physics-engine (the owner may); a builder sets neither sky nor environment", run(s) { cast(s, { crew: true });
+      return { sky: show(s.call("cy", "sky", { hours: 9 })), env: show(set(s, "cy", "environment", { tonemapExposure: 1.2 })), bobEnv: code(set(s, "bob", "environment", { tonemapExposure: 0.8 })), about: show(set(s, "cy", "about", { name: "x", text: "y" })), roles: code(set(s, "cy", "roles:vic", { role: "builder" })),
         access: code(set(s, "cy", "access", { join: "anyone" })), sim: code(set(s, "cy", "physics-engine", { engine: "eidosim@1.0.0" })), simOwner: show(set(s, "olive", "physics-engine", { engine: "eidosim@1.0.0" })), bob: code(s.call("bob", "sky", { hours: 3 })) }; },
-    good: (o) => o.sky === "ok" && o.about === "ok" && o.roles === "rights" && o.access === "rights" && o.sim === "rights" && o.simOwner === "ok" && o.bob === "rights" },
+    good: (o) => o.sky === "ok" && o.env === "ok" && o.bobEnv === "rights" && o.about === "ok" && o.roles === "rights" && o.access === "rights" && o.sim === "rights" && o.simOwner === "ok" && o.bob === "rights" },
   { id: "S3", what: "scripts: can.scripts false refuses a builder's upload and install", run(s) { cast(s);
       role(s, "bob", { role: "builder", can: { scripts: false } });
       s.call("bob", "create", { id: "box", model: "crate", place: { at: [0, 0] } });
@@ -1175,17 +1175,18 @@ const cases: Case[] = [
     good: (o) => (o.role === "builder" && ["build", "editOthers", "scripts", "generate"].every((k) => o.sw?.includes(k)) && o.guest === "builder" && !o.gsw?.includes("generate")) },
 
   // ---------------- P: S6 the person menu (pure) ----------------
-  { id: "P1", what: "personActions: the basic role sees only Mention (a public @name; Message opened a DM tab until whisper was removed, R 10-18), for anyone", run() { const A = RL.personActions;
-      const vis = { id: "v", rank: 0, permissions: [] }; return { a: A?.(vis, { id: "b", rank: 100, role: "builder" }).map((x: any) => x.id), b: A?.(vis, { id: "n", rank: -1, role: "none" }).map((x: any) => x.id) }; },
-    good: (o) => JSON.stringify(o.a) === '["mention"]' && JSON.stringify(o.b) === '["mention"]' },
+  { id: "P1", what: "personActions: the basic role may mention, mute for itself, hide and report, on anyone, an owner included (Message opened a DM tab until whisper was removed, R 10-18)", run() { const A = RL.personActions;
+      const vis = { id: "v", rank: 0, permissions: [] }; return { a: A?.(vis, { id: "b", rank: 100, role: "builder" }).map((x: any) => x.id), b: A?.(vis, { id: "n", rank: 255, role: "owner" }).map((x: any) => x.id) }; },
+    good: (o) => JSON.stringify(o.a) === '["mention","mute-for-me","block","report"]' && JSON.stringify(o.b) === JSON.stringify(o.a) },
   { id: "P2", what: "personActions: a moderator acting on a builder gets warn, mute, kick, ban, role and history — no Ghost (removed 10-20)", run() {
       const mo = { id: "m", rank: 200, permissions: RL.BUILTIN?.moderator ? RL.PERMISSION_NAMES.filter((k: string) => RL.BUILTIN.moderator.can[k]) : [] };
-      return { ids: RL.personActions?.(mo, { id: "b", rank: 100, role: "builder" }).map((x: any) => x.id), muted: RL.personActions?.(mo, { id: "b", rank: 100 }, { muted: true }).map((x: any) => x.id) }; },
-    good: (o) => JSON.stringify(o.ids) === '["mention","warn","mute","kick","ban","role","history"]' && o.muted?.includes("unmute") && !o.muted?.includes("mute") },
+      const all = RL.personActions?.({ id: "v", rank: 0, permissions: [] }, { id: "b", rank: 100 }).map((x: any) => x.id) ?? [];   // everyone's (P1 pins them)
+      return { ids: RL.personActions?.(mo, { id: "b", rank: 100, role: "builder" }).map((x: any) => x.id).filter((x: string) => !all.includes(x)), muted: RL.personActions?.(mo, { id: "b", rank: 100 }, { muted: true }).map((x: any) => x.id) }; },
+    good: (o) => JSON.stringify(o.ids) === '["warn","mute","kick","ban","role","history"]' && o.muted?.includes("unmute") && !o.muted?.includes("mute") },
   { id: "P3", what: "personActions: a moderator acting on a moderator gets no acts, and one dim line saying rank is why", run() {
       const mo = { id: "m", rank: 200, permissions: ["mute", "kick", "ban", "grantRoles"] };
       return RL.personActions?.(mo, { id: "m2", rank: 200, role: "moderator", name: "Moderator" }); },
-    good: (o) => Array.isArray(o) && o.map((x: any) => x.id).join() === "mention,rank-line,history" && /they hold the moderator role; you can't act on equal or higher ranks/.test(o[1].label) && o[1].dim },
+    good: (o) => Array.isArray(o) && o.map((x: any) => x.id).slice(-2).join() === "rank-line,history" && !o.some((x: any) => ["warn", "mute", "kick", "ban"].includes(x.id)) && /they hold the moderator role; you can't act on equal or higher ranks/.test(o.at(-2).label) && o.at(-2).dim },
   { id: "P4", what: "badges: none for the basic role, 'guest' for someone without an account, the role's name otherwise: a built-in's own name lowercased, a world's own as it wrote it (Crew; #448 bot 2)", run() { const B = RL.badgeOf;
       return { v: B?.({ role: "basic" }), g: B?.({ role: "builder", anon: true }), o: B?.({ role: "owner", name: "Owner" }), c: B?.({ role: "crew", name: "Crew" }) }; },
     good: (o) => o.v === null && o.g?.text === "guest" && o.o?.text === "owner" && o.o.tone === "owner" && o.c?.text === "Crew" && o.c.tone === "role" },
@@ -1298,7 +1299,7 @@ const cases: Case[] = [
       return { rank: RL.RANK, builtin: RL.BUILTIN_IDS, reserved: [...(RL.RESERVED_IDS ?? [])].sort(), freeV: RL.isRoleId?.("visitor"), freeN: RL.isRoleId?.("none"),
         custom: show(set(s, "olive", "role-defs", { visitor: { name: "Visitor", rank: 5 } })) }; },
     good: (o) => o.rank?.basic === 0 && !("member" in (o.rank ?? {})) && !("visitor" in (o.rank ?? {})) && !("none" in (o.rank ?? {})) && JSON.stringify(o.builtin) === '["basic","builder","moderator","owner"]'
-      && JSON.stringify(o.reserved) === '["banned","guest","member","owner"]' && o.freeV === true && o.freeN === true && o.custom === "ok" },
+      && JSON.stringify(o.reserved) === '["banned","everyone","guest","holder","member","nobody","occupant","owner","rules","self","team","wearer"]' && o.freeV === true && o.freeN === true && o.custom === "ok" },
   { id: "PL2", what: "a NEW world's newcomers are builders (founding writes default-role builder: starter config); a guest there holds the basic role; an owner demotes one person by hand with a grant of basic", run(s) {
       s.call("olive", "create-world", { title: s.name }); s.call("olive", "create", { id: "crate", model: "crate", place: { at: [0, 0] } });
       const dr = s.w().state().entities["@world"].c["default-role"]; const zed = eff(s, "zed")?.role, guest = eff(s, "guest-1")?.role;
@@ -1359,7 +1360,7 @@ const cases: Case[] = [
         bat2: both(z, "bat2", "grabbable").map((v: any) => v?.who) }; },
     good: (o) => o.a.every((b: any) => b?.name === "A") && o.z.every((b: any) => b?.name === "Z") && o.bat2.every((w: any) => JSON.stringify(w) === '{"roles":["basic"]}') },
   { id: "PL17", what: "fail closed: a stored guest is no role (an old role-defs.guest defines nothing, its holder holds the basic role, a who naming it admits only owners); a stored who naming guest reads as owner on a grabbable, a dynamic thing's physics and a seat, bare or in {roles}", async run() {
-      const G = await import(TREE + "shared/grab.js"), SB = await import(TREE + "shared/sockbody.js");
+      const G = await import(TREE + "shared/grab.js"), SB = await import(TREE + "shared/socket-body.js");
       const s = oldWorld((t) => t.replaceAll('"xguest"', '"guest"')), st = s.w().state(), wc = st.entities["@world"].c;
       return { def: RL.roleDef(wc, "guest"), gil: RL.roleIdOf(wc, "gil"), who: RT.admits(st, "gil", "guest", false), roles: RT.admits(st, "gil", { roles: ["guest"] }, false), olive: RT.admits(st, "olive", "guest", false),
         read: ["guest", { roles: ["guest"] }].flatMap((w) => [G.grabOf({ grabbable: { who: w } })?.who, G.grabOf({ physics: { kind: "dynamic", who: w } })?.who, SB.bodyOf({ action: "sit", who: w })?.who]) }; },
@@ -1372,7 +1373,7 @@ const cases: Case[] = [
         admits: [RT.admits(st, "bob", { roles: ["guest", "builder"] }, false), RT.admits(st, "olive", { roles: ["guest", "builder"] }, false)] }; },
     good: (o) => JSON.stringify(o.stored) === '{"roles":["guest","builder"]}' && /^refused rights: only owners may pull lever/.test(o.bob) && o.olive === "ok" && JSON.stringify(o.admits) === "[false,true]" },
   { id: "PL22", what: "a script's write naming member over a folded basic is elided, as the fold would store it (so a live run appends nothing and the audit's want is the act's): a bare who and {roles}; a real change stays", async run() {
-      const SR = await import(TREE + "shared/protocol/scriptrules.js"); const st = oldWorld().w().state();
+      const SR = await import(TREE + "shared/protocol/script-rules.js"); const st = oldWorld().w().state();
       const op = (id: string, who: any) => ({ op: "set", id, comp: "grabbable", value: { ...st.entities[id].c.grabbable, who } });   // the stored value whole, who respelled
       return { same: SR.elide(st, [op("ball", "member"), op("bat", { roles: ["member", "crew"] })]).length, real: SR.elide(st, [op("ball", "builder")]).length, kept: SR.elide(st, [op("ball", "basic")]).length }; },
     good: (o) => o.same === 0 && o.real === 1 && o.kept === 0 },
@@ -1421,9 +1422,9 @@ const cases: Case[] = [
         .concat(["grabbable", "reactions", "physics"].map((c) => F.foldedValue("ball", c, F.REDACTED) === F.REDACTED)); },
     good: (o) => o.every((x: boolean) => x === true) && o.length === 6 },
   { id: "PL31", what: "a collided world's reason names every id it made its own, each with what it has meant since (guest alone, basic and guest together, basic and member from different days), and a redacted role-defs is said too; every colliding id carries its day and words", async run() {
-      const C = await import(TREE + "server/collided.ts");
-      return { guest: C.collidedWhy(["guest"]), both: C.collidedWhy(["basic", "guest"]), dates: C.collidedWhy(["basic", "member"]), red: C.collidedWhy([C.REDACTED_ID, "basic"]),
-        each: RL.COLLIDING_IDS.map((id: string) => { const w = RL.COLLIDING?.[id]; return !!w && /^\d{4}-\d\d-\d\d$/.test(w.since) && C.collidedWhy([id]).includes(`'${id}' has been ${w.now}`); }) }; },
+      const C = await import(TREE + "server/role-conflict.ts");
+      return { guest: C.roleConflictWhy(["guest"]), both: C.roleConflictWhy(["basic", "guest"]), dates: C.roleConflictWhy(["basic", "member"]), red: C.roleConflictWhy([C.REDACTED_ID, "basic"]),
+        each: RL.COLLIDING_IDS.map((id: string) => { const w = RL.COLLIDING?.[id]; return !!w && /^\d{4}-\d\d-\d\d$/.test(w.since) && C.roleConflictWhy([id]).includes(`'${id}' has been ${w.now}`); }) }; },
     good: (o) => o.guest === "Before 2026-12-06 it made its own role called 'guest'. Since then, 'guest' has been a reserved word, so the roles this world saved can't be read safely."
       && o.both === "Before 2026-12-06 it made its own roles called 'basic' and 'guest'. Since then, 'basic' has been the name of the lowest built-in role and 'guest' has been a reserved word, so the roles this world saved can't be read safely."
       && o.dates === "Before 2026-12-06 it made its own role called 'basic'. Since then, 'basic' has been the name of the lowest built-in role, so the roles this world saved can't be read safely. Before 2026-10-28 it made its own role called 'member'. Since then, 'member' has been a name for the lowest built-in role, so the roles this world saved can't be read safely."
@@ -1477,8 +1478,8 @@ const cases: Case[] = [
     good: (o) => o.b === "Maker and up" && o.c === "Crew and up" && o.n === "rank 120 and up" && o.o === "owners only" && o.d === "Builder and up" },
   { id: "PL7", what: "the doors: open (newcomers build) · public (newcomers play) · invite-only · watch", async run() {
       const A = await import(TREE + "shared/protocol/access.js");
-      return { doors: Object.keys(A.DOORS ?? {}).sort(), open: A.doorWrites?.("open")?.find((x: any) => x.component === "default-role")?.value?.role, pub: A.doorWrites?.("public")?.find((x: any) => x.component === "default-role")?.value?.role,
-        inv: A.doorWrites?.("invite-only")?.[0]?.value?.join, doorOpen: A.doorOf?.({ "default-role": { role: "builder" } }), doorPub: A.doorOf?.({}) }; },
+      return { doors: Object.keys(A.ACCESS_MODES ?? {}).sort(), open: A.accessModeWrites?.("open")?.find((x: any) => x.component === "default-role")?.value?.role, pub: A.accessModeWrites?.("public")?.find((x: any) => x.component === "default-role")?.value?.role,
+        inv: A.accessModeWrites?.("invite-only")?.[0]?.value?.join, doorOpen: A.accessModeOf?.({ "default-role": { role: "builder" } }), doorPub: A.accessModeOf?.({}) }; },
     good: (o) => JSON.stringify(o.doors) === '["invite-only","open","public","watch"]' && o.open === "builder" && o.pub === "basic" && o.inv === "listed" && o.doorOpen === "open" && o.doorPub === "public" },
   { id: "PL9", what: "entryOf: the renderers' credential watches at every door, never embodies, even where anyone may come in (review of #260, #610)", async run() {
       const A = await import(TREE + "shared/protocol/access.js");

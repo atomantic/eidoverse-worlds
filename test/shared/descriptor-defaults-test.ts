@@ -1,14 +1,14 @@
 // test/shared/descriptor-defaults-test.ts — the registry is the schema: every default the records (shared/components.js
-// RECORDS), the inspector (shared/editschema.js) and the hand (shared/grab.js) state equals what the authority writes,
+// RECORDS), the inspector (shared/edit-schema.js) and the hand (shared/grab.js) state equals what the authority writes,
 // materialize(key, {type}), read through the descriptor's editor translation (shared/descriptors.js).
 //   BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 bun test/shared/descriptor-defaults-test.ts
 // Mutation: a registry pendulum period of 2.9 → 2 red.
 import { DESCRIPTORS, editorDefault, materializedOf, toWire, axisLetter, axisVector } from "../../shared/descriptors.js";
-import { COMPONENTS, materialize } from "../../shared/protocol/componentspec.js";
+import { COMPONENTS, materialize } from "../../shared/protocol/component-spec.js";
 import { RECORDS, LIGHT_DEFAULTS } from "../../shared/components.js";
-import { inspectSchema, fieldAt, addOps, editOps } from "../../shared/editschema.js";
+import { inspectSchema, fieldAt, addOps, editOps } from "../../shared/edit-schema.js";
 import { DEFAULTS as GRAB_DEFAULTS } from "../../shared/grab.js";
-import { scratchWorld } from "../harness/scratchworld.ts";
+import { scratchWorld } from "../harness/scratch-world.ts";
 import { admitVideoSources } from "../../shared/video.js";
 // a video names a source the operator admitted (the door refuses any other): this process admits the one the seeds name
 admitVideoSources(["solstice"]);
@@ -27,7 +27,8 @@ const entOf = (d: any): any => {
   const bag = materializedOf(Object.keys(DESCRIPTORS).find((c) => DESCRIPTORS[c] === d)!);
   if (!bag || typeof bag !== "object" || !d.fields.some((f: any) => f.path != null)) return null;
   const value = d.key === "sound" || d.key === "picture" ? { src: "store/x", ...bag } : d.key === "story" ? { title: "t", text: "x", ...bag } : d.key === "text" ? { text: "hi", ...bag } : d.key === "look-at" ? { target: "@viewer", ...bag } : d.key === "particles" ? { effect: "fire", ...bag } : d.key === "video" ? { source: "solstice", ...bag } : bag;
-  return { model: "store/x.glb", pos: [0, 0, 0], yaw: 0, [d.key]: value };
+  const zoned = d.key === "zone" ? { shape: "box", size: [6, 3, 6], ...value } : value;   // a zone names its shape; a GI volume needs its box zone beside it
+  return { model: "store/x.glb", pos: [0, 0, 0], yaw: 0, ...(d.key === "gi-volume" ? { zone: { shape: "box", size: [6, 3, 6] } } : {}), [d.key]: zoned };
 };
 
 console.log("\nevery record default is the registry's, through the translation:");
@@ -71,7 +72,7 @@ console.log("\nthe Inspector offers only what the door takes; every axis takes t
   // Inspector's own planner (editOps) and the real authority, dry
   const target = seed({ pos: [0, 0, 3] });
   // what the door needs beyond the registry bag: a mesh or light is its own thing, a path its points, a file a real link
-  const NEEDS: Record<string, (v: any) => any> = { pivot: () => ({ pos: [0, 0.5, 0] }), parent: () => ({ to: target }), picture: (v) => ({ ...v, src: "https://example.com/x.png" }),
+  const NEEDS: Record<string, (v: any) => any> = { pivot: () => ({ pos: [0, 0.5, 0] }), parent: () => ({ to: target }), picture: (v) => ({ ...v, src: "https://example.com/x.png" }), decal: (v) => ({ ...v, texture: "https://example.com/x.png" }),
     sound: (v) => ({ ...v, src: "https://example.com/x.mp3" }), collider: (v) => ({ shape: "box", ...v }), motion: (v) => (v.type === "path" ? { ...v, points: [[0, 0, 0], [0, 0, 4]] } : v) };
   const ents = [...Object.values(DESCRIPTORS).map((d: any) => { const e = entOf(d); if (!e) return null;
     if (NEEDS[d.key]) e[d.key] = NEEDS[d.key](e[d.key]); if (d.key === "mesh" || d.key === "light") delete e.model; return e; }).filter(Boolean),

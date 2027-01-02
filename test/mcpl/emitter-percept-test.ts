@@ -51,6 +51,15 @@ async function rig(name = "emitters", at: [number, number] = [0, 0]) {
 const FIRE = { effect: "fire", params: { texture: "eidoverse/assets/particle_textures/flame_05.png" } };
 const SMOKE = { effect: "smoke" };
 
+// ---------------------------------------------------------------- what someone I hid builds is in the world, untold
+{
+  const { A, events, spawn, door } = await rig();
+  A.actorIds.set("pest", "u-pest"); A.setHidden("u-pest", "hide", true, "pest"); await spawn("hearth", [2, 0, 0]);
+  const by = async (who: string, x: number) => { await door.act("set", { id: "hearth", component: "transform", value: { pos: [x, 0, 0] } }, { who, at: T0 }); await door.act("set", { id: "hearth", component: "particles", value: x === 3 ? FIRE : SMOKE }, { who, at: T0 }); return [events.length, A.senses.act30.builds, A.entities.get("hearth")?.pos?.[0]]; };
+  const hid = await by("pest", 3), other = await by("antra", 4);
+  check("a hidden person's build changes my world and isn't told or counted; someone else's is both", JSON.stringify(hid) === "[0,0,3]" && other[0] === 1 && other[1] === 2 && other[2] === 4, { hid, other });
+}
+
 // ---------------------------------------------------------------- A: pull perception (look)
 {
   const { ag, spawn, comp, other, door } = await rig();
@@ -66,7 +75,7 @@ const SMOKE = { effect: "smoke" };
 
   // an effect nobody has is refused at the door (effects are documents: an Essential's name or a stored address), so
   // nothing the door can refuse reaches a reader; an older `preset` or an unloaded document is the reader's fallback
-  // (particle_effects.js resolveParticles → ok: false, why)
+  // (particle-effects.js resolveParticles → ok: false, why)
   const plasma = await door.act("set", { id: "hearth", component: "particles", value: { effect: "plasma" } }, { who: "antra", at: T0, live: false });
   check("an effect that is no Essential and no address is refused at the door, naming the Essentials",
     !plasma.ok && plasma.refused?.code === "shape" && /isn't an Essentials effect/.test(plasma.refused.reason) && /\[hearth\][^\n]*emitting fire/.test(ag.look()), JSON.stringify(plasma.refused));
@@ -188,7 +197,7 @@ const SMOKE = { effect: "smoke" };
   await child("hearth-candle", { effect: "fire", scale: 0.025 }, false, [0.4, 0.9, 0]);
   const out = ag.look();
   // a thing's handle may be short ([hearth-]); the child is found by the label it was given
-  const line = (name: string) => out.split("\n").find((l) => name === "hearth" ? l.includes("[hearth] ") : l.includes(`"${name}"`)) ?? "";
+  const line = (name: string) => out.split("\n").find((l) => name === "hearth" ? l.includes("[hearth] ") : l.includes(`«${name}»`)) ?? "";
   check("look() reads the hearth's own emitter and its child's, each on its own thing",
     /emitting fire \(particles;/.test(line("hearth")) && /emitting fire \(particles;[^)]*scale 0\.025/.test(line("candle")) && line("candle").includes("mounted on hearth"), `${line("hearth")} | ${line("candle")}`);
   check("...a scaled one says how small, and one at its own size claims no scale",

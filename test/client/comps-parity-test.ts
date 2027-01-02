@@ -7,17 +7,17 @@
 // very state-change event that folds the rename — synchronously, inside the subscriber, before any paint — the label the
 // Hierarchy row reads (editPanelsDebug().hierFields() tree rows → crate.rename) must equal the label the Inspector reads
 // (inspFields() path flags.label). Before C7c the row read world.js's `comps` Map (synced by the realizer) and the Inspector
-// read the fold: two caches, updated at different moments (that Map is gone: world.js bagOf is the one record). Mutation that
-// MUST go red: give the row a cache beside the fold — in edit/panels.js hierarchyFields, `const lab = bagOf(r.id)?.label;` →
-// `const lab = ((globalThis.__lab ??= {})[r.id] ??= bagOf(r.id)?.label);` — the row then reads the old label while the
+// read the fold: two caches, updated at different moments (that Map is gone: world.js componentMapOf is the one record). Mutation that
+// MUST go red: give the row a cache beside the fold — in edit/panels.js hierarchyFields, `const lab = componentMapOf(r.id)?.label;` →
+// `const lab = ((globalThis.__lab ??= {})[r.id] ??= componentMapOf(r.id)?.label);` — the row then reads the old label while the
 // Inspector reads the new (verified red 2026-11-02).
 // Hygiene (memory reference_browser_probe_hygiene.md): wait on conditions, every gate prints its stage, teardown in finally.
 import { scratchBench, mkCheck } from '../harness/harness.ts';
 import { tryUntil } from '../gate/wait.ts';
-import { pagedEval } from '../harness/idalias.ts';
+import { pagedEval } from '../harness/id-alias.ts';
 
 const { cdp, evalJson: evalRaw, boot, pageErrors, cleanup, die, BASE } = await scratchBench('comps-parity', { worlds: ['parity'], owner: 'editbot', serverEnv: { TRUST_NAMES: '1', ACT_RATE: '1000' } });
-// R 10-17: the page names its crate with a placeholder (test/harness/idalias.ts pageIds); 'crate' in page code is its id
+// R 10-17: the page names its crate with a placeholder (test/harness/id-alias.ts pageIds); 'crate' in page code is its id
 const evalJson = pagedEval(evalRaw, ['crate']);
 const { check, tally } = mkCheck();
 let gpuNote = '';   // gpu-noise.ts: on the last line, the only one a passing suite shows in the gate log
@@ -39,7 +39,7 @@ try {
   const made = await evalJson(`import('/lib/net.js').then((m) => m.sendRequest('create', { id: 'crate', components: { transform: { pos: [1, 0, 2], q: [0, 0, 0, 1], scale: [1, 1, 1] }, label: 'crate' } }))`);
   check('the owner makes a crate (an Empty: no asset to download)', made?.ok === true, JSON.stringify(made?.refused));
   check('…it is realized', await becomes(`import('/lib/world.js').then((m) => !!m.entities.get('crate'))`));
-  await evalJson(`import('/lib/scenegraph.js').then((m) => m.sceneSelect('crate')), true`);
+  await evalJson(`import('/lib/scene-graph.js').then((m) => m.sceneSelect('crate')), true`);
   check('…and selected', await becomes(`import('/lib/edit/panels.js').then((m) => m.editPanelsDebug().selected === 'crate')`));
 
   // the probe: at the change event, read both surfaces' label synchronously

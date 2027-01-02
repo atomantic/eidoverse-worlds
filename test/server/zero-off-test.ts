@@ -16,10 +16,10 @@ const from = (address: string) => ({ upgrade: () => false, requestIP: () => ({ a
 // each probe runs alone in a fresh process with only its setting at 0 (env is read at import, so the imports are inside)
 const ROWS: Record<string, () => Promise<Result>> = {
   GZIP_CACHE_MB: async () => {
-    const g = await import("../../server/gzcache.ts"); let n = 0; const rd = () => { n++; return crypto.getRandomValues(new Uint8Array(20000)); };
+    const g = await import("../../server/gz-cache.ts"); let n = 0; const rd = () => { n++; return crypto.getRandomValues(new Uint8Array(20000)); };
     g.gzipOf("/z", 1, 20000, rd); g.gzipOf("/z", 1, 20000, rd); return { ok: n === 1, detail: { reads: n, ...g.gzStats() } };
   },
-  GZIP_MAX_MB: async () => { const g = await import("../../server/gzcache.ts"); return { ok: g.gzipsAt(1e12), detail: g.gzConfig }; },
+  GZIP_MAX_MB: async () => { const g = await import("../../server/gz-cache.ts"); return { ok: g.gzipsAt(1e12), detail: g.gzConfig }; },
   ANON_IDS_KEPT: async () => {
     const { directoryAt } = await import("../../server/directory.ts"); const d = directoryAt(process.env.SCR + "/d.json");
     const ids: string[] = []; for (let i = 0; i < 50; i++) { const id = d.resolve({ name: "G" + i }); ids.push(id); d.release(id); }
@@ -43,7 +43,7 @@ const ROWS: Record<string, () => Promise<Result>> = {
   // a new name's portrait is taken (the route's guard: at 0, "names held >= max" must not refuse every name)
   THUMBS_MAX: async () => {
     const { route } = await import("../../server/routes.ts");
-    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0]); const st: number[] = [];
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 1, 0, 0, 0, 1, 0]); const st: number[] = [];
     for (const n of ["z-one", "z-two", "z-three"]) st.push((await route(new Request("http://x/thumb?name=" + n, { method: "POST", body: png }), {} as Srv)).status);
     return { ok: st.every((x) => x === 200), detail: st };
   },
@@ -75,7 +75,7 @@ const ROWS: Record<string, () => Promise<Result>> = {
     } finally { await h.cleanup(0); }
   },
   WS_PER_ADDRESS: async () => {
-    const { WS_PER_ADDRESS } = await import("../../server/config.ts"); const { takeSocket } = await import("../../server/sockcount.ts");
+    const { WS_PER_ADDRESS } = await import("../../server/config.ts"); const { takeSocket } = await import("../../server/ws-count.ts");
     let ok = 0; for (let i = 0; i < 1000; i++) if (takeSocket("198.51.100.2", WS_PER_ADDRESS)) ok++; return { ok: WS_PER_ADDRESS === 0 && ok === 1000, detail: { WS_PER_ADDRESS, ok } };
   },
 };

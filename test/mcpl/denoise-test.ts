@@ -120,7 +120,7 @@ console.log("\n━━ agent: jump = one thing not two; long sits still narrate �
   np("digi", "idle");
   np("digi", "jump");
   np("digi", "idle"); // back within the stint window
-  check("jump cycle → one event, no 'gets up'", acts.length === 1 && acts[0] === 'starts "jump"', acts.join(" | "));
+  check("jump cycle → one event, no 'gets up'", acts.length === 1 && acts[0] === 'starts «jump»', acts.join(" | "));
 
   acts.length = 0;
   np("digi", "sit");
@@ -405,6 +405,17 @@ function activityOf(agent: any) {
   return { pulses, window: (ms = ACTIVITY_PULSE_MS) => { now += ms; senses.activityPulse(); } };
 }
 
+// ann, 3 m south, faces me and mo, who stands between us: mo has the words, unless mo's talk_at is off, whatever mo declared
+for (const declares of ["ai", "fox", null]) {
+  const agent = new WorldAgent({ name: "claude", url: noWorldUrl() }); const heard: any[] = []; agent.onEvent = (ev) => { if (ev.kind === "say") heard.push(ev.addressed); };
+  const mo = (talkAt?: false) => agent.people.set("mo", { id: "mo", avatar: "", declares, pose: { p: [0.3, 0, 1.5], yaw: 0, speed: 0, clip: "idle", ...(talkAt === false ? { talkAt } : {}) } } as any);
+  (agent as any).notePose("ann", { p: [0.3, 0, 3], yaw: Math.PI, speed: 0, clip: "idle" });
+  const say = (seq: number) => (agent as any).hearSay({ verb: "say", args: { text: "are you there?" }, actor: "ann", ts: now, seq }, true);
+  mo(); say(1); mo(false); say(2);
+  check(`somebody who declared ${declares ?? "nothing"} and turned talk_at off leaves the words to whoever is behind them`, heard.join() === "false,true", heard.join());
+  agent.close();
+}
+
 console.log("\n━━ agent: activity pulse — regular wakes only while life is near ━━");
 {
   const agent = new WorldAgent({ name: "claude", url: noWorldUrl() }); // at origin
@@ -436,7 +447,7 @@ console.log("\n━━ agent: recurrence is not novelty — ambient scenery dedup
   // real travel: 1.5m inside the window
   np(10); np(11.5);
   window();
-  check("travel makes an ambient pulse", pulses.length === 1 && pulses[0].includes("digi moving about"), JSON.stringify(pulses));
+  check("travel makes an ambient pulse", pulses.length === 1 && pulses[0].includes("⟨digi⟩ moving about"), JSON.stringify(pulses));
   const counts: number[] = []; let x = 11.5;
   for (let t = ACTIVITY_PULSE_MS; t <= ACTIVITY_REFRESH_MS; t += ACTIVITY_PULSE_MS) { np(x = x === 10 ? 11.5 : 10); window(); counts.push(pulses.length); }
   check("same movers again → suppressed (scenery, not news)", counts.length > 1 && counts.slice(0, -1).every((n) => n === 1), JSON.stringify(counts));
@@ -500,11 +511,11 @@ console.log("\n━━ agent: activity dial — the sense is the agent's own to t
   agent.close();
 }
 {
-  const { LEAVE_REASONS, leaveReasonOf, leavePhrase } = await import("../../shared/presencewire.js");
+  const { LEAVE_REASONS, leaveReasonOf, leavePhrase } = await import("../../shared/presence-wire.js");
   const phrases = LEAVE_REASONS.map((r: string) => leavePhrase(r));
   check("#58 leaveReasonOf normalizes unknown/absent values to 'left' and leavePhrase maps all four reasons distinctly",
     leaveReasonOf("timed-out") === "timed-out" && leaveReasonOf("bogus") === "left" && leaveReasonOf(undefined) === "left"
-      && new Set(phrases).size === 4 && leavePhrase("timed-out") === "timed out" && leavePhrase("kicked") === "was removed",
+      && new Set(phrases).size === 4 && leavePhrase("timed-out") === "lost connection" && leavePhrase("kicked") === "was removed",
     JSON.stringify({ LEAVE_REASONS, phrases }));
 }
 clk.restore();

@@ -26,7 +26,7 @@ plugin({
   setup(b) {
     stubResolve(b, /^(\.\.?\/)+core\.js$/, () => ({ path: here('../stubs/core-stub.mjs') }));
     stubResolve(b, /^(\.\.?\/)+assets\.js$/, () => ({ path: here('../stubs/assets-stub.mjs') }));
-    stubResolve(b, /^(\.\.?\/)+(render\/)?loadwork\.js$/, () => ({ path: here('../stubs/loadwork-stub.mjs') }));
+    stubResolve(b, /^(\.\.?\/)+(render\/)?load-work\.js$/, () => ({ path: here('../stubs/load-work-stub.mjs') }));
   },
 });
 
@@ -105,7 +105,7 @@ function stand({ constant = false, pivot = false } = {}) {
   for (const m of ['setLimp', '_park', '_resolveBones', '_humanoidBones', 'setPose',
                    'clearPose', '_applyOverride', '_reachOwned', '_composeBegin', '_composeEnd',
                    '_applyPoseSlot', '_applyAnimSlot', '_handBack', '_rawBegin', '_rawEnd', '_rawRelease', 'playAnimation', '_sampleTrack',
-                   'setEyes', '_releaseHair', '_combHair', 'bakeHipsIntoRoot', '_hipsRest']) {
+                   'setEyes', '_releaseHair', '_combHair', 'bakeHipsIntoRoot', '_hipsRest', 'setPuppetScale']) {
     self[m] = (Avatar.prototype as any)[m];
   }
   // the slice of update() that matters here, in its real order
@@ -953,7 +953,7 @@ console.log('\neased crossfade, interrupted (pre-review B2):');
 
 console.log('\nthe capsule stand-in can be measured and reached (round 2 N1):');
 {
-  const { makeCapsuleVrm } = await import('../../client/lib/avatar/capsulebody.js');
+  const { makeCapsuleVrm } = await import('../../client/lib/avatar/capsule-body.js');
   const v: any = makeCapsuleVrm(); v.scene.updateMatrixWorld(true);
   const self: any = { vrm: v, root: v.scene, _reach: new Map(), _limp: false };
   for (const m of ['setReach', '_measureChain', 'clearReach', 'reachStatus', 'restBonePositions', '_humanoidBones', '_resolveBones']) self[m] = (Avatar.prototype as any)[m];
@@ -1026,7 +1026,7 @@ console.log('\nmeasured jump take-off (#196 review B2):');
     times.every((t) => Math.abs(t - 0.50) < 1e-6), JSON.stringify(times));
 
   // only the jump slot is re-timed: every other slot starts at 0, even with a findable dip in its hips track
-  const { CLIP_SLOTS } = await import('../../shared/clipdefs.js');
+  const { CLIP_SLOTS } = await import('../../shared/clip-defs.js');
   for (const slot of CLIP_SLOTS.filter((x: string) => x !== 'jump')) {
     const { self } = stand();
     for (const m of ['setClip', '_setAction']) self[m] = (Avatar.prototype as any)[m];
@@ -1051,6 +1051,45 @@ console.log('\nmeasured jump take-off (#196 review B2):');
   const fell = { currentSlot: null, _sb: { w: new Map<any, number>([[sit, 1]]) }, actions: { sitchair: undefined, sit, idle } };
   check('…a fallback reads as the slot it really is (the gate then says pose fallback)', play.call(fell) === 'sit');
   check('…and a blend with nothing in it yet is no slot', play.call({ currentSlot: null, _sb: { w: new Map() }, actions: {} }) === null);
+}
+
+// Somebody else's body has only idle and walk; every other clip loads when they first use it, and idle stands in.
+// Mutations (each must go red): ensureClip refuses the slot names; a loaded clip is switched to when it lands.
+{
+  const { setClipFor } = await import('../stubs/assets-stub.mjs');
+  const asked: string[] = []; let land = () => {};
+  const { self } = stand();
+  for (const m of ['setClip', '_setAction', 'ensureClip', 'hydrateClips']) self[m] = (Avatar.prototype as any)[m];
+  setClipFor((_vrm: any, file: string) => { asked.push(file); return new Promise((r) => { land = () => r(new THREE.AnimationClip(file, 1, [])); }); });
+  const landed = async () => { land(); for (let i = 0; i < 4; i++) await null; };
+  self.setClip('sitchair'); self.setClip('sitchair');
+  check('a first sit asks for its file once, and idle stands in', asked.join() === 'sitting_normal_chair' && self.currentSlot === 'idle', `${asked} / ${self.currentSlot}`);
+  await landed(); self.setClip('sitchair');
+  check('…and sits when it lands', self.currentSlot === 'sitchair', self.currentSlot);
+  self.setClip('lie'); self.setClip('idle'); await landed(); self.setClip('idle');
+  check('a clip that lands after they moved on stays silent', self.currentSlot === 'idle' && self.actions.lie?.getEffectiveWeight() === 0, `${self.currentSlot} ${self.actions.lie?.getEffectiveWeight()}`);
+  // Mutation: setSeatBlend starts every clip at weight 0. Somebody seated when I came would rise out of their rest pose.
+  for (const m of ['setSeatBlend', '_applySeatBlend', '_seatAction']) self[m] = (Avatar.prototype as any)[m];
+  self.setClip('sitchair', 0, { fade: 0 }); self.mixer.update(1 / 60);
+  self.setSeatBlend([['sitchair', 1]]); self._applySeatBlend(1 / 60); self.mixer.update(1 / 60);
+  check('a body already in the seat\'s clip stays in it', self.actions.sitchair.getEffectiveWeight() > 0.99, String(self.actions.sitchair.getEffectiveWeight()));
+  self.setSeatBlend(null);
+  // Mutation: setSeatBlend counts only a loaded clip as already playing. On a first sit the idle that stands in dropped to 1/6 and climbed back.
+  self.mixer.update(1); self.actions.idle.time = 0.4;
+  self.setSeatBlend([['sit', 1]]); self._applySeatBlend(1 / 60);
+  check('a first seat still loading: the idle that stands in keeps its weight and its place', self.actions.idle.getEffectiveWeight() > 0.99 && self.actions.idle.time === 0.4, `${self.actions.idle.getEffectiveWeight()} at ${self.actions.idle.time}`);
+  await landed(); self._applySeatBlend(1 / 60);
+  check('…and hands over smoothly when the clip lands', Math.abs(self.actions.idle.getEffectiveWeight() + self.actions.sit.getEffectiveWeight() - 1) < 1e-6 && self.actions.sit.getEffectiveWeight() > 0, `${self.actions.idle.getEffectiveWeight()} + ${self.actions.sit?.getEffectiveWeight()}`);
+  self.setSeatBlend(null);
+  // Mutation: the failed load is kept. One lost download and nobody on that page sits until it's reloaded.
+  const later = globalThis.setTimeout, said = console.warn; let again = () => {}; (globalThis as any).setTimeout = (f: any) => { again = f; }; console.warn = () => {};
+  asked.length = 0; setClipFor(async (_v: any, file: string) => { asked.push(file); throw new Error('offline'); });
+  self.setClip('fall'); for (let i = 0; i < 6; i++) await null; self.setClip('fall'); again(); self.setClip('fall');
+  globalThis.setTimeout = later; console.warn = said;
+  check('a clip whose download failed is asked for again a little later, not every frame', asked.length === 2, asked.join());
+  asked.length = 0; self.setClip('swim'); self.setClip('tread');
+  check('swimming is drawn, so no file is asked for', asked.length === 0, asked.join());
+  setClipFor(async () => null);
 }
 
 // #282: a clip that LOWERS the hips (sit, lie) — the drop belongs to the root, on every screen. A watcher keeps
@@ -1150,8 +1189,8 @@ console.log('\nwings: a rig\'s own fold, from its one-frame wings-folded clip (v
 {
   const { GLTFLoader } = await import('../../client/node_modules/three/examples/jsm/loaders/GLTFLoader.js');
   const { glbOf } = await import('../fixtures/body-fixture.ts');
-  const { WINGS_FOLDED } = await import('../../shared/wingpresence.js');
-  const { rigPosesOf, MAX_RIG_POSES, MAX_POSE_BONES } = await import('../../shared/rigposes.js');
+  const { WINGS_FOLDED } = await import('../../shared/wing-presence.js');
+  const { rigPosesOf, MAX_RIG_POSES, MAX_POSE_BONES } = await import('../../shared/rig-poses.js');
 
   const NAMES = ['L_Wing_Upper', 'L_Wing_Upper_1', 'L_Wing_Upper_2', 'L_Wing_Lower', 'L_Wing_Lower_1', 'L_Wing_Lower_2',
     'R_Wing_Upper', 'R_Wing_Upper_1', 'R_Wing_Upper_2', 'R_Wing_Lower', 'R_Wing_Lower_1', 'R_Wing_Lower_2'];
@@ -1409,6 +1448,24 @@ console.log('\ncreator overlay gesture over moving idle (#555):');
   check('frame after overlay completion clears onceAnim and hands back to moving idle cleanly',
     av.onceAnim === null && mitten.position.y >= 0.49 && mitten.position.y <= 1.51,
     `onceAnim=${!!av.onceAnim} y=${mitten.position.y.toFixed(4)}`);
+}
+
+{ // a body is culled as one sphere made from its bones, so a pose that leaves its bind never takes it out of a view it is in
+  const { cullAsOneBody } = await import('../../client/lib/avatar/body-bounds.js'), { renderer } = await import('../stubs/core-stub.mjs') as any;
+  renderer.info = { ...renderer.info, frame: 1 };
+  const geo = new THREE.BoxGeometry(0.4, 1.8, 0.4).translate(0, 0.9, 0), n = geo.attributes.position.count;   // the top half on the second bone
+  geo.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(Array.from({ length: n }, (_, i) => [geo.attributes.position.getY(i) > 0.9 ? 1 : 0, 0, 0, 0]).flat(), 4));
+  geo.setAttribute('skinWeight', new THREE.Float32BufferAttribute(Array.from({ length: n }, () => [1, 0, 0, 0]).flat(), 4));
+  const hips = new THREE.Bone(), arm = new THREE.Bone(), root = new THREE.Group(), mesh = new THREE.SkinnedMesh(geo, new THREE.MeshBasicMaterial()); hips.position.y = 0.9; hips.add(arm); mesh.add(hips); root.add(mesh); root.updateMatrixWorld(true);
+  mesh.bind(new THREE.Skeleton([hips, arm])); const on = cullAsOneBody(root, renderer), cam = new THREE.PerspectiveCamera(40, 1, 0.1, 100), view = new THREE.Frustum();
+  const inView = (x: number, to: number) => { renderer.info.frame++; cam.position.set(x, 1, 0); cam.lookAt(x, 1, to); cam.updateMatrixWorld(true); view.setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse)); return mesh.frustumCulled && mesh.intersectsFrustum(view); };
+  root.position.set(0, 0, -8); root.updateMatrixWorld(true); const ahead = inView(0, -1), behind = inView(0, 1);
+  arm.position.set(30, 0, 0); root.updateMatrixWorld(true); const thrown = inView(30, -1);   // a limb 30 m from where it was bound (a ragdoll, a stretched rig)
+  check('a body in front is drawn, one behind the view is not, and one whose limb is far from its bind is drawn where the limb is', on && ahead && !behind && thrown, JSON.stringify({ on, ahead, behind, thrown }));
+  const mitten = new THREE.BoxGeometry(0.1, 0.1, 0.1).translate(6, 1, 0), k = mitten.attributes.position.count, one = new THREE.Bone(), cloud = new THREE.Group();   // a hand floating 6 m from the one bone it hangs on
+  mitten.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(new Array(k * 4).fill(0), 4)); mitten.setAttribute('skinWeight', new THREE.Float32BufferAttribute(Array.from({ length: k }, () => [1, 0, 0, 0]).flat(), 4));
+  const hand = new THREE.SkinnedMesh(mitten, new THREE.MeshBasicMaterial()); hand.add(one); cloud.add(hand); cloud.position.z = -8; cloud.updateMatrixWorld(true); hand.bind(new THREE.Skeleton([one]), new THREE.Matrix4()); cullAsOneBody(cloud, renderer);
+  inView(6, -1); check('a hand that floats far from its bone is drawn when you look at it', hand.intersectsFrustum(view));
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

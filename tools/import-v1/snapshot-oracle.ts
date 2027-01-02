@@ -22,17 +22,17 @@ const { readLog, fold } = await import("../../shared/protocol/fold.js");
 const { translateV1World, warmHulls, hullBox, presetTranslatorProvenance } = await import("./world.ts");
 if (process.env.ORACLE_PROVENANCE) presetTranslatorProvenance(JSON.parse(process.env.ORACLE_PROVENANCE));
 const { lampsOf } = await import("./lamps.ts");
-const { contentAddressOf } = await import("../../server/eidoindex.ts");
-const { openLive } = await import("../../server/livehost.ts");
-const { ENGINE_CATALOGUE } = await import("../../server/modelcatalogue.ts");
+const { contentAddressOf } = await import("../../server/eido-index.ts");
+const { openLive } = await import("../../server/live-host.ts");
+const { ENGINE_CATALOGUE } = await import("../../server/model-catalogue.ts");
 const { opsOf: _opsOf } = await import("../../shared/protocol/fold.js");
 const opsQuiet = (e: any) => { try { return _opsOf(e); } catch { return []; } };
 const { isSocketC } = await import("../../shared/protocol/authority/sockets.js");
 const { liftProjection } = await import("./shapes.js");
 const { socketQ } = await import("../../shared/components.js");
-const FA = await import("../../shared/flora_args.js");
-const { directoryFileIn } = await import("../../server/keyfiles.ts");
-const { HN_ISS } = await import("../../server/auth.ts");
+const FA = await import("../../shared/flora-args.js");
+const { directoryFileIn } = await import("../../server/key-files.ts");
+const { IDENTITY_ISSUER } = await import("../../server/auth.ts");
 
 const TOL = 1e-9;
 const SHOW = Number(process.env.ORACLE_SHOW ?? 8);
@@ -119,9 +119,9 @@ export function whoFrom(worldsDir, { idOfName, idOfSub } = {}) {
     const acct = sub ?? (isAccountName(name) ? name : undefined);
     if (acct !== undefined) {
       if (bySub.has(acct)) return bySub.get(acct);
-      if (bySub.has(`aid1:${HN_ISS}:${acct}`)) return bySub.get(`aid1:${HN_ISS}:${acct}`);
+      if (bySub.has(`aid1:${IDENTITY_ISSUER}:${acct}`)) return bySub.get(`aid1:${IDENTITY_ISSUER}:${acct}`);
       if (lowered && sub === undefined) {
-        const low = acct.toLowerCase(), lowAid = `aid1:${HN_ISS}:${acct}`.toLowerCase();
+        const low = acct.toLowerCase(), lowAid = `aid1:${IDENTITY_ISSUER}:${acct}`.toLowerCase();
         const c = new Set([...bySub].filter(([s]) => s.toLowerCase() === low || s.toLowerCase() === lowAid).map(([, id]) => id));
         if (c.size === 1) return [...c][0]; }
       unresolved.push({ name, sub, candidates: 0 }); return `?unresolved:${name}`; }

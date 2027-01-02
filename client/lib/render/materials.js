@@ -1,8 +1,9 @@
 import { THREE, TSL, sun, ground, renderer } from '../core.js';
-import { report, CONFIG, bus } from '../base.js';
-import { serverNow } from '../serverclock.js';
+import { report, CONFIG } from '../base.js';
+import { serverNow } from '../server-clock.js';
 import { registerFoliage } from '../vegetation/foliage.js';
 import { state } from '../state.js';
+import { shadowMaskBase, sharedNodes } from './layers.js';
 import { effectiveSky } from '../../../shared/forecast.js';
 import { mulberry32 } from '../../../shared/rand.js';
 
@@ -105,12 +106,16 @@ function pnUngated() {
 }
 
 function wrapMaterial(mat, receiver, pbr) {
+  const { colorNode: c, roughnessNode: r, metalnessNode: m } = mat, dry = !!(mat.userData?.noPuddles || receiver?.userData?.noPuddles);
+  Object.assign(mat, sharedNodes(c ?? r ?? m ?? materialColor, `wet ${c?.id} ${r?.id} ${m?.id} ${dry} ${pbr}`, () => wetNodes(mat, dry, pbr)));
+  mat.needsUpdate = true;
+}
+function wetNodes(mat, dry, pbr) {
   const upMask = clamp(normalWorld.y, 0, 1).pow(2).mul(U.wet);
-  const puddleGate = (mat.userData?.noPuddles || receiver?.userData?.noPuddles)
-    ? float(0) : float(1);
+  const puddleGate = dry ? float(0) : float(1);
   const flat = smoothstep(0.985, 0.998, normalWorld.y);
   const gates = CONFIG.params.get('pudgate') !== '0';
-  const noPud = gates && (!pbr || !!(mat.userData?.noPuddles || receiver?.userData?.noPuddles));
+  const noPud = gates && (!pbr || dry);
   const pnNode = noPud ? null : !gates ? pnUngated() : Fn(() => {
     const pnv = float(0).toVar();
     If(U.wet.greaterThan(0.35), () => {
@@ -141,14 +146,14 @@ function wrapMaterial(mat, receiver, pbr) {
     .mul(mix(vec3(1, 1, 1), vec3(0.84, 0.91, 1.0), pDepth.mul(0.7)));
   const finalWetRgb = mix(wetCol, waterFloor, puddle);
   const rgb = pbr ? finalWetRgb.mul(cloudShade()) : finalWetRgb;
-  mat.colorNode = vec4(rgb, baseColor4.a);
+  const wet = { colorNode: vec4(rgb, baseColor4.a) };
   if (pbr) {
     const baseRough = mat.roughnessNode ?? materialRoughness;
-    mat.roughnessNode = mix(mix(baseRough, float(0.10), upMask.mul(0.8)), float(0.045), puddle);
+    wet.roughnessNode = mix(mix(baseRough, float(0.10), upMask.mul(0.8)), float(0.045), puddle);
     const baseMetal = mat.metalnessNode ?? materialMetalness;
-    mat.metalnessNode = mix(baseMetal, float(0), puddle);
+    wet.metalnessNode = mix(baseMetal, float(0), puddle);
   }
-  mat.needsUpdate = true;
+  return wet;
 }
 
 const preparedMats = new WeakSet();
@@ -189,7 +194,7 @@ function upgradeTransmissive(mesh, m) {
       else nm[k] = v;
     }
     nm.name = m.name;
-    // transmission composites against the backdrop, so the material must be in the transparent pass (warmqueue.js
+    // transmission composites against the backdrop, so the material must be in the transparent pass (warm-queue.js
     // already treats transmission > 0 as transparent)
     nm.transparent = true;
     nm.needsUpdate = true;
@@ -220,8 +225,8 @@ export function prepareMaterial(mat, receiver = null) {
     || (mat.roughness !== undefined && mat.metalness !== undefined);
   if (!mat.userData.envWrapped) { wrapMaterial(mat, receiver, pbr); mat.userData.envWrapped = true; }
   if (!mat.userData.shadowFade) {
-    const mask = mat.maskShadowNode ?? mat.maskNode;   // maskShadowNode wins over maskNode in three's depth pass
-    mat.maskShadowNode = mask ? FADE_MASK.and(bool(mask)) : FADE_MASK;
+    const mask = shadowMaskBase(mat.maskShadowNode) ?? mat.maskNode;   // maskShadowNode wins over maskNode in three's depth pass; never wrap lightrig's alpha cut (it is rebuilt per material)
+    mat.maskShadowNode = mask ? sharedNodes(mask, 'fade', () => FADE_MASK.and(bool(mask))) : FADE_MASK;
     mat.userData.shadowFade = true;
   }
   stats.wrapped++;
@@ -242,33 +247,6 @@ export function setBodyShadows(root, on = true) {
   return n;
 }
 
-const PREF_MY_SHADOW = 'ew-my-shadow';
-export function myShadowPref() { try { return localStorage.getItem(PREF_MY_SHADOW) === '1'; } catch { return false; } }
-export function setMyShadowPref(on) {
-  try { localStorage.setItem(PREF_MY_SHADOW, on ? '1' : '0'); } catch { /* private window */ }
-  bus.emit('my-shadow', !!on);
-}
-/** Decide and apply the own body's shadows: the pref or its lamp. Before a flip on, `lit(label, getMeshes)` warms
- *  the lit+shadow pipelines and `warm(label, getMeshes)` the depth pass, both off the frame. `pref` may be a getter:
- *  the decision is re-read after the warms; `still()` says whether the body is still the one worn. */
-export async function applyOwnBodyShadow(av, { pref = myShadowPref, warm = null, lit = null, still = () => true } = {}) {
-  const root = av?.vrm?.scene;
-  if (!root?.traverse) return false;
-  const read = () => (typeof pref === 'function' ? !!pref() : !!pref) || !!av._lamps?.length;
-  if (read() && !av._bodyWarm && (warm || lit)) {
-    const meshes = [];
-    root.traverse((o) => { if (o.isMesh && !BODY_NO_CAST.test(o.name || '')) meshes.push(o); });
-    let ran = false;
-    const get = () => { if (!still()) return []; ran = true; return meshes; };
-    if (lit) await lit('lit me', get);
-    if (warm) await warm('depth me', get);
-    if (ran) av._bodyWarm = true;
-    if (!still()) return false;
-  }
-  const want = read();
-  setBodyShadows(root, want);
-  return want;
-}
 
 /** Pass a whole object through the factory: marks every mesh so the toolkit's sweeps skip it, applies the
  *  shadow-receiving policy for its kind, and wraps every material. Idempotent; call before the first compile. */
@@ -317,7 +295,7 @@ const _dir = new THREE.Vector3();
 
 function deriveTargets() {
   const a = state.st?.sky;
-  if (!a) { target.wet = 0; target.cover = 0; return; }
+  if (!a || a.system === 'skymesh') { target.wet = 0; target.cover = 0; return; }   // the default sky has no weather, whatever a stored one had
   const eff = effectiveSky(a, serverNow(), cursor);
   cursor = eff.cursor;
   const w = eff.weather && WET[eff.weather] !== undefined ? eff.weather : 'clear';

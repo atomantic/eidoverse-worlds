@@ -1,19 +1,19 @@
 import { CONFIG, bus, report } from '../../base.js';
-import { isNewWorldName, isFoundWorldName } from '../../../../shared/worldname.js';
-import { SHOVE_REACH } from '../../../../shared/protocol/physconst.js';
+import { isNewWorldName, isFoundWorldName } from '../../../../shared/world-name.js';
+import { SHOVE_REACH } from '../../../../shared/protocol/phys-const.js';
 import { CUSTOM_ID, isOwner, effectiveOf, roleWords, roleName } from '../../../../shared/protocol/roles.js';
-import { DOORS, doorOf, doorWrites, durationMs, leftWords, notADoor } from '../../../../shared/protocol/access.js';
+import { ACCESS_MODES, accessModeOf, accessModeWrites, durationMs, leftWords, unknownAccessMode } from '../../../../shared/protocol/access.js';
 import { actorName as actorLabel } from '../../../../shared/protocol/names.js';
 const worldComponents = () => replica.st?.entities?.['@world']?.c ?? {};
 import { captureFrame } from '../../render/capture.js';
 import { register, dispatch } from './registry.js';
-import { plain } from '../plainwords.js';
-import { entities, worldHasOwner, bagOf, avatarMounts } from '../../world.js';
-import { resolveThing, handleOf } from '../../../../shared/thingref.js';
-function thingNamed(word) {
+import { plain } from '../entity-names.js';
+import { entities, worldHasOwner, componentMapOf, avatarMounts } from '../../world.js';
+import { resolveEntity, handleOf } from '../../../../shared/entity-ref.js';
+function entityNamed(word) {
   if (!word) return null;
   const visibleIds = [...entities.keys()].filter((id) => clientLevelFor(id) !== 'none');
-  const r = resolveThing(word, visibleIds.map((id) => ({ id, label: bagOf(id)?.label })));
+  const r = resolveEntity(word, visibleIds.map((id) => ({ id, label: componentMapOf(id)?.label })));
   if (r.id) return { id: r.id };
   if (r.ambiguous) return { err: `"${word}" names ${r.ambiguous.length} things — say which (its handle works): ${r.ambiguous.slice(0, 6).map((t) => `${typeof t.label === 'string' ? `"${t.label}" ` : ''}#${handleOf(t.id, visibleIds)}`).join(', ')}` };
   return null;
@@ -22,25 +22,27 @@ import {
   net, replica, identityOf, sendMod, sendPuppet, sendWorldFork, sendWorldFound, sendWorldReset, requestDebug, sendRequest,
 } from '../../net.js';
 import { remotes } from '../../player/remotes.js';
-import { serverNow, serverUntil } from '../../serverclock.js';
-import { myState, flightReport, standUp, sitHere, flying, offGround, unstickMe, respawnAsked } from '../../player/controller.js';
-import { punt as puntThing, grab, put, drop, throwHeld } from '../../thingphysics.js';
+import { serverNow, serverUntil } from '../../server-clock.js';
+import { myState, loopAnim, flightReport, standUp, sitHere, flying, offGround, unstickMe, respawnAsked } from '../../player/controller.js';
+import { punt as puntThing, grab, put, drop, throwHeld } from '../../hand-actions.js';
 import { logChat } from '../chat.js';
 import { toggleHelp, flashHint } from '../ui.js';
-import { sceneAttach, sceneDetach } from '../../scenegraph.js';
+import { sceneAttach, sceneDetach } from '../../scene-graph.js';
 import { ANIM_ORDER, ANIM_CLIPS } from '../../avatar/avatar.js';
-import { LOCOMOTION_SLOTS } from '../../../../shared/clipdefs.js';
+import { LOCOMOTION_SLOTS } from '../../../../shared/clip-defs.js';
 import { setPushable, pushable } from '../../player/consent.js';
-import { trySitOn, vacateSeat } from '../../player/localbody.js';
-import { getMe } from '../../player/mybody.js';
-import { clearMyReach, limbLabel, myReachLimbs, myDefaultReachLimb, contactSpecsOf, reachToward } from '../../player/reachnet.js';
+import { trySitOn, vacateSeat } from '../../player/local-body.js';
+import { getMe } from '../../player/my-body.js';
+import { clearMyReach, limbLabel, myReachLimbs, myDefaultReachLimb, contactSpecsOf, reachToward } from '../../player/reach-net.js';
 import { SIM_ID } from '../../../../shared/sim.js';
-import { keyLabel } from '../../../../shared/input.js';
+import { keyLabel, isMac } from '../../../../shared/input.js';
 import { send, clientLevelFor } from '../../edit/writes.js';
 import * as OP from '../../../../shared/requests.js';
 import { canonicalPoint, CONTACT_POINTS } from '../../../../shared/contact.js';
-import { canonicalLimb } from '../../../../shared/reachwire.js';
-import { panelAlpha, setPanelAlpha } from '../stylepanel.js';
+import { canonicalLimb } from '../../../../shared/reach-wire.js';
+import { endedWords, heldWords } from '../../../../shared/reach-meet.js';
+import { declaredLabel } from '../../../../shared/declares.js';
+import { panelAlpha, setPanelAlpha } from '../style-panel.js';
 import { readFrameIdentityName } from '../../../../shared/portosframe.js';   // fork-only: /name under a PortOS host
 import { portosSession, requestIdentityRename } from '../../portosframe.js';
 
@@ -73,7 +75,7 @@ async function lookupPerson(name) {
   return r?.ok ? r.people ?? [] : null;
 }
 const extras = (has) => [['generate', '+gen'], ['fly', '+fly']].filter(([k]) => has(k)).map(([, w]) => ` ${w}`).join('');
-const personLine = (p) => `${p.name}: ${p.role}${extras((k) => effectiveOf(worldComponents(), p.id, { anon: !!p.guest }).can[k])}${p.guest ? ' (a guest)' : ''}${typeof p.declares === 'string' ? ` (declares ${p.declares})` : ''}${p.here ? '' : ', not here now'}${p.banned ? ', banned' : ''}`;
+const personLine = (p) => `${p.name}: ${p.role}${extras((k) => effectiveOf(worldComponents(), p.id, { anon: !!p.guest }).can[k])}${p.guest ? ' (a guest)' : ''}${typeof p.declares === 'string' ? ` (declares ${declaredLabel(p.declares)})` : ''}${p.here ? '' : ', not here now'}${p.banned ? ', banned' : ''}`;
 async function onePerson(name, what) {
   const id = identityOf(name); if (id) return id;
   const ppl = await lookupPerson(name);
@@ -148,20 +150,20 @@ register('revoke', (arg) => {
 register('access', (arg) => {
   const a = (arg || '').trim().toLowerCase();
   if (!a) return showMembers();
-  const door = { 'invite-only': 'invite-only', invite: 'invite-only', private: 'invite-only', closed: 'invite-only', listed: 'invite-only', watch: 'watch', spectators: 'watch',
+  const mode = { 'invite-only': 'invite-only', invite: 'invite-only', private: 'invite-only', closed: 'invite-only', listed: 'invite-only', watch: 'watch', spectators: 'watch',
                  public: 'public', open: 'open', builders: 'open' }[a];
-  if (!door) return logChat('*', notADoor(a, worldComponents()));
-  const ws = doorWrites(door, worldComponents());
+  if (!mode) return logChat('*', unknownAccessMode(a, worldComponents()));
+  const ws = accessModeWrites(mode, worldComponents());
   const ops = ws.map((w) => ({ verb: 'set', args: { id: '@world', component: w.component, value: w.value } }));
-  send(ops.length === 1 ? ops[0] : { verb: 'batch', args: { requests: ops } }, { what: `make this world ${door === 'invite-only' ? 'invite-only' : door === 'watch' ? 'watch only' : door}`, record: false });
+  send(ops.length === 1 ? ops[0] : { verb: 'batch', args: { requests: ops } }, { what: `make this world ${mode === 'invite-only' ? 'invite-only' : mode === 'watch' ? 'watch only' : mode}`, record: false });
 });
 register('members', () => showMembers());
 function showMembers() {
-  const wc = worldComponents(), now = serverNow();
-  const door = doorOf(wc);
-  const rows = Object.entries(wc).filter(([k, v]) => k.startsWith('roles:') && v && typeof v === 'object')
-    .map(([k, v]) => `${actorLabel(k.slice(6))} — ${roleName(wc, v.role)}${Number.isSafeInteger(v.until) ? ` (${leftWords(v.until, now)})` : ''}`);
-  logChat('*', `who can come into "${CONFIG.world}": ${door === 'signed-in' ? 'anyone signed in' : DOORS[door]}${rows.length ? `\n${rows.join('\n')}` : '\nnobody is listed by name'}`);
+  const worldComp = worldComponents(), now = serverNow();
+  const mode = accessModeOf(worldComp);
+  const rows = Object.entries(worldComp).filter(([k, v]) => k.startsWith('roles:') && v && typeof v === 'object')
+    .map(([k, v]) => `${actorLabel(k.slice(6))} — ${roleName(worldComp, v.role)}${Number.isSafeInteger(v.until) ? ` (${leftWords(v.until, now)})` : ''}`);
+  logChat('*', `who can come into "${CONFIG.world}": ${mode === 'signed-in' ? 'anyone signed in' : ACCESS_MODES[mode]}${rows.length ? `\n${rows.join('\n')}` : '\nnobody is listed by name'}`);
 }
 
 function moderate(cmd, arg) {
@@ -201,10 +203,10 @@ register('grab', (arg) => grab((arg || '').trim() || undefined));
 register('put', (arg) => {   // /put [held] · /put <held> on|in|onto|into <thing> [socket]; a label may be several words, or quoted
   const unq = (x) => x.trim().replace(/^(["'])(.*)\1$/, '$2'), line = (arg || '').trim();
   const into = /^(.+?)\s+(?:on|in|onto|into)\s+(.+)$/i.exec(line);
-  if (!into) { const w = unq(line); const t = thingNamed(w); if (t?.err) return logChat('*', t.err); return put(t?.id ?? (w || undefined)); }
-  const held = thingNamed(unq(into[1])); if (held?.err) return logChat('*', held.err);
-  const rest = into[2].trim(); let to = thingNamed(unq(rest)), socket = null;
-  if (!to && /\s/.test(rest)) { const i = rest.lastIndexOf(' '); to = thingNamed(unq(rest.slice(0, i))); socket = rest.slice(i + 1); }
+  if (!into) { const w = unq(line); const t = entityNamed(w); if (t?.err) return logChat('*', t.err); return put(t?.id ?? (w || undefined)); }
+  const held = entityNamed(unq(into[1])); if (held?.err) return logChat('*', held.err);
+  const rest = into[2].trim(); let to = entityNamed(unq(rest)), socket = null;
+  if (!to && /\s/.test(rest)) { const i = rest.lastIndexOf(' '); to = entityNamed(unq(rest.slice(0, i))); socket = rest.slice(i + 1); }
   if (to?.err) return logChat('*', to.err);
   if (!to) return logChat('*', `nothing here called "${unq(rest)}"`);
   put(held?.id ?? unq(into[1]), null, { to: to.id, socket });
@@ -271,14 +273,14 @@ register('sculpt', async (arg) => {
   if (!BRUSHES.includes(brush)) return logChat('*', `/sculpt ${BRUSHES.join('|')} [radius] [strength] — for one, /sculpt lower 3 0.4 takes 0.4 m off the ground where you stand, fading to nothing 3 m away`);
   const adds = brush === 'raise' || brush === 'lower';
   const r = await send({ verb: 'sculpt', args: { brush, path: [[+myState.pos.x.toFixed(2), +myState.pos.z.toFixed(2)]], radius: nums[0] ?? 3, ...(nums[1] !== undefined ? { strength: nums[1] } : adds ? { strength: 0.25 } : {}) } }, { what: `sculpting (${brush})` });
-  if (r?.ok && r.sculpted) logChat('*', `${brush}: the ground here went from ${r.sculpted.was.toFixed(2)} m to ${r.sculpted.now.toFixed(2)} m (Ctrl+Z takes it back)`);
+  if (r?.ok && r.sculpted) logChat('*', `${brush}: the ground here went from ${r.sculpted.was.toFixed(2)} m to ${r.sculpted.now.toFixed(2)} m (${keyLabel('edit:undo', { mac: isMac })} takes it back)`);
 });
 
 register('push', (arg) => {
   const REACH = SHOVE_REACH;
   const parts = (arg || '').trim().split(/\s+/).filter(Boolean);
   const named = parts.find((p) => !/^[\d.]+$/.test(p));
-  { const t = thingNamed(named); if (t?.err) return logChat('*', t.err); if (t) { send(OP.use(t.id, 'push'), { what: `push ${named}` }); return; } }
+  { const t = entityNamed(named); if (t?.err) return logChat('*', t.err); if (t) { send(OP.use(t.id, 'push'), { what: `push ${named}` }); return; } }
   const pow = Math.min(4, Math.max(0.5, parseFloat(parts.find((p) => /^[\d.]+$/.test(p))) || 2.2));
   let target = named ?? null;
   if (!target) {
@@ -429,7 +431,7 @@ register('debug', (arg) => {
 register('receipt', (arg) => {
   const secs = Math.min(20, Math.max(1, parseInt(arg, 10) || 5));
   logChat('*', `sampling frames for ${secs} s — keep this tab in front`);
-  import('../../debug/perfscope.js').then((m) => m.perfReceipt({ secs })).then((r) => {
+  import('../../debug/perf-scope.js').then((m) => m.perfReceipt({ secs })).then((r) => {
     const a = document.createElement('a');
     // a data: URL, as saveScreenshot's: no blob URL to revoke, and nothing modhole MH1 has to vouch for
     a.href = `data:application/json;charset=utf-8,${encodeURIComponent(JSON.stringify(r, null, 1))}`;
@@ -444,7 +446,7 @@ register('receipt', (arg) => {
 register('mount', (arg) => {
   const [childW, parentW, slot] = (arg || '').trim().split(/\s+/);
   if (!childW || !parentW) return logChat('*', 'usage: /mount <thing> <onto> [slot] — parents one thing to another, keeping its pose');
-  const c = thingNamed(childW), p = thingNamed(parentW); const e = c?.err ?? p?.err; if (e) return logChat('*', e);
+  const c = entityNamed(childW), p = entityNamed(parentW); const e = c?.err ?? p?.err; if (e) return logChat('*', e);
   if (!c || !p || !entities.get(c.id) || !entities.get(p.id)) return logChat('*', 'both things must exist (and be loaded) here');
   sceneAttach(c.id, p.id, slot);
 });
@@ -452,7 +454,7 @@ register('mount', (arg) => {
 register('dismount', (arg) => {
   const word = (arg || '').trim();
   if (!word) return logChat('*', 'usage: /dismount <thing>');
-  const t = thingNamed(word); if (t?.err) return logChat('*', t.err);
+  const t = entityNamed(word); if (t?.err) return logChat('*', t.err);
   if (!t || !entities.get(t.id)?.userData?.mountedTo) return logChat('*', `${word} isn't mounted on anything`);
   sceneDetach(t.id);
 });
@@ -460,7 +462,7 @@ register('dismount', (arg) => {
 register('use', (arg) => {
   const [word, action] = (arg || '').trim().split(/\s+/);
   if (!word) return logChat('*', 'usage: /use <thing> [action] — e.g. /push swing1');
-  const t = thingNamed(word); if (t?.err) return logChat('*', t.err);
+  const t = entityNamed(word); if (t?.err) return logChat('*', t.err);
   if (!t) return logChat('*', `nothing here called "${word}"`);
   const id = t.id;
   send(OP.use(id, action || null), { what: action ? `${action} ${id}` : `use ${id}` });
@@ -473,7 +475,7 @@ const UNSTUCK_SAID = {
 };
 const BACK = '/respawn takes you back to the world\'s arrival place.';
 const seatedWords = (cmd) => `You're on a seat. Get off first (${keyLabel('leave')}), then use /${cmd}.`;
-const seated = () => avatarMounts.has(CONFIG.name);   // mounted at all, as localbody.js and the agent's myOccupancy read it
+const seated = () => avatarMounts.has(CONFIG.name);   // mounted at all, as local-body.js and the agent's myOccupancy read it
 const fixSaid = (fix) => (fix && !/teleport/.test(fix) ? ` (${fix})` : '');   // a refused walk's fix may offer a teleport: the reply names /respawn instead
 const refusedWords = (r) => (r.refused?.didntLand ? `You stay where you are. The world didn't answer in time, and it still has you at ${r.refused.at.map((n) => n.toFixed(1)).join(', ')}, so the move didn't land.`
   : r.refused?.mayHaveLanded ? `You stay where you are for now. The world hasn't answered yet, so the move may still land (${r.refused.reason}).`
@@ -496,7 +498,7 @@ register('respawn', async () => {
 register('occupy', (arg) => {   // /ride and /drive too: any station; its action only names what you do there
   const [word, slot] = (arg || '').trim().split(/\s+/);
   if (!word) return logChat('*', 'usage: /occupy <thing> [socket] — get on a seat or station (/vacate gets you off)');
-  const t = thingNamed(word); if (t?.err) return logChat('*', t.err);
+  const t = entityNamed(word); if (t?.err) return logChat('*', t.err);
   if (!t) return logChat('*', `nothing here called "${word}"`);
   if (!trySitOn(t.id, slot || null)) logChat('*', `${word} has no free seat or station${slot ? ` called "${slot}"` : ''}`);
 });
@@ -506,7 +508,7 @@ register('stand', (arg) => { if (/^up$/i.test((arg || '').trim())) standUp(); el
 register('sit', (arg) => {
   const [word, slot] = (arg || '').trim().split(/\s+/);
   if (!word || /^(ground|here)$/i.test(word)) { sitHere(); return; }   // the command is literal: seats only by name; X is the contextual one (#152)
-  const t = thingNamed(word); if (t?.err) return logChat('*', t.err);
+  const t = entityNamed(word); if (t?.err) return logChat('*', t.err);
   if (!t) return logChat('*', `nothing here called "${word}"`);
   if (!trySitOn(t.id, slot || null)) logChat('*', `${word} has no free seat${slot ? ` called "${slot}"` : ''}`);
 });
@@ -520,12 +522,15 @@ register('anim', (arg) => {
   const allowed = isNonHumanoid
     ? bodyClips
     : [...new Set([...Object.keys(ANIM_CLIPS), ...ANIM_ORDER, ...bodyClips])];
-  const name = allowed.find((k) => k.toLowerCase() === raw.toLowerCase()) ?? '';
+  const called = (s) => allowed.find((k) => k.toLowerCase() === s.toLowerCase());
+  const whole = called(raw);
+  const name = whole ?? called(raw.replace(/\s+once$/i, '')) ?? '';
   if (!name) {
     return logChat('*', allowed.length
       ? `actions: ${allowed.join(', ')}`
       : 'this body has no gesture animations');
   }
+  if (whole && loopAnim(name)) return;   // the command starts it; /stand up, a step or its button stops it
   Promise.resolve(me?.playOnce(name)).then((res) => {
     if (res && res.ok === false) {
       logChat('*', `this body doesn't have a "${name}" animation${allowed.length ? ` (available: ${allowed.join(', ')})` : ''}`);
@@ -535,6 +540,10 @@ register('anim', (arg) => {
   });
 });
 
+const lookSaid = (ask) => import('../look-around.js').then((m) => logChat('*', ask(m), '', { answer: true }), (e) => logChat('*', `couldn't look around (${e.message})`));
+register('look', (arg) => { const at = (arg || '').trim().replace(/^at\s+/i, ''), part = at.toLowerCase();
+  lookSaid((m) => m.lookAround(part === 'more' || part === 'all' ? { part } : { at })); });
+register('where', () => lookSaid((m) => m.lookAround({ part: 'me' })));
 register('goto', (arg) => {
   const target = [...remotes.values()].find((r) =>
     r.id.toLowerCase() === (arg || '').trim().toLowerCase());
@@ -556,7 +565,7 @@ register('rename', (arg) => {
     if (portosSession()) return logChat('*', 'this embedded host cannot change your identity — use its identity settings, then re-enter the world');
     return logChat('*', 'a guest visit keeps the name it was admitted with — use your home host\'s identity settings');
   }
-  logChat('*', "renaming mid-session isn't supported yet — set your name at the front door (add ?door=1 to the URL to re-open it; a Discord-verified name is Discord's)");
+  logChat('*', "click your name in the Profile panel to change it (guests reload with the new name; or add ?join=1 to reopen the join screen; a Discord-verified name is changed on Discord)");
 });
 
 function bearingTo(p) {
@@ -592,7 +601,8 @@ export function initCommands() {
   bus.on('command', ({ cmd, arg }) => dispatch(cmd, arg));
 
   const recentReach = new Map();
-  const narrate = (type, { who, limb, point }) => {
+  const narrate = (type, { who, limb, point, pair }) => {
+    if (pair) return logChat('*', `${who} ${type === 'touch' ? heldWords(pair) : endedWords(pair)}`);
     const lw = limbLabel(limb);
     if (type !== 'release') {
       const key = `${type}:${who}:${limb}`;

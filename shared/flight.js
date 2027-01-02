@@ -18,7 +18,6 @@
  *   groundY?:(x:number,z:number)=>number,
  *   lift?:(x:number,y:number,z:number)=>number,
  *   input?:{bank?:number,pitch?:number,yawRate?:number,flap?:boolean,spoil?:boolean},
- *   consent?:{canLandAt:(flier:any,target:any)=>boolean},
  *   box?:{min:number[],max:number[]}|null
  * }} FlightEnv */
 
@@ -76,16 +75,6 @@ export const DEFAULT_CONFIG = {
   },
 
   watchdogSec: 90,
-};
-
-/** Named leaf characters, so "too slow" is a word rather than a patch. `spec` is the authored default; `heavy` is a
- *  real-weight fall that still wanders and rolls; `brisk` sits between. The period shortens as the fall speeds up (from
- *  30 m a 12 m/s fall lasts 2.5 s, under one 3.4 s swing; heavy's 1.5 s gives it one and a half): the one place the
- *  body isn't on the breath. */
-export const LEAF_PRESETS = {
-  spec:  { terminalV: 2.5,  period: BREATH, lateralAmplitudeM: 0.8, bankAmplitudeDeg: 35, spinUpTime: 0.9 },
-  brisk: { terminalV: 6.5,  period: 2.2,    lateralAmplitudeM: 1.1, bankAmplitudeDeg: 40, spinUpTime: 0.8 },
-  heavy: { terminalV: 12.0, period: 1.5,    lateralAmplitudeM: 1.4, bankAmplitudeDeg: 45, spinUpTime: 0.7 },
 };
 
 /** Deep-merge a partial config over the defaults, REJECTING unknown keys and non-finite or out-of-range values (they
@@ -159,12 +148,6 @@ export function bestGlide(cfg) {
   return best;
 }
 
-/** Glide ratio (metres forward per metre down) at an airspeed. */
-export function glideRatio(cfg, airspeed) {
-  const v = clamp(airspeed, cfg.polar.minSpeed, cfg.polar.maxSpeed);
-  return v / sinkRate(cfg, v);
-}
-
 /** Airspeed after one frame at a given pitch: nose down trades altitude for speed, nose up trades it back, so a stall
  *  is reachable by holding the nose up and R1 is a reflex that catches what the pilot did. PHYSICS, not input
  *  mapping, so it lives here. A hand-flown climb spends speed on it; a verb-flown one (mcpl/agent-flight.ts
@@ -210,19 +193,6 @@ export function leafAt(cfg, t, v0 = 0) {
   return { bank, yawRate, pitch, vy, drift, beatPhase, envelope: env };
 }
 
-/** Peak-to-peak lateral wander of the leaf's PATH, in metres, over its first `cycles` cycles (the spec's 1.2-1.8 m
- *  side to side): what an overlay shows beside the attitude. */
-export function leafLateralSwing(cfg, cycles = 3, dt = 1 / 120) {
-  let x = 0, lo = 0, hi = 0;
-  const n = Math.round((cfg.leaf.period * cycles) / dt);
-  for (let i = 0; i < n; i++) {
-    x += leafAt(cfg, i * dt, 0).drift * dt;
-    if (x < lo) lo = x;
-    if (x > hi) hi = x;
-  }
-  return hi - lo;
-}
-
 /** Seconds from `t` until the current oscillation next crosses zero bank: "finish the current beat" (down-spec §3),
  *  so the wings reload as the swing comes back through level. Always in [0, period/2). */
 export function beatRemaining(cfg, t) {
@@ -231,14 +201,10 @@ export function beatRemaining(cfg, t) {
   return since < 1e-9 ? 0 : half - since;
 }
 
-/** A fresh flight state. The caller owns this value; the integrator returns a
- *  new one each step and never mutates in place, so a replay from a snapshot
- *  is exact and a caller may keep history cheaply. */
-/**
+/** Fresh flight state (step() returns a new value and never mutates in place).
  * @param {Partial<FlightState>} [over]
- * @param {{stamina?:{pool?:number}}|null} [cfg]  bind the stamina pool to an effective config
- * @returns {FlightState}
- */
+ * @param {{stamina?:{pool?:number}}|null} [cfg]
+ * @returns {FlightState} */
 export function initialState(over = {}, cfg = null) {
   const pool = cfg?.stamina?.pool ?? DEFAULT_CONFIG.stamina.pool;
   return {
@@ -266,13 +232,10 @@ export function initialState(over = {}, cfg = null) {
   };
 }
 
-/** Involuntary. Never enterable by verb (down-spec §4). Entering LEAF from the
- *  air; on the ground it is a ragdoll where you stand (down-spec §2). */
-/**
+/** Involuntary down transition: LEAF when airborne, RAGDOLL on ground (never enterable by verb).
  * @param {FlightState} state
  * @param {{eventId?:string, state?:string}} [ev]
- * @returns {FlightState}
- */
+ * @returns {FlightState} */
 export function bodyDown(state, ev = {}) {
   const { eventId, state: kind = 'DOWN' } = ev;
   const s = { ...state, events: [] };
@@ -370,7 +333,8 @@ function stepPilot(cfg, s, dt, env) {
     s.launchT = (s.launchT ?? 0) + dt;
     const spool = 1 - Math.exp(-s.launchT / 0.55);
     const fade = Math.exp(-Math.max(0, s.launchT - 1.2) / 1.4);
-    s.launchNow = (s.launchV0 ?? s.launchV) * spool * fade;
+    // the vertical speed the body took off with fades as the launch comes in: no step at the door
+    s.launchNow = (s.launchV0 ?? s.launchV) * spool * fade + (s.launchCarry ?? 0) * (1 - spool);
     if (s.launchNow < 0.02 && s.launchT > 1.2) { s.launchV = 0; s.launchT = 0; s.launchNow = 0; }
   } else s.launchNow = 0;
   s.vel.y = -sink + lift + climb + (s.launchNow || 0);
@@ -483,11 +447,13 @@ function stepGround(cfg, s, dt) {
 
 function groundContact(cfg, s, groundY, ragdoll) {
   const gy = groundY(s.pos.x, s.pos.z);
-  if (s.pos.y - gy > cfg.bounds.groundClearance) return;
+  if (s.pos.y - gy > cfg.bounds.groundClearance) { s.launchClear = true; return; }
+  // taking off, the feet hold the body up until its wings do: that's no landing
+  if (s.launchClear === false && !ragdoll && s.launchV > 0) { s.pos.y = Math.max(s.pos.y, gy); s.vel.y = Math.max(0, s.vel.y); return; }
   const impactV = Math.abs(s.vel.y);
   const impactSpeed = Math.hypot(s.vel.x, s.vel.y, s.vel.z);
   s.pos.y = gy;
-  s.vel = { x: 0, y: 0, z: 0 };
+  s.vel = ragdoll ? { x: 0, y: 0, z: 0 } : { x: s.vel.x, y: 0, z: s.vel.z };   // a landing hands its speed along the ground on
   if (ragdoll) {
     s.phase = 'RAGDOLL'; s.wings = 'LIMP'; s.mode = 'reflex';
     s.events.push({ t: s.t, kind: 'ground.ragdoll',
@@ -540,8 +506,10 @@ export function unfold(cfg, state) {
 }
 
 /** take_off (spec §1): ground -> air. Refuses on FOLDED wings (unfolding is explicit) and LIMP ones. Costs boost ×
- *  climbPerMetre from the stamina pool up front, whatever height the launch then gains. The boost is a jump-launch (cfg.pilot.launchBoost, shaped in stepPilot). */
-export function takeOff(cfg, state, { launchSpeed = null, boost = null, groundY = null } = {}) {
+ *  climbPerMetre from the stamina pool up front, whatever height the launch then gains. The boost is a jump-launch (cfg.pilot.launchBoost, shaped in stepPilot).
+ *  `vel` {x, y, z}: how the body was moving. It leaves from where it is, heading the way it went and as fast (never under
+ *  best glide), still rising or falling as it was. */
+export function takeOff(cfg, state, { launchSpeed = null, boost = null, groundY = null, vel = { x: 0, y: 0, z: 0 } } = {}) {
   const s = { ...state, pos: { ...state.pos }, vel: { ...state.vel }, events: [] };
   boost = boost ?? cfg.pilot?.launchBoost ?? 9.0;
   if (s.wings === 'FOLDED') {
@@ -557,31 +525,17 @@ export function takeOff(cfg, state, { launchSpeed = null, boost = null, groundY 
     return s;
   }
   s.phase = 'PILOT'; s.mode = 'live';
-  s.airspeed = launchSpeed ?? bestGlide(cfg).speed;
-  s.pos.y = (groundY ?? 0) + cfg.bounds.groundClearance + 0.6;
+  const run = Math.hypot(vel.x, vel.z);
+  s.airspeed = launchSpeed ?? clamp(run, bestGlide(cfg).speed, cfg.polar.maxSpeed);
+  if (run > 0.5) s.yaw = Math.atan2(vel.z, vel.x);
+  s.pos.y = Math.max(s.pos.y, groundY ?? -Infinity);
+  s.launchCarry = vel.y + sinkRate(cfg, s.airspeed); s.launchClear = false;
   s.launchV = boost; s.launchV0 = boost; s.launchT = 0;
   s.bank = 0; s.pitch = 0;
   s.phaseT = 0;
   s.stamina = Math.max(0, s.stamina - boost * cfg.stamina.climbPerMetre);
   s.events.push({ t: s.t, kind: 'took off', altitude: s.pos.y });
   return s;
-}
-
-/** The always-deny default. A caller that forgets to inject a consent
- *  provider gets refusal, not permission -- spec §1 land_at(person) is a HARD
- *  GATE and the failure mode of a missing dependency must be the safe one. */
-export const denyAllConsent = {
-  canLandAt: () => false,
-};
-
-/** Build a consent stub for tests: allow/deny, and revocable mid-descent. */
-export function fakeConsent(initial = false) {
-  let allowed = initial;
-  return {
-    canLandAt: () => allowed,
-    grant() { allowed = true; },
-    revoke() { allowed = false; },
-  };
 }
 
 function clamp(v, lo, hi) { return v < lo ? lo : v > hi ? hi : v; }

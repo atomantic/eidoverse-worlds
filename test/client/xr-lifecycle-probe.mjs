@@ -6,7 +6,7 @@
 //   2. bypass the installEntryClock() call in shipping xr.js
 //   3. pass `retryOf: null` to handleEntryFailure in xr.js (a second busy failure retries again: step 5)
 // SwiftShader proves ORCHESTRATION, not rendering quality, foveation or ergonomics. The 'reload' verdict (WebGPU refusal
-// → ?webgl=1) isn't bound here: ?xr=1 without XRGPUBinding boots WebGL (backend_choice.js decideBackend).
+// → ?webgl=1) isn't bound here: ?xr=1 without XRGPUBinding boots WebGL (backend-choice.js decideBackend).
 // Usage: bun test/client/xr-lifecycle-probe.mjs [origin]
 // THE GATE RUNS THE SMOKE PASS: boot, entry by the visor (installEntryClock), exit restores the clock, one busy failure
 // retried once (handleEntryFailure) and its verdict obeyed, and a second one given up (xr.js's retryOf). Re-entry (3)
@@ -74,9 +74,9 @@ pg.on('request', (r) => pending.set(r, Date.now()));
 pg.on('requestfinished', (r) => pending.delete(r));
 pg.on('requestfailed', (r) => { pending.delete(r); failed.push(`${r.failure()?.errorText ?? 'failed'} ${r.url()}`); });
 try {
-// pageerror never sees an exception thrown inside a frame callback (frameloop.js catches per system and hands it to
+// pageerror never sees an exception thrown inside a frame callback (frame-loop.js catches per system and hands it to
 // report(), which console.error()s; tee() goes to the network, not the console): capture console errors
-// IWER's null XRWebGLLayer.framebuffer is handled by client/lib/xr/xr_nullfb.js: its WeakMap error counts here like any other
+// IWER's null XRWebGLLayer.framebuffer is handled by client/lib/xr/xr-null-fb.js: its WeakMap error counts here like any other
 const reports = [], consoleTail = [];
 pg.on('console', (m) => {
   consoleTail.push(`${m.type()}: ${m.text().replace(/\s+/g, ' ').slice(0, 200)}`); if (consoleTail.length > 40) consoleTail.shift();
@@ -86,13 +86,13 @@ pg.on('console', (m) => {
   reports.push(t);
 });
 // ?xr=1 IS THE BOOT MODE: without it a WebGPU host's first click reloads to WebGL and leaves the probe's state; with it
-// the click enters in place on any host (client/lib/render/backend_choice.js decideBackend)
+// the click enters in place on any host (client/lib/render/backend-choice.js decideBackend)
 await pg.goto(`${world.origin}/?world=staging&name=xrprobe&key=${world.key}&xr=1`, { waitUntil: 'domcontentloaded', timeout: 60000 });
 // wait for the glyph to be VISIBLE: mictoggle shows it only once the product's own isSessionSupported answered and the
 // XR hook is registered; clicking earlier is before the product said it was ready
 await pg.waitForFunction(() => { const b = document.querySelector('#xrbtn'); return !!b && getComputedStyle(b).display !== 'none'; }, null, { timeout: 60000 }).catch(() => {});
 // WHEN THIS GATE FAILS, SAY WHICH LINK BROKE: initIdentity → startFrame → initXR → isSessionSupported → makeHand×2 →
-// registerXrGlyph → ensure() (needs #hud) → display; a red names the last stage that left its mark
+// registerXrGlyph → ensure() (needs #menu-button) → display; a red names the last stage that left its mark
 const glyphStage = () => ev(async () => {
   const b = document.querySelector('#xrbtn');
   let pin = null; try { pin = localStorage.getItem('ew-xr-pinned'); } catch {}
@@ -101,7 +101,7 @@ const glyphStage = () => ev(async () => {
     engineUp: !!globalThis.__ewEngineUp,                          // core.js past renderer.init()
     frameNo: globalThis.__perf?.frameNo ?? null,                   // startFrame() ran → initXR() was CALLED
     supported: await navigator.xr.isSessionSupported('immersive-vr'),
-    hud: !!document.querySelector('#hud'),                        // ensure() needs it
+    hud: !!document.querySelector('#menu-button'),                        // ensure() needs it
     xrbtn: !!b, display: b ? getComputedStyle(b).display : null,  // exists ⇒ registerXrGlyph ran; visible ⇒ pinned && hook
     pinned: pin === null ? 'default(true)' : pin,
     hudAbsent: !!b && b.classList.contains('hud-absent'),
@@ -148,7 +148,7 @@ const afterEnter = await ev(() => ({
   rafSrc: String(window.requestAnimationFrame).slice(0, 60),
   vrmic: globalThis.__vrmic?.lastPre ?? null,
 }));
-// WHAT "RESTORED" MEANS: captureNative saves a BOUND copy (xr_frame_clock.js), never `===` the original, so restored
+// WHAT "RESTORED" MEANS: captureNative saves a BOUND copy (xr-frame-clock.js), never `===` the original, so restored
 // = no longer the shim we watched, and native code (a bound native prints `function () { [native code] }`)
 await ev(() => { window.__probe.shim = window.requestAnimationFrame; });
 // a bound shim prints as [native code] too, so also: the restored object is IDENTICAL across exits and named
@@ -204,8 +204,10 @@ if (FULL) {
 // ── 4. a CONTROLLED busy failure: exactly one retry, then give up ─────────────
 await ev(() => { window.__probe.failNext = 1; window.__probe.requests = 0; window.__probe.grants = 0; });
 await clickVisor();
-// WAIT FOR THE CONDITION, NOT THE CLOCK: the 1.5 s retry timer runs late under a SwiftShader render storm
-await pg.waitForFunction(() => window.__probe.grants >= 1 || window.__probe.requests >= 3, null, { timeout: 15000 }).catch(() => {});
+// WAIT FOR THE CONDITION, NOT THE CLOCK: back on the desktop a slow host gives a page task every 1.5 to 3 s, so the first request came
+// 12 s after the click and the 1.5 s retry later still. The bound only ends a run where no retry comes
+const RETRY_BOUND = 90_000;
+await pg.waitForFunction(() => window.__probe.grants >= 1 || window.__probe.requests >= 3, null, { timeout: RETRY_BOUND }).catch(() => {});
 const afterBusy = await ev(() => ({ requests: window.__probe.requests, grants: window.__probe.grants }));
 check('a busy failure is retried EXACTLY once by the shipping path — handleEntryFailure ran',
   afterBusy.requests === 2 && afterBusy.grants === 1,
@@ -222,7 +224,7 @@ await ev(() => { window.__probe.failNext = 2; window.__probe.requests = 0; windo
 await clickVisor();
 // the give-up toast is the page's own verdict (latched as added); then one retry window on the PAGE's clock, a late retry's timer first
 const gaveUp = await pg.waitForFunction(() => window.__probe.requests >= 2 && window.__probe.toasts.some((t) => /\bwarn\b.*still held by another tab/.test(t)),
-  null, { timeout: 15000 }).then(() => true, () => false);
+  null, { timeout: RETRY_BOUND }).then(() => true, () => false);
 const third = gaveUp && await ev(() => new Promise((r) => setTimeout(() => setTimeout(() => r(window.__probe.requests >= 3), 300), 2500)));
 const afterGiveUp = await ev(() => ({ requests: window.__probe.requests, grants: window.__probe.grants }));
 check('a SECOND busy failure gives up rather than retrying forever',

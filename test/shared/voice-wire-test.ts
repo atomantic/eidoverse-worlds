@@ -1,5 +1,5 @@
 import { helloOf } from "../../shared/protocol/hello.js";
-// Voice state on the pose wire (`mic`, `hear` — shared/presencewire.js voiceWire) under the owner's recorded privacy
+// Voice state on the pose wire (`mic`, `hear` — shared/presence-wire.js voiceWire) under the owner's recorded privacy
 // decision (docs/reference/POSE-WIRE.md "Voice state — who sees it", 2026-10-02): it is shared with EVERYONE in the world, like
 // a mute/deafen indicator, and it is live-only. End to end through a scratch sequencer:
 //   a browser-shaped owner (raw WS join + a hand copy of client/lib/net.js sendPose's packet, no seq/t, voice via the real
@@ -10,7 +10,7 @@ import { helloOf } from "../../shared/protocol/hello.js";
 //
 // What this pins:
 //   - every receiver in the world gets the sender's mic/hear, at any distance (the browser shows it only in the hover
-//     card, client/lib/avatar/platecard.js — a DISPLAY choice, not a scope on the data) — peer, spectator and agent alike;
+//     card, client/lib/avatar/plate-card.js — a DISPLAY choice, not a scope on the data) — peer, spectator and agent alike;
 //   - latest wins: a toggle reaches everyone on the next frame;
 //   - a non-boolean is dropped at the fence, field by field, and the rest of the pose still travels;
 //   - a sender that says nothing (an older client) is UNKNOWN to receivers: no key, never a default "false";
@@ -18,7 +18,7 @@ import { helloOf } from "../../shared/protocol/hello.js";
 process.env.AGENT_BODY_ENGINE = "verlet";
 process.env.WORLD_TOKEN = "";
 const { WorldAgent } = await import("../../mcpl/agent.ts");
-const { voiceWire } = await import("../../shared/presencewire.js");
+const { voiceWire } = await import("../../shared/presence-wire.js");
 const { scratchSequencer, mkCheck } = await import("../harness/harness.ts");
 const { until: waitUntil } = await import("../gate/wait.ts");
 const { fixture, postureFixture } = await import("../fixtures/body-fixture.ts");
@@ -38,6 +38,7 @@ const preload = process.env.CONTACT_MUTATION ? join(import.meta.dir, "../harness
 const h = await scratchSequencer("voice-wire", { worlds: [WORLD], preload, serverEnv: { EIDOVERSE_DIR: lib, DEFS_DIR: join(lib, "defs"), SKIP_OPT_SWEEP: "1", TRUST_NAMES: "1" }, portFrom: 9590 });   // TRUST_NAMES: a typed name is an account, so the owner is remembered and its restore exists to inspect
 const WS = h.BASE.replace("http", "ws") + "/ws";
 
+let agentVia: unknown;
 type Sock = { ws: WebSocket; last: Record<string, any> | null; snapshot: any; left: Set<string> };
 /** A raw browser-shaped client. Records the newest pose it has seen for OWNER from stage frames. */
 async function join_(id: string, extra: Record<string, unknown> = {}): Promise<Sock> {
@@ -48,6 +49,7 @@ async function join_(id: string, extra: Record<string, unknown> = {}): Promise<S
       const m = JSON.parse(String(ev.data));
       if (m.type === "snapshot") { s.snapshot = m; clearTimeout(t); res(); }
       if (m.type === "frame" && m.poses?.[OWNER]) s.last = m.poses[OWNER];
+      if (m.type === "frame" && m.poses?.["voice-agent"]) agentVia = m.poses["voice-agent"].via;
       if (m.type === "leave" && typeof m.id === "string") s.left.add(m.id);
     };
     s.ws.onopen = () => s.ws.send(JSON.stringify({ type: "join", hello: helloOf(), world: WORLD, id, avatar: AVATAR, replica: true, ...extra }));
@@ -84,7 +86,7 @@ await everyoneHas(x, "first voice frame");
 check("a browser peer 1 km away reads mic on, hearing off", both(peer.last, true, false), JSON.stringify(peer.last));
 check("a spectator reads the same", both(spectator.last, true, false), JSON.stringify(spectator.last));
 check("an agent's socket reads the same (raw pose in agent.people)", both(agentPose(), true, false), JSON.stringify(agentPose()));
-const ownerLine = () => (agent.look() as string).split("\n").find((l: string) => l.includes(`- ${OWNER}:`)) ?? "";
+const ownerLine = () => (agent.look() as string).split("\n").find((l: string) => l.includes(`- ⟨${OWNER}⟩:`)) ?? "";
 check("the agent's look says it in words: headphones off, still sees chat text; mic on",
   /headphones off: they won't hear anything spoken aloud, yours included, but they still see chat text/.test(ownerLine()) && /mic on/.test(ownerLine()), ownerLine());
 
@@ -105,6 +107,13 @@ x = ownerSends({ mic: true, hear: 1 }, true);
 await everyoneHas(x, "half-garbled frame");
 check("...one field at a time: a good mic beside a numeric hear still reaches the peer", peer.last?.mic === true && !("hear" in peer.last), JSON.stringify(peer.last));
 
+console.log("what somebody is here with rides beside it:");
+x = ownerSends({ via: "phone" }, true);
+await everyoneHas(x, "via frame");
+check("a peer reads it, and an agent's look says it in words", (peer.last as any)?.via === "phone" && /on a phone/.test(ownerLine()), ownerLine());
+agent.sendPoseNow({ force: true }); await arrives(() => agentVia !== undefined, "the agent's own frame");
+check("an agent on the agent server says mcp", agentVia === "mcp", String(agentVia));
+
 console.log("silence is unknown, never a default:");
 x = ownerSends(null);
 await everyoneHas(x, "voiceless frame");
@@ -113,12 +122,12 @@ check("...nor at the agent", !("mic" in agentPose()) && !("hear" in agentPose())
 check("...and the agent's look makes no voice claim for it", !/headphones|mic /.test(ownerLine()), ownerLine());
 
 console.log("live only, not remembered:");
-x = ownerSends({ mic: true, hear: false });
+x = ownerSends({ mic: true, hear: false, via: "desktop" }, true);
 await everyoneHas(x, "voice again before the late join");
 const late = await join_("voice-late");
 const seen = late.snapshot?.present?.find((o: any) => o.id === OWNER)?.pose;
 check("a late joiner's roster has the owner's body", Array.isArray(seen?.p), JSON.stringify(seen));
-check("...without mic or hear (the next live frame brings them)", !!seen && !("mic" in seen) && !("hear" in seen), JSON.stringify(seen));
+check("...without mic, hear or via (the next live frame brings them)", !!seen && !("mic" in seen) && !("hear" in seen) && !("via" in seen), JSON.stringify(seen));
 x = ownerSends({ mic: true, hear: false });
 await arrives(() => at(x)(late), "late joiner live frame");
 check("...and the next live frame does", both(late.last, true, false), JSON.stringify(late.last));

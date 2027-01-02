@@ -5,15 +5,16 @@ import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import { cdpOn, evaluateHeld, type Cdp } from "../gate/chrome.ts";
 import { suite, flakyLine } from "../gate/suite.ts";
 import { MOVER, TRACK } from "../../shared/mover.js";
-import { idAliases } from "./idalias.ts";
+import { idAliases } from "./id-alias.ts";
 import { tryUntil, until, WAIT_SCALE } from "../gate/wait.ts";
+import { SKY_GUARD } from './sky-guard.mjs';
 import { connectBrowser } from "./cdp-pw.mjs";
 import { beyondGpuNoise } from "./gpu-noise.ts";
 export { cdpOn, type Cdp };
 
 export const ROOT = resolve(import.meta.dir, "..", "..");
 /** A WorldAgent's tickEveryMs for walks at `speed` m/s, as fast as the authority's speed track allows with a fifth to
- *  spare (shared/protocol/authority/bodyverbs.js too-fast; each tick steps 100 ms of the body, mcpl/agent.ts TICK_MS). */
+ *  spare (shared/protocol/authority/body-verbs.js too-fast; each tick steps 100 ms of the body, mcpl/agent.ts TICK_MS). */
 export const trackTicks = (speed: number = MOVER.walk.speed) => Math.ceil(100 * speed / (TRACK.speed * 0.8));
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export const bold = (s: string) => `\x1b[1m${s}\x1b[0m`;
@@ -286,7 +287,7 @@ export async function startServer(
  *  Logs go to `<logDir>/<tag or door-<port>>.log(.err)`. Resolves once `/healthz` answers `ok <nonce>`, killing a timed-out
  *  live child. If another listener holds the port before this child binds it (and no fixed `port` is pinned), the child is
  *  stopped and a fresh port is tried, at most twice. */
-export async function startDoor(
+export async function startMcpl(
   env: Record<string, string | undefined>,
   logDir: string,
   opts: { from?: number; port?: number; ms?: number; cwd?: string; args?: string[]; tag?: string } = {},
@@ -387,7 +388,7 @@ export function scratchState(opt?: string, relay?: string): { OPT_DIR: string; R
  *  §3.2.7, security review 10-06 H3: a name with no world behind it is refused), so a test that joins one founds it
  *  first, the way an operator does: `bun tools/world.ts found <name> --owner <who>`. `owner` is the name the owner
  *  joins with (on a TRUST_NAMES=1 server that typed name IS the founder's account local:<name>). */
-export function foundWorlds(worldsDir: string, names: string[], owner = "owner", optDir?: string) {
+export function createTestWorlds(worldsDir: string, names: string[], owner = "owner", optDir?: string) {
   for (const name of names) {
     const r = Bun.spawnSync([process.execPath, join(ROOT, "tools/world.ts"), "found", name, "--owner", owner], {
       cwd: ROOT, env: { ...process.env, ...scratchState(optDir), WORLDS_DIR: worldsDir, BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" } });   // tools/world.ts loads config.ts, which makes OPT_DIR
@@ -411,8 +412,8 @@ export function saysIn(msgs: any[]) {
   return out;
 }
 
-/** Requests over a raw world socket: {type: "request", id, verb, args} → the reply (server/requestwire.ts), with the
- *  suite's names as placeholders and minted ids (idalias.ts). `ids.of(name)` reads a name as its id; ms: give up (null). */
+/** Requests over a raw world socket: {type: "request", id, verb, args} → the reply (server/request-wire.ts), with the
+ *  suite's names as placeholders and minted ids (id-alias.ts). `ids.of(name)` reads a name as its id; ms: give up (null). */
 export function requester(ws: WebSocket, ms = 8000) {
   const ids = idAliases(), waiting = new Map<string, (r: any) => void>(); let n = 0;
   ws.addEventListener("message", (ev: MessageEvent) => { let m: any; try { m = JSON.parse(String(ev.data)); } catch { return; }
@@ -518,7 +519,7 @@ export async function scratchSequencer(name: string, opts: ScratchOptions = {}) 
   });
   const track = <T extends Bun.Subprocess>(p: T): T => { ownChild(p); onCleanup(() => closeChild(p)); return p; };
   await opts.prepare?.(SCRATCH);
-  if (opts.worlds?.length) foundWorlds(join(SCRATCH, "worlds"), opts.worlds, opts.owner);
+  if (opts.worlds?.length) createTestWorlds(join(SCRATCH, "worlds"), opts.worlds, opts.owner);
   const EIDOVERSE_DIR = opts.serverEnv?.EIDOVERSE_DIR ?? process.env.EIDOVERSE_DIR ?? join(ROOT, "..", "eidoverse-video");
   const child = await ownedChild({
     entry: join(ROOT, "server", "server.ts"),
@@ -573,7 +574,10 @@ export async function browserBench(name: string, opts: ScratchOptions & { headed
     removeEventListener(type: string, fn: (ev: { data: string }) => void) { if (type === "message") cwsListeners.delete(fn); },
   };
   const cspViolations: string[] = browser.cspViolations;
+  let lost: string[] = [];   // what the page on screen asked for and didn't get, since its last navigation
   page._listen((m: any) => {
+    const e = m.method === "Log.entryAdded" ? m.params.entry : null, why = e?.source === "network" && /net::\S+/.exec(e.text)?.[0];
+    if (m.method === "Page.frameNavigated" && !m.params.frame.parentId) lost = []; else if (why) lost.push(`${String(e.url).replace(run.BASE, "")} (${why})`);
     if (BENCH_RECORD_METHODS.has(m.method)) record("browser.events.jsonl", m);
     if (cwsListeners.size) {
       const ev = { data: JSON.stringify(m) };
@@ -591,12 +595,12 @@ export async function browserBench(name: string, opts: ScratchOptions & { headed
   if (throttle > 1) await cdp.send("Emulation.setCPUThrottlingRate", { rate: throttle });
   // THE SKY GUARD, before any module reads localStorage: a cloudy sky bakes on the CPU in headless Chromium and has
   // frozen the host (out of memory). Every page this browser loads from here on starts clouds-off.
-  await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: "try { localStorage.setItem('ew-cloud-quality', 'off'); } catch {}" });
+  await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: SKY_GUARD });
   // THE GPU GUARD: headless Chrome can't present WebGPU, so it destroys the device ~1 s into every page. The client's
-  // recovery (client/lib/render/gpulost.js) answers a browser-destroyed device with a reload, which would yank the page out
+  // recovery (client/lib/render/gpu-lost.js) answers a browser-destroyed device with a reload, which would yank the page out
   // from under a probe mid-check. Seed one recent loss so the rule "a second loss inside 2 min doesn't reload" applies:
   // the renderer stops (no leak), the page stays, and DOM/state probes run as before. Recovery itself is
-  // gpulost-test.mjs (pure), which doesn't load this.
+  // gpu-lost-test.mjs (pure), which doesn't load this.
   await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: "try { if (!sessionStorage.getItem('ew-gpu-lost')) sessionStorage.setItem('ew-gpu-lost', JSON.stringify([Date.now()])); } catch {}" });
   // Load the owned health page and wait until it commits so an immediate evalJson never races about:blank.
   await cdp.send("Page.navigate", { url: pageURL });
@@ -635,19 +639,22 @@ export async function browserBench(name: string, opts: ScratchOptions & { headed
     }
     // Mark the previous document so repeat boot() navigations on the same page can never match the old window's flags.
     await evalJson("globalThis.__ewBootPrev = true").catch(() => {});
+    const t0 = performance.now();
     await cdp.send("Page.navigate", { url });
     let ok = false;
     if (wait === "sections") {
       ok = !!(await tryUntil("the client's sections", async () => (await evalJson("!globalThis.__ewBootPrev && document.querySelectorAll('.sec').length >= 4").catch(() => false)) === true, { ms, step: 250 }));
     } else {
-      const t0 = Date.now();
       // Engine flag first: importing /lib/net.js while main.js's module graph is still loading can stall the first poll.
       const up = await tryUntil("the client's engine", async () => (await evalJson("!globalThis.__ewBootPrev && globalThis.__ewEngineUp === true").catch(() => false)) === true, { ms, step: 200 });
       if (up) {
-        const left = Math.max(1000, ms - (Date.now() - t0));
+        const left = Math.max(1000, ms - (performance.now() - t0));
         ok = !!(await tryUntil("the client joined the world (net.joined)", async () => (await evalJson("!globalThis.__ewBootPrev && import('/lib/net.js').then((n) => n.net.joined === true)").catch(() => false)) === true, { ms: left, step: 200 }));
       }
     }
+    // the gate keeps a failed suite's ✗ lines: this one says why, where the caller's row says only that it didn't
+    if (!ok) console.log(`  ✗ boot: gave up after ${((performance.now() - t0) / 1000).toFixed(0)} s. The loading screen says ${JSON.stringify(await evalJson("document.querySelector('.sp-phase')?.textContent ?? null").catch((e) => `nothing: ${e.message}`))}; ${lost.length
+      ? `${lost.length} request(s) failed: ${lost.slice(0, 5).join(", ")}` : "no request failed"}`);
     if (splashBypass && ok) {
       await evalJson(`(() => { const s = document.querySelector('#splash'); if (s) s.style.pointerEvents = 'none'; return true; })()`).catch(() => {});
     }

@@ -1,15 +1,16 @@
 import { THREE } from '../core.js';
 import { orthonormalTurn } from '../parts.js';
-import { entities, bagOf } from '../world.js';
+import { entities, componentMapOf } from '../world.js';
 import { sendDrag } from '../net.js';
 import { reindexCollider } from '../colliders.js';
 import * as Sel from './selection.js';
 import * as Edits from './writes.js';
 import { foldRecord } from './inspect.js';
-import { inspectSchema, fieldAt } from '../../../shared/editschema.js';
+import { inspectSchema, fieldAt } from '../../../shared/edit-schema.js';
 import { clickPick } from '../../../shared/protocol/objects.js';
+import { CLAIM_MS, SAMPLE_MS } from '../../../shared/live-edit.js';
 
-const pivotOf = (id) => { const p = bagOf(id)?.pivot?.pos; return Array.isArray(p) && p.length === 3 && p.every(Number.isFinite) ? p : [0, 0, 0]; };
+const pivotOf = (id) => { const p = componentMapOf(id)?.pivot?.pos; return Array.isArray(p) && p.length === 3 && p.every(Number.isFinite) ? p : [0, 0, 0]; };
 
 /** The ids `id` rides in the world's log, nearest first: its record's parent, that one's parent, and so on (a carrier with
  *  no record yet ends the chain after it; a loop ends it too). */
@@ -73,24 +74,21 @@ export function takes(id, mode) {
   return !!f && !f.disabled;
 }
 function carrierDrawn(obj) { for (let p = obj.parent; p; p = p.parent) if (p.userData?.entityId != null) return true; return false; }
-/** The hint for the `n` selected things a drag left out because `takes` refused them. */
 export function skippedHint(n, mode) {
   const verb = mode === 'rotate' ? 'rotate' : mode === 'scale' ? 'resize' : 'move';
   return `${n} selected ${n === 1 ? "thing can't" : "things can't"} ${verb} this way, so ${n === 1 ? 'it stays where it is' : 'they stay where they are'}.`;
 }
 
-export const RELAY_PER_TICK = 1, RELAY_MS = 66;
-export const CLAIM_MS = 1500;
+export const RELAY_PER_TICK = 1, RELAY_MS = SAMPLE_MS;
 /** The most things one drag moves: the grabbed thing is relayed every tick, and every other one again within CLAIM_MS at
  *  RELAY_PER_TICK a tick. */
 export const MAX_GROUP = 1 + Math.floor(CLAIM_MS / (1.5 * RELAY_MS)) * RELAY_PER_TICK;
-/** Why a drag of `n` things (over MAX_GROUP) didn't start. */
 export const tooManyHint = (n) => `This drag would move ${n} things, but one drag moves at most ${MAX_GROUP}, so that everyone watching can see each one move. Nothing was moved.`;
 
-/** The world point a world-axes turn of `ids` goes about: unless `individual`, the average of their pivot points (each
- *  one's `pivot` comp, else its origin). Null for one thing, in object axes, or with `individual`: each turns about its own. */
-export function turnAbout(ids, space, individual) {
-  if (space !== 'world' || individual || ids.length < 2) return null;
+/** The world point a turn or a resize of `ids` goes about: unless `individual`, the average of their pivot points (each
+ *  one's `pivot` comp, else its origin). Null for one thing, or with `individual`: each goes about its own. */
+export function groupCentre(ids, individual) {
+  if (individual || ids.length < 2) return null;
   const c = new THREE.Vector3(); let n = 0;
   for (const id of ids) {
     const o = entities.get(id); if (!o) continue;
@@ -99,6 +97,8 @@ export function turnAbout(ids, space, individual) {
   }
   return n ? c.divideScalar(n) : null;
 }
+/** …a turn's: only in world axes. In object axes each thing turns about its own. */
+export const turnAbout = (ids, space, individual) => (space === 'world' ? groupCentre(ids, individual) : null);
 
 /** The turn that shows a thing's own axes in the world: its carrier's world frame times its own turn, leaving out its own
  *  size (so a mirrored thing's handles aren't folded by 180°), made orthonormal (a stretched carrier skews them). Under a
@@ -108,7 +108,6 @@ export function axesTurn(obj, out = new THREE.Quaternion()) {
   if (obj.parent) { obj.parent.updateWorldMatrix(true, false); _ax.copy(obj.parent.matrixWorld); } else _ax.identity();
   return turnOf(_ax.multiply(_ar.makeRotationFromQuaternion(obj.quaternion)), out);
 }
-/** The turn in a matrix's linear part, made orthonormal (z kept, then y, then x; shared parts.js orthonormalTurn). */
 const turnOf = (m, out) => orthonormalTurn(m, out, 'z');
 /** A turn `d` read in a thing's handle axes (axesTurn), as a turn in its own axes. */
 export const localTurn = (d, flipped) => (flipped ? new THREE.Quaternion(d.x, -d.y, -d.z, d.w) : d.clone());
@@ -134,13 +133,13 @@ export function planeMove(ray, hold, at) {
 
 /** Take the start of a drag of `ids` (the grabbed thing first): each one's own position, turn and size, and its pivot. A
  *  thing whose object is gone already stays in, marked gone: the release then writes nothing. `about`: the world point a
- *  world-axes turn goes about (turnAbout), or null for each thing's own pivot. */
+ *  world-axes turn or a resize goes about (groupCentre), or null for each thing's own pivot. */
 export function begin(ids, about = null) {
   if (!ids.length || !entities.get(ids[0])) return null;
   const items = ids.map((id) => {
     const o = entities.get(id); if (!o) return { id, gone: true };
     o.updateWorldMatrix(true, false);
-    return { id, p: o.position.clone(), q: o.quaternion.clone(), s: o.scale.clone(), w: o.getWorldPosition(new THREE.Vector3()), pivot: new THREE.Vector3(...pivotOf(id)), comps: Edits.compsOf(id), chain: carriersOf(id).join() };
+    return { id, p: o.position.clone(), q: o.quaternion.clone(), s: o.scale.clone(), w: o.getWorldPosition(new THREE.Vector3()), pivot: new THREE.Vector3(...pivotOf(id)), start: Edits.startOf(id), chain: carriersOf(id).join() };
   });
   return { items, about: about?.clone() ?? null, delta: null, leadSent: -Infinity, lastSent: 0, cursor: 0 };
 }
@@ -166,6 +165,14 @@ function place(o, it, d, about) {
     o.quaternion.premultiply(turnOf(_a, _dq));
   } else if (d.scale) {
     o.scale.multiply(d.scale);
+    if (about) {   // its pivot moves from or to the centre by the same ratio, along the handles' axes
+      _v.copy(it.pivot).multiply(it.s).applyQuaternion(it.q).add(it.p).applyMatrix4(_mp).sub(about);
+      if (d.axes) _v.applyQuaternion(_dq.copy(d.axes).invert());
+      _v.multiply(d.scale);
+      if (d.axes) _v.applyQuaternion(d.axes);
+      o.position.copy(_v.add(about).applyMatrix4(_inv.copy(_mp).invert())).sub(_x.copy(it.pivot).multiply(o.scale).applyQuaternion(it.q));
+      return;
+    }
     o.position.add(_v.copy(it.s).sub(o.scale).multiply(it.pivot).applyQuaternion(it.q));
   }
 }
@@ -173,12 +180,9 @@ function place(o, it, d, about) {
 const sample = (id, o, extra = {}) => { const p = o.position, q = o.quaternion;
   sendDrag(id, [p.x, p.y, p.z], new THREE.Euler().setFromQuaternion(q, 'YXZ').y, [q.x, q.y, q.z, q.w], { scale: o.scale.toArray(), ...extra }); };
 
-/** Pose every thing in the drag by one delta from its start, the grabbed thing and the rest alike:
- *    { move: Vector3 }                 each moves by it, in the world
- *    { turn: Quaternion }              each turns by it in world axes, about `about` (begin's), else about its own pivot
- *    { turn: Quaternion, local: true } each turns by it in its own axes, about its own pivot
- *    { scale: Vector3 }                each one's size times it, per axis in its own axes, about its own pivot
- *  Others see it at pose cadence: the grabbed thing every RELAY_MS, and RELAY_PER_TICK of the rest in turn. */
+/** Apply one drag delta from start pose to every item in `st` and relay at cadence:
+ *  `{ move }`, `{ turn }` (world axes, about `st.about` or own pivot), `{ turn, local: true }` (own axes/pivot),
+ *  or `{ scale, axes? }` (own axes/pivot; with `st.about`, also scales pivot offset along `axes`). */
 export function pose(st, d) {
   if (!st || !d) return;
   st.delta = d;
@@ -199,7 +203,7 @@ export function pose(st, d) {
 }
 
 /** The writes, by `opsFor(id, obj)` (each surface's own; null, or { errors: [GONE] }, for a thing it finds no record of).
- *  Returns { ops, base, errors } — base: id → its components at the start, for the release's expect. A thing whose object is
+ *  Returns { ops, base, errors } — base: id → its writes.js startOf, for the release's expect. A thing whose object is
  *  gone is an error, not a skip: the drag is one act, so a release that can't write all of it writes none. */
 export const GONE = 'A selected thing went away during the drag, so nothing was written.';
 export function ops(st, opsFor) {
@@ -208,12 +212,11 @@ export function ops(st, opsFor) {
     const o = entities.get(it.id); if (!o || it.gone) { out.errors.push(GONE); continue; }
     const r = opsFor(it.id, o); if (!r) { out.errors.push(GONE); continue; }
     out.errors.push(...(r.errors ?? []));
-    if (r.ops?.length) { out.ops.push(...r.ops); if (it.comps) out.base[it.id] = it.comps; }
+    if (r.ops?.length) { out.ops.push(...r.ops); if (it.start) out.base[it.id] = it.start; }
   }
   return out;
 }
 
-/** The ids a drag holds. */
 export const idsOf = (st) => (st?.items ?? []).map((it) => it.id);
 /** Every way a drag ends goes through here. With `back`, first put back what generation `gen` still holds (writes.js
  *  putBack, which sends those things' last samples itself). Then the last pose sample of every other thing in the drag,

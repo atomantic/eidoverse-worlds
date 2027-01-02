@@ -19,6 +19,7 @@
 // The child runs with SKIP_OPT_SWEEP=1. Without the library (LIBRARY_DIR absent) it arrives by the failed-body path
 // and SAYS SO on its ok line; still a terminal boot.
 import { launchBrowser, ownedWorld } from '../harness/probe-harness.mjs';
+import { SKY_GUARD } from '../harness/sky-guard.mjs';
 import { tryUntil } from '../gate/wait.ts';
 import { beyondGpuNoise } from '../harness/gpu-noise.ts';
 
@@ -45,7 +46,7 @@ try {
   const pg = await page();
   // BOOT_CHECK_CLOUDS_OFF=1: the sky guard, before any module reads localStorage (sky.js): a cloudy sky bakes on the CPU
   // in headless Chromium and has frozen a small host
-  if (process.env.BOOT_CHECK_CLOUDS_OFF === '1') await pg.addInitScript(() => { try { localStorage.setItem('ew-cloud-quality', 'off'); } catch {} });
+  if (process.env.BOOT_CHECK_CLOUDS_OFF === '1') await pg.addInitScript(SKY_GUARD);
   const errs = [], logs = [], bodyErrs = [];
   pg.on('pageerror', e => errs.push(e.message));
   pg.on('console', m => { const t = m.text(); if (/^\[boot\]|^\[body\]|^\[render\]/.test(t)) logs.push(t); if (/^avatar\b/.test(t)) bodyErrs.push(t); });
@@ -65,11 +66,11 @@ try {
       backend: globalThis._r?.backend ? (globalThis._r.backend.isWebGLBackend ? 'webgl' : 'webgpu') : null, xrEnabled: !!globalThis._r?.xr?.enabled,
       tolerance: !!globalThis.__renderListTolerance, xrShadow: globalThis.__xrShadowPatched === true, xrPixelRatio: globalThis.__xrPixelRatioGuarded === true, xrPass: globalThis.__xrPassSplit === true, raysCanvas: !!document.querySelector('#splash .sp-rays'),
       hasBody: !!globalThis.EW?.me?.(),
-      capsule: !!globalThis.EW?.me?.()?.isCapsule,  // the body of last resort (capsulebody.js): an avatar error BEFORE it is the expected story
+      capsule: !!globalThis.EW?.me?.()?.isCapsule,  // the body of last resort (capsule-body.js): an avatar error BEFORE it is the expected story
       // REACHABILITY, not scrollWidth: html,body are overflow:hidden, so an off-viewport frame never reports overflow
       vw: innerWidth, vh: innerHeight,
       // chrome, not just frames: a control is reachable only if the pixel at its centre belongs to it
-      chrome: ['#dock', '.capnotice', '#micbtn', '#earbtn', '#emenu', '#stick', '#hintbar', '#trayzone']
+      chrome: ['#dock', '.capnotice', '#micbtn', '#earbtn', '#main-menu', '#stick', '#hintbar', '#trayzone']
         .map((sel) => { const e = document.querySelector(sel); if (!e) return null;
           const r = e.getBoundingClientRect(); if (!r.width || !r.height) return null;
           return { id: sel, x: Math.round(r.x), y: Math.round(r.y), right: Math.round(r.right), bottom: Math.round(r.bottom),
@@ -83,7 +84,7 @@ try {
           const cx = Math.round(r.left + r.width / 2), cy = Math.round(r.top + r.height / 2);
           const hit = document.elementFromPoint(cx, cy);
           const owner = hit && !(t === hit || t.contains(hit))
-            ? (['#dock', '.capnotice', '#micbtn', '#earbtn', '#emenu', '#stick'].find((s) => hit.closest(s)) ?? 'other')
+            ? (['#dock', '.capnotice', '#micbtn', '#earbtn', '#main-menu', '#stick'].find((s) => hit.closest(s)) ?? 'other')
             : null;
           return { id: (t.title || t.getAttribute('aria-label') || t.textContent || '?').trim().slice(0, 18), owner }; })
         .filter((c) => c.owner),
@@ -174,6 +175,14 @@ try {
     if (!s3.tilesSized) { fail(`the action bar was opened from the dock but no tile has a size (tilesInDom=${s3.tilesInDom}) — the B2 hit-test would measure nothing`); }
     checkGeometry(s3, `action bar open at ${s3.vw}x${s3.vh}`);
     barOpened = ` · action bar ${opened}: ${s3.tilesSized} tiles measured, none covered`;
+  }
+  // with no picture: the arrival is said, the keys are with the world by name, Enter reaches chat and Escape comes back.
+  // (On the bare page a screen reader keeps W, S and D for itself, and nothing else here says the page is up.)
+  if (!/(^|&)(spectate|renderer)(=|&|$)/.test(QUERY)) {
+    const at = () => pg.evaluate(() => { const a = document.activeElement; return `${a.getAttribute('role') ?? a.tagName}: ${a.getAttribute('aria-label') ?? ''}`; });
+    const said = await pg.evaluate(() => document.getElementById('said')?.textContent ?? ''), world1 = await at();
+    await pg.keyboard.press('Enter'); const chatAt = await at(); await pg.keyboard.press('Escape'); const back = await at();
+    if (!/You're in staging\./.test(said) || world1 !== 'application: staging, the 3D world' || chatAt !== 'TEXTAREA: say something' || back !== world1) fail(`a screen reader's way in is broken: ${JSON.stringify({ said, world1, chatAt, back })}`);
   }
   if (/(^|&)webgl=1(&|$)/.test(QUERY) && s.backend !== 'webgl') { fail(`?webgl=1 but backend=${s.backend}`); }
   if (wantXR && s.backend !== 'webgl') { fail(`XR boot without WebGPU-XR must ride WebGL, got backend=${s.backend}`); }

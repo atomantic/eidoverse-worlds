@@ -12,8 +12,8 @@ listed here.
   `idhash`, `rand_from_seed`, the emission shapes, the velocity spread, the
   hue rotation), and the module vocabulary of `ParticleProcessMaterial`
   (`scene/resources/particle_process_material.cpp`), ported to JavaScript.
-- **Where:** `shared/particlesim.js` (the port; its header lists every change
-  from Godot's behaviour), `shared/particle_effects.js` (the effect document's
+- **Where:** `shared/particle-sim.js` (the port; its header lists every change
+  from Godot's behaviour), `shared/particle-effects.js` (the effect document's
   modules follow Godot's parameter names and defaults).
 - **Source:** https://github.com/godotengine/godot, tag `4.7.2-stable`
   (commit `ed1daf0bf001b61586d9930840f2f1394092c079`), fetched 2026-10-07.
@@ -114,7 +114,7 @@ SOFTWARE.
 
 - **What:** the dichotomous plant math (`src/core/dichotomous.js`), the spray cards (`src/core/leaf-cards.js`)
   and the seeded rng (`src/core/rng.js`, verbatim).
-- **Where:** `client/lib/vegetation/vegetation_shrub_gen.js` (its header lists what was kept and removed).
+- **Where:** `client/lib/vegetation/vegetation-shrub-gen.js` (its header lists what was kept and removed).
 - **Source:** https://github.com/SkyeShark/SeedThree (the header names "SeedThree"; its `rng.js` matches this
   repo's copy line for line). Came here via eidoverse-video `@62365e9` (2026-08-27); the SeedThree commit is not recorded.
 - **Licence:** MIT (the repo's own LICENSE, checked 2026-11-08).
@@ -146,7 +146,6 @@ SOFTWARE.
 ## Vendored directories (notice kept beside the files)
 
 - `client/vendor/three-addons/htmlmesh.js` — three.js `HTMLMesh.js`, MIT; notice in `client/vendor/three-addons/LICENSE-three-MIT.txt`, changes in its header.
-- `client/lib/render/pointshadow.js` — three.js r186 `PointShadowNode.js`'s `pointShadowFilter`, MIT; notice in `client/vendor/three-addons/LICENSE-three-MIT.txt`, the change (near/far by `reference()`) in its header.
 - `client/vendor/piper/` — the piper_phonemize wasm build and its data, both GPL-3.0 (espeak-ng's library is statically linked into the `.wasm`; its MIT parts stay MIT); source, digests and terms in `client/vendor/piper/NOTICE.md`.
 - `client/vendor/ammo/` — ammo.js (Bullet Physics port), zlib; notice in `client/vendor/ammo/LICENSE-ammo-zlib.txt` (upstream's
   LICENSE, verbatim). Both files are byte-identical (git blob) to `builds/` at https://github.com/kripken/ammo.js commit
@@ -155,7 +154,7 @@ SOFTWARE.
 
 ## Used with the author's permission
 
-- `client/lib/ragdoll/ammodoll.js` (its tables in `client/lib/ragdoll/ammodoll-tuning.js`) — ported from
+- `client/lib/ragdoll/ammo-ragdoll.js` (its tables in `client/lib/ragdoll/ammo-ragdoll-tuning.js`) — ported from
   socketteer/ragdoll-physics (tables carried verbatim, per commit `9d6abcd69`). The repo isn't public (GitHub 404,
   2026-11-08) and has no licence file. Its author (GitHub socketteer, janus in the eidoverse dev channel), asked there
   whether it had a licence, answered on 2026-11-13T08:28:07Z: "i dont recall a decision on a license but i am fine with
@@ -163,4 +162,4 @@ SOFTWARE.
 
 ## Credited, licence not yet recorded
 
-- `client/lib/xr/xrwarm.js` — a shader-warming pattern from BasisVR (MIT, © 2024 Luke B Doolan), cited in its header.
+- `client/lib/xr/xr-warm.js` — a shader-warming pattern from BasisVR (MIT, © 2024 Luke B Doolan), cited in its header.

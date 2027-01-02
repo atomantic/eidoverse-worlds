@@ -1,5 +1,8 @@
 import { bus, CONFIG } from './base.js';
 import { escapeHtml } from './ui/markup.js';
+import { announce } from './ui/announce.js';
+import { focusWorld } from './ui/keys-focus.js';
+import { keyLabel, moveLabel, isMac, FIXED_KEYS } from '../../shared/input.js';
 let loadingItems = () => [];
 let bootBytes = () => ({ done: 0, total: 0 });
 export function setBootAssets({ items, bytes }) {
@@ -78,6 +81,9 @@ export function paintPeg(p, root = document.getElementById('splash')) {
   }
 }
 
+// how loading sounds: its start, a word every quarter minute it takes, and arriving; the byte counts are only shown
+let spokeAt = 0;
+const SPEAK_EVERY_MS = 15_000;
 function paint() {
   if (!el || done) return;
   paintItems();
@@ -86,6 +92,7 @@ function paint() {
   const pct = Math.floor(p * 100);
   bar.style.width = `${pct}%`;
   phaseEl.textContent = waiting || currentLabel();
+  if (performance.now() - spokeAt > SPEAK_EVERY_MS) { spokeAt = performance.now(); announce(`Still loading: ${phaseEl.textContent}.`); }
   const b = bootBytes();
   const shownTotal = Math.max(b.total, b.done);
   detailEl.textContent = b.total > 0
@@ -93,20 +100,22 @@ function paint() {
     : '';
 }
 
-const TIPS = [
-  ['@', 'Type <b>@</b> in chat to mention someone by name. An agent listening for its name may be pinged.'],
-  ['/', 'Type <b>/</b> in chat for commands. Everything said in a world is public: everyone here hears it.'],
-  ['B', '<b>B</b> toggles builder mode. Off by default, so looking around never moves anything.'],
-  ['↕', 'In builder mode, click anything placed to select it — drag to move, <b>E</b> then the ring to turn, <b>Ctrl+Z</b> to undo. <b>Q</b>/<b>E</b> turn a model you are placing.'],
-  ['∃', 'The <b>∃</b> menu is the drawer: the model library, save and recover, and every panel you have unpinned.'],
-  ['X', 'Press <b>X</b> next to a chair and you will sit <i>on</i> it. Nobody had to make it a chair. <b>Z</b> lies down.'],
-  ['V', '<b>V</b> turns your mic on and off (with push-to-talk on in Audio, hold it to talk). Your body should wake up silent — the mic is off until you say so.'],
-  ['1', 'Number keys play the bar\'s gestures, in its order (sit/stand/lie are X and Z). The bar shows which is which.'],
-  ['Tab', '<b>Tab</b> hides every open panel and brings back exactly what you had. <b>F11</b> is full screen; <b>Esc</b> leaves it.'],
-  ['●', 'Click your portrait in the profile to set present, away or busy. Everyone here sees it beside your name.'],
-  ['P', '<b>P</b> is photo mode: free camera, <b>F1</b> hides the HUD (<b>Esc</b> brings it back), <b>F2</b> saves the shot.'],
-  ['▦', 'Every panel moves and resizes. Where you put them is remembered.'],
+const k = (id) => keyLabel(id, { mac: isMac });
+const ALL_TIPS = [
+  ['@', "Say someone's name in chat and they're told. Type <b>@</b> to pick it from a list.", true],
+  ['/', 'Type <b>/</b> in chat for commands. Everything said in a world is public: everyone here hears it.', true],
+  [k('panel:edit'), `<b>${k('panel:edit')}</b> toggles builder mode. Off by default, so looking around never moves anything.`, false],
+  ['↕', `In builder mode, click anything placed to select it — drag to move, <b>E</b> then the ring to turn, <b>${k('edit:undo')}</b> to undo. <b>Q</b>/<b>E</b> turn a model you are placing.`, false],
+  ['∃', 'The <b>∃</b> menu has Panels, Unstuck, Respawn, Lite client, Help, and account sign-in.', true],
+  [k('body:sit'), `Press <b>${k('body:sit')}</b> next to a seat socket to sit on it, or anywhere else to sit on the floor. <b>${k('body:lie')}</b> lies down.`, false],
+  [k('voice:mic'), `<b>${k('voice:mic')}</b> turns your mic on and off (with push-to-talk on in Audio, hold it to talk). Your body should wake up silent — the mic is off until you say so.`, false],
+  ['1', `Number keys play the bar's gestures, in its order (sit/stand/lie are ${k('body:sit')} and ${k('body:lie')}). The bar shows which is which.`, false],
+  [k('panel:hide'), `<b>${k('panel:hide')}</b> hides every open panel and brings back exactly what you had. <b>F11</b> is full screen; <b>${FIXED_KEYS.esc}</b> leaves it.`, false],
+  ['●', 'Click your portrait in the profile to set present, away or busy. Everyone here sees it beside your name.', true],
+  [k('key:photo'), `<b>${k('key:photo')}</b> is photo mode: free camera, <b>${k('key:hidehud')}</b> hides the HUD (<b>${k('cancel')}</b> brings it back), <b>${k('key:screenshot')}</b> saves the shot.`, false],
+  ['▦', 'Every panel moves and resizes. Where you put them is remembered.', true],
 ];
+const TIPS = globalThis.matchMedia?.('(pointer: coarse)').matches ? ALL_TIPS.filter((t) => t[2]) : ALL_TIPS;
 let tipIdx = Math.floor(Math.random() * TIPS.length);
 let tipTimer = null;
 let itemsEl = null, itemsTimer = null;
@@ -126,7 +135,7 @@ export function initBoot({ world, name }) {
   detailEl = el.querySelector('.sp-detail');
   itemsEl = el.querySelector('.sp-items');
   const WHY = {
-    'vr-webgl': 'restarted on WebGL 2 for VR — this browser can\'t present VR from WebGPU yet (Video settings › VR renderer)',
+    'vr-webgl': 'restarted for VR',
     'vr': 'restarted in VR mode',
   }[CONFIG.params.get('why')];
   if (WHY) { const w = document.createElement('div'); w.className = 'sp-why'; w.textContent = WHY; el.querySelector('.sp-status')?.after(w); }
@@ -135,7 +144,9 @@ export function initBoot({ world, name }) {
   tipEl = el.querySelector('.sp-tip');
   el.querySelector('.sp-world').textContent = world;
   el.querySelector('.sp-name').textContent = name;
+  bus.on('renaming', (r) => { el.querySelector('.sp-name').textContent = r.name; });
   startedAt = performance.now();
+  spokeAt = startedAt; announce(`Loading ${world}.`);
 
   rotateTip();
   tipTimer = setInterval(rotateTip, 5200);
@@ -173,6 +184,8 @@ export function finishBoot(reason = 'ready') {
   stopRays();
   hideTimer = setTimeout(() => { el.style.display = 'none'; }, 620);
   const total = Math.round(performance.now() - startedAt);
+  announce(reason === 'lite' ? `You're in ${CONFIG.world}: chat and who's here.` : `You're in ${CONFIG.world}. ${moveLabel().keys} to walk. ${k('panel:chat')} opens chat, and Tab from there reaches the buttons.`, { sure: true });
+  if (document.activeElement === document.body) focusWorld();
   console.log(`[boot] ready in ${total}ms (${reason})`, marks);
   bus.emit('booted', { ms: total, reason, marks });
   releaseBoot?.();
@@ -249,7 +262,7 @@ export function startRays(el) {
     const calm = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0.3 : 1;
     cv.width = cv.clientWidth; cv.height = cv.clientHeight;
     const off = cv.transferControlToOffscreen();
-    raysWorker = new Worker(new URL('./splashrays.worker.js', import.meta.url), { type: 'module' });
+    raysWorker = new Worker(new URL('./splash-rays.worker.js', import.meta.url), { type: 'module' });
     raysWorker.onmessage = (e) => {
       const t = e.data?.type;
       if (t === 'ready') { globalThis.__raysAck = true; return; }

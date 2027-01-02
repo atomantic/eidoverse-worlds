@@ -5,8 +5,8 @@
 //
 // Each tier is the REAL module; no server process, no browser:
 //   3. the browser   client/lib/realize/models.js over test/stubs/unknown-comp-stub.mjs (lod-client-stub.mjs's cone), fed the views a client folds
-//                    from a scratch world behind the real door (test/harness/scratchworld.ts)
-//   5. inspector     shared/editschema.js — reads either spelling, writes new on edit, through the authority
+//                    from a scratch world behind the real door (test/harness/scratch-world.ts)
+//   5. inspector     shared/edit-schema.js — reads either spelling, writes new on edit, through the authority
 // (Tiers 1, 2 and 4 were protocol v1's and went with it, 2026-10-07; the numbers stay.)
 import "../harness/fixture-ids.ts";   // fixtures seed the ids they read (R 10-17: writers never choose ids)
 import { plugin } from 'bun';
@@ -15,8 +15,7 @@ import { fileURLToPath } from 'node:url';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { COMPONENTS } from '../../shared/protocol/componentspec.js';
-const LD = COMPONENTS.light.defaults;   // the registry's light defaults (spec/registry-pin.json pins the numbers)
+const LD = (await import('../../shared/protocol/component-spec.js')).materialize('light', {}).value;   // the registry's light, a point's defaults written in (intensity is by kind: its when rules)
 import { suite } from "../gate/suite.ts";
 
 // the realizer's renderer/network cone, stubbed exactly as unknown-comp-test does
@@ -26,7 +25,7 @@ const SPY = fileURLToPath(new URL('../stubs/unknown-comp-report-spy.mjs', import
 plugin({
   name: 'components-wire-stub',
   setup(b) {
-    for (const f of ['^\\.\\./(core|assets|colliders|(render/)?lightrig|(render/)?lightgizmo|world|(render/)?materials)\\.js$']) {
+    for (const f of ['^\\.\\./(core|assets|colliders|(render/)?light-rig|(render/)?light-gizmo|world|(render/)?materials)\\.js$']) {
       stubResolve(b, new RegExp(f), () => ({ path: STUB }));
     }
     // the realizer's report(), recorded; everyone else gets the real base.js (the real bus)
@@ -44,7 +43,7 @@ const jeq = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const entScaleOf = (e: any) => { const s = e?.scale3 ?? e?.scale ?? 1; return Array.isArray(s) && s.every((x: number) => x === s[0]) ? s[0] : s; };
 
 const LAMP = 'eidoverse/assets/models/lamp.glb';
-const { scratchWorld } = await import('../harness/scratchworld.ts');
+const { scratchWorld } = await import('../harness/scratch-world.ts');
 
 // ---- 3. the browser realizer --------------------------------------------------
 console.log('\n3. the browser (client/lib/realize/models.js, real bus + state, stubbed renderer)');
@@ -91,14 +90,20 @@ const settle = async () => { for (let i = 0; i < 6; i++) { M.residencySweep?.();
   const rq = (id: string) => stub.lightRequests.get(`complight:${id}`);
   check('the light component on the Empty becomes a rig request that follows the Empty\'s object, with its fields and the defaults',
     rq('pivot')?.obj === piv && rq('pivot').keep === true && rq('pivot').intensity === 30 && rq('pivot').range === 10 && rq('pivot').color === 0xffd9a0 && rq('pivot').dayAware === true && rq('pivot').authored === true, JSON.stringify({ ...rq('pivot'), obj: !!rq('pivot')?.obj }));
-  check('…and its gizmo is a child of the Empty (a bare bulb is seen, and selectable)', piv?.children.some((c: any) => c.userData.gizmo), JSON.stringify(piv?.children.map((c: any) => c.type)));
+  const ball = (id: string) => stub.entities.get(id)?.children.filter((c: any) => c.userData.gizmo).length;
+  check('…and it wears no ball while nobody here is building: a visitor sees the light, not its handle', ball('pivot') === 0 && ball('lamp-light') === 0, JSON.stringify([ball('pivot'), ball('lamp-light')]));
+  const { bus: realBus } = await import('../../client/lib/base.js');
+  realBus.emit('build-mode', true);
+  check('…entering build mode gives every bare light one ball, a child of its own Empty, to find and pick it by', ball('pivot') === 1 && ball('lamp-light') === 1, JSON.stringify([ball('pivot'), ball('lamp-light')]));
   // a lamp here is a model with a light on its own child (a light may also sit on the model itself: components compose)
   const lamp = stub.entities.get('lamp'); const lampLight = stub.entities.get('lamp-light');
   check('a lamp (Model + child light): the child Empty rides the REALIZED model and its request follows the child, daytime: "full" → not day-aware',
     !!lamp && !!lamp.userData.lib && lampLight?.parent === lamp && rq('lamp-light')?.obj === lampLight && rq('lamp-light').color === 0xff8800 && rq('lamp-light').range === 7 && rq('lamp-light').dayAware === false, JSON.stringify({ ...rq('lamp-light'), obj: rq('lamp-light')?.obj?.userData, parent: lampLight?.parent?.userData }));
   let lampGizmo = false; lamp?.traverse((o: any) => { if (o.userData?.gizmo && o.parent !== lampLight) lampGizmo = true; });
   check('…with NO gizmo mesh inside the model itself (it would join the collider, the lamp scan, the caster scan); the bulb\'s gizmo hangs on the child', !lampGizmo && !!lampLight?.children.some((c: any) => c.userData.gizmo));
-  // where the rig puts a request's light (lightrig.js worldPosOf): its object's world position, else its parked pos
+  realBus.emit('build-mode', false);
+  check('…and leaving build mode takes them off again, with the lights still lit', ball('pivot') === 0 && ball('lamp-light') === 0 && !!rq('pivot') && !!rq('lamp-light'), JSON.stringify([ball('pivot'), ball('lamp-light')]));
+  // where the rig puts a request's light (light-rig.js worldPosOf): its object's world position, else its parked pos
   const lit = (id: string) => { const r = rq(id); if (!r) return null; const p = r.obj ? r.obj.getWorldPosition(new stub.THREE.Vector3()).toArray() : r.pos; return p?.map((x: number) => +x.toFixed(6) + 0); };
   // F1 (10-12): a child's record pos is carrier-LOCAL. With no realized carrier to mount into, it waits mounted in the
   // far lamp's STAND-IN, a bare Group at the lamp's folded world pose, so its own transform stays local like every
@@ -123,6 +128,11 @@ const settle = async () => { for (let i = 0; i < 6; i++) { M.residencySweep?.();
   // live
   live('set', { id: 'pivot', component: 'light', value: { intensity: 2, color: 0x00ff00 } });
   check('live: a changed light component updates the request in place (important cleared, colour, intensity)', rq('pivot')?.intensity === 2 && rq('pivot').keep === false && rq('pivot').color === 0x00ff00 && rq('pivot').obj === piv, JSON.stringify({ ...rq('pivot'), obj: !!rq('pivot')?.obj }));
+  check('live: a light that does not ask for shadows asks the rig for none', rq('pivot')?.shadows === false, JSON.stringify({ shadows: rq('pivot')?.shadows }));
+  live('set', { id: 'pivot', component: 'light', value: { intensity: 2, color: 0x00ff00, shadows: true } });
+  check('live: light.shadows reaches the rig\'s request (the owner says which lights cast)', rq('pivot')?.shadows === true && rq('pivot').obj === piv, JSON.stringify({ shadows: rq('pivot')?.shadows }));
+  live('set', { id: 'pivot', component: 'light', value: { intensity: 2, color: 0x00ff00 } });
+  check('…and a light that stops asking stops asking the rig', rq('pivot')?.shadows === false, JSON.stringify({ shadows: rq('pivot')?.shadows }));
   live('set', at('pivot', [5, 5, 5]));
   check('live: moving the Empty moves its Group (and the request rides it)', jeq(piv.position.toArray().map((x: number) => +x.toFixed(9)), [5, 5, 5]) && rq('pivot')?.obj === piv, JSON.stringify(piv.position));
   live('set', at('farlamp', [700, 0, 0]));
@@ -157,7 +167,7 @@ const settle = async () => { for (let i = 0; i < 6; i++) { M.residencySweep?.();
   live('delete', { id: 'e2' });
   check('live: removing an Empty retires its Group and releases its light', !stub.entities.has('e2') && !e2.parent && !rq('e2'));
   const spy: any = await import('../stubs/unknown-comp-report-spy.mjs');
-  const { planReconcile } = await import('../../client/lib/realize/models_field.js');
+  const { planReconcile } = await import('../../client/lib/realize/models-field.js');
   const plan = planReconcile({ a: { pos: [0, 0, 0] }, b: { model: LAMP, pos: [0, 0, 0] }, c: { pos: [0, 1, 0], light: {} } },
     new Map([['a', {}], ['b', { model: LAMP }], ['c', {}]]));
   check('reconcile (rejoin) leaves a standing Empty alone — no retire-and-rebuild churn', plan.create.length === 0 && plan.retire.length === 0, JSON.stringify(plan));
@@ -169,6 +179,8 @@ const settle = async () => { for (let i = 0; i < 6; i++) { M.residencySweep?.();
   bus.emit('build-mode', true);
   live('create', { id: 'e3', components: { transform: { pos: [0, 0, 15] } } });
   check('build mode on: every Empty wears a pickable marker, including one created while editing', marker(piv) && marker(stub.entities.get('e3')));
+  const e3 = stub.entities.get('e3'); e3.userData.pictured = true; bus.emit('pictured', 'e3'); const hidden = !marker(e3); e3.userData.pictured = false; bus.emit('pictured', 'e3');
+  check('R 12-23: one mark a thing: a decal you can see wears no octahedron, and gets it back once it lies on nothing', hidden && marker(e3));
   bus.emit('build-mode', false);
   check('build mode off: the markers come off again', !marker(piv) && !marker(stub.entities.get('e3')));
   // F1 pins: a waiting child composes its carrier's whole folded pose (turn, scale) with its own offset, follows a change
@@ -180,7 +192,7 @@ const settle = async () => { for (let i = 0; i < 6; i++) { M.residencySweep?.();
     stub.entities.get('farlamp') === null && jeq(lit('farlamp-light'), [704, 2, 0]) && inStandIn(farChild, 'farlamp'), JSON.stringify(lit('farlamp-light')));
   // review S1: what the gizmo's release commits (gizmo.js endDrag: the object's own position, turn and scale through
   // poseEdits) must be the LOCAL pose, so a zero-length nudge of a waiting child writes the offset it already has
-  const { poseEdits, editOps } = await import('../../shared/editschema.js');
+  const { poseEdits, editOps } = await import('../../shared/edit-schema.js');
   const fcRec = S.state.st.entities['farlamp-light'];
   const gz = { pos: farChild.position.toArray(), q: farChild.quaternion.toArray(), scale: farChild.scale.toArray() };
   const nudge = editOps(fcRec, 'farlamp-light', { ...poseEdits(fcRec, 'farlamp-light', 'move', gz), ...poseEdits(fcRec, 'farlamp-light', 'scale', gz) }, { world: S.state.st.entities });
@@ -245,11 +257,11 @@ const settle = async () => { for (let i = 0; i < 6; i++) { M.residencySweep?.();
 
 // ---- 5. the inspector ----------------------------------------------------------
 // editOps plans door requests; what an edit DOES is checked through the real authority on a scratch world
-// (test/harness/scratchworld.ts).
-console.log('\n5. the inspector (shared/editschema.js: reads either spelling, writes new on edit, through the authority)');
+// (test/harness/scratch-world.ts).
+console.log('\n5. the inspector (shared/edit-schema.js: reads either spelling, writes new on edit, through the authority)');
 {
-  const { inspectSchema, editOps, fieldAt } = await import('../../shared/editschema.js');
-  const { scratchWorld } = await import('../harness/scratchworld.ts');
+  const { inspectSchema, editOps, fieldAt } = await import('../../shared/edit-schema.js');
+  const { scratchWorld } = await import('../harness/scratch-world.ts');
   const ed = (ent: any, set: Record<string, unknown>) => editOps(ent, 'x', set);
   const opsOf = (r: any) => JSON.stringify(r.ops);
   // the edit through the door: `x` seeded as `ent`, the ops sent as one request, the view read back

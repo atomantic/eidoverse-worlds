@@ -7,7 +7,7 @@
 // lite page with ?renderer used to send both flags. A roaming one was sent into a world and
 // answered every screenshot there "this client has no renderer", and because the world then had a
 // renderer, no working one was ever sent (2026-10-24). net.js sendJoin now claims the role only when a
-// screenshot renderer is wired (main.js wires net_capture.js; lite.js wires none). A page that claims neither
+// screenshot renderer is wired (main.js wires net-capture.js; lite.js wires none). A page that claims neither
 // flag still asks to be invisible (spectate). A door key admits it as a spectator; the renderers'
 // credential admits renderers only: with a door key set it refuses it (4003 "bad token", server.ts join; a row of test/server/renderer-cred-test.ts). Either way,
 // the broker never routes a screenshot to it.
@@ -115,7 +115,7 @@ console.log("the entry points wire what this test assumes");
   const drawBlock = m.match(/if\s*\(\s*CONFIG\.drawOnDemand\s*\)\s*\{([^\n]+)\}/)?.[1] ?? "";
   check("main.js disables render, pins non-persistent full detail, and wires setScreenshotPrepare(prepareCapture) under CONFIG.drawOnDemand",
     /setSystemEnabled\(\s*['"]render['"]\s*,\s*false\s*\)/.test(drawBlock)
-    && /setFullDetail\(\s*true\s*,\s*\{\s*persist:\s*false\s*\}\s*\)/.test(drawBlock)
+    && /settings\.hold\(\{ 'quality\.fullDetail': true \}\)/.test(drawBlock)
     && /setScreenshotPrepare\(\s*prepareCapture\s*\)/.test(drawBlock),
     drawBlock.trim());
 }

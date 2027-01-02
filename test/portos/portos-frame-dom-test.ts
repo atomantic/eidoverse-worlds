@@ -1,4 +1,4 @@
-// The REAL frame receiver (client/lib/portosframe.js) and the REAL use prompt (client/lib/ui/useprompt.js), which is where
+// The REAL frame receiver (client/lib/portosframe.js) and the REAL use prompt (client/lib/ui/use-prompt.js), which is where
 // the current protocol offers a thing's contextual action (E, the pad's X / □, a tap). Fork-only (docs/portos-frame.md).
 // No GPU, no live world: the use prompt's other imports are stubs, the world is a map of flat component bags.
 // Configuration timing and stale-message guards use promises, never sleeps.
@@ -29,20 +29,20 @@ const uses: string[] = [];
 const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 100);
 camera.position.set(0, 1.6, 2); camera.lookAt(0, 1, 0); camera.updateMatrixWorld();
 mock.module(`${base}core.js`, () => ({ THREE, camera }));
-mock.module(`${base}world.js`, () => ({ bags: () => bags, bagOf: (id: string) => bags.get(id) ?? null, entities, objectOfId: (id: string) => id }));
-mock.module(`${base}edit/myview.js`, () => ({ outOfMyView: () => false }));
+mock.module(`${base}world.js`, () => ({ bags: () => bags, componentMapOf: (id: string) => bags.get(id) ?? null, entities, objectOfId: (id: string) => id }));
+mock.module(`${base}edit/my-view.js`, () => ({ outOfMyView: () => false }));
 mock.module(`${base}base.js`, () => ({ bus: { on() {}, emit() {} } }));
 mock.module(`${base}ui/actions.js`, () => ({ register() {} }));
-mock.module(`${base}xr/xrask.js`, () => ({ xrActive: () => false }));
-mock.module(`${base}ui/plainwords.js`, () => ({ nameOf: (id: string) => id, plain: (w: string) => w }));
+mock.module(`${base}xr/xr-ask.js`, () => ({ xrActive: () => false }));
+mock.module(`${base}ui/entity-names.js`, () => ({ nameOf: (id: string) => id, plain: (w: string) => w }));
 mock.module(`${base}net.js`, () => ({ sendRequest: async () => ({ ok: true }) }));
-mock.module(`${base}thingphysics.js`, () => ({ requestWithBody: async (_v: string, a: any) => { uses.push(`${a.id}:${a.action}`); return { ok: true }; } }));
+mock.module(`${base}hand-actions.js`, () => ({ requestWithBody: async (_v: string, a: any) => { uses.push(`${a.id}:${a.action}`); return { ok: true }; } }));
 mock.module(`${base}ui/ui.js`, () => ({ flashHint() {}, isOverlayOpen: () => false }));
 mock.module(`${base}player/input.js`, () => ({ usePrompt: () => 'E' }));
 mock.module(`${base}ui/markup.js`, () => ({ html: (s: TemplateStringsArray, ...v: unknown[]) => String.raw({ raw: s }, ...v) }));
 
 const { requestIdentityRename, setDepartureHandler, portosSession } = await import('../../client/lib/portosframe.js');
-const { initUsePrompt, usable, useNearest } = await import('../../client/lib/ui/useprompt.js');
+const { initUsePrompt, usable, useNearest } = await import('../../client/lib/ui/use-prompt.js');
 initUsePrompt({ myPos: () => ({ x: 0, y: 0, z: 0.5 }), camera, editing: () => false, busy: () => false });
 
 const thing = (id: string, bag: any) => { bags.set(id, bag); const o = new THREE.Group(); o.position.set(0, 0, 0); entities.set(id, o); };
