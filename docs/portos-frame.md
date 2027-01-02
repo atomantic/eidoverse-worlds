@@ -97,7 +97,7 @@ Carried on `portos`, not offered upstream (docs/FORK.md, docs/portos-frame.md).
 
 PortOS retains destination selection, guest admission, and the departure
 handshake. The pad's X / □ is the same contextual action as E or a tap: the use
-prompt (`client/lib/ui/useprompt.js`), which for a thing carrying `portos/link`
+prompt (`client/lib/ui/use-prompt.js`), which for a thing carrying `portos/link`
 only requests the already-validated host route — no travel URL or credential is
 ever accepted by the input layer. PortOS's main Eidoverse iframe already
 declares `gamepad`; its guest iframe must also delegate it for cross-origin

@@ -21,14 +21,28 @@ try {
     const box = (x, y, z, s = 1) => { const m = new THREE.Mesh(new THREE.BoxGeometry(s, s, s), new THREE.MeshBasicNodeMaterial({ color: 0x000000 })); m.position.set(x, y, z); scene.add(m); return m; };
     g.__box = box; g.__at = (o) => { const p = o.clone().project(camera); return [(p.x + 1) / 2, (1 - p.y) / 2]; };
     // draw from eye to at, and read the linear value under each named world point (or direction from the eye)
-    g.__read = async (eye, at, points, frames = 8) => { const { captureFrom, prepareCapture } = await import('/lib/render/capture.js'), V = (a) => new THREE.Vector3(...a);
+    g.__read = async (eye, at, points, frames = 8, planes = null) => { const { captureFrom, prepareCapture } = await import('/lib/render/capture.js'), V = (a) => new THREE.Vector3(...a);
       for (let i = 0; i < frames; i++) await new Promise((r) => requestAnimationFrame(r));
       if (frames) { camera.position.set(...eye); camera.lookAt(V(at)); await prepareCapture(); }   // a program still linking leaves its thing out of the picture
       camera.position.set(...eye); (await import('/lib/realize/water-volumes.js')).updateWaterView();   // the page's own camera wanders between frames, under water too
-      const url = captureFrom(V(eye), V(at)), im = new Image(); const uv = Object.fromEntries(Object.entries(points).map(([k, p]) => [k, g.__at(V(p))])); im.src = url; await im.decode();
+      const url = captureFrom(V(eye), V(at)), im = new Image(); const uv = Object.fromEntries(Object.entries(points).map(([k, p]) => [k, g.__at(V(p))]));
+      // The page's live camera can move while the image decodes; retain the exact projection used for the capture.
+      const pose = planes ? { world: camera.matrixWorld.clone(), inverse: camera.projectionMatrixInverse.clone() } : null;
+      im.src = url; await im.decode();
       const c = document.createElement('canvas'); c.width = im.width; c.height = im.height; const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(im, 0, 0);
       const lin = (v) => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
-      return Object.fromEntries(Object.entries(uv).map(([k, [u, v]]) => { const d = x.getImageData(Math.round(u * im.width) - 1, Math.round(v * im.height) - 1, 3, 3).data; let t = 0; for (let i = 0; i < 36; i += 4) t += lin(d[i]); return [k, +(t / 9).toFixed(4)]; })); };
+      return Object.fromEntries(Object.entries(uv).map(([k, [u, v]]) => {
+        const px = Math.round(u * im.width) - 1, py = Math.round(v * im.height) - 1, d = x.getImageData(px, py, 3, 3).data;
+        if (planes && k in planes) {
+          // Near the horizon, the nine pixels in a patch intersect a horizontal surface at different distances.
+          const from = new THREE.Vector3().setFromMatrixPosition(pose.world);
+          const samples = Array.from({ length: 9 }, (_, i) => {
+            const ndcX = 2 * (px + i % 3 + 0.5) / im.width - 1, ndcY = 1 - 2 * (py + Math.floor(i / 3) + 0.5) / im.height;
+            const direction = new THREE.Vector3(ndcX, ndcY, 0.5).applyMatrix4(pose.inverse).applyMatrix4(pose.world).sub(from).normalize();
+            return { value: lin(d[i * 4]), metres: (planes[k] - from.y) / direction.y }; });
+          return [k, samples];
+        }
+        let t = 0; for (let i = 0; i < 36; i += 4) t += lin(d[i]); return [k, +(t / 9).toFixed(4)]; })); };
     g.__env = async (e) => (await import('/lib/sky/sky.js')).applyEnvironment({ tonemapMode: 'linear', fogDensity: 0, fogLightColor: 0xffffff, ...e }); return true;`);
   const s0 = await js(`const { scene } = await import('/lib/core.js'), node = scene.fogNode, dome = scene.children.some((c) => c.name === 'sky fog');
     await __env({ fogHeight: 3, fogHeightDensity: 0.1 }); const kept = !!node && scene.fogNode === node; await __env({}); return { kept, dome };`);
@@ -44,13 +58,27 @@ try {
     near(a.near, share(K, dNear)) && near(a.mid, share(K, dMid)) && near(a.far, share(K, dFar)) && near(a.high, share(K, dHigh)),
     JSON.stringify({ a, want: [dNear, dMid, dFar, dHigh].map((d) => +share(K, d).toFixed(4)) }));
 
-  // (the software renderer draws no ground at all from an exactly level eye, layer or not: so the eye looks a little down)
-  // the sky: hidden at the horizon, thin overhead; and the default ground is fogged as a thing lying on it is
-  const b = await js(`__flat = __box(0, 0, -15, 6); __flat.scale.y = 0.001; __flat.position.y = 0.01; const { THREE, ground } = await import('/lib/core.js');
-    const r = await __read([0, 1.5, 0], [0, 1.2, -10], { flat: [0, 0, -15], ground: [5, 0, -15] }), s = await __read([0, 1.5, 0], [0, 6, -10], { horizon: [30, 6, -100], up: [0, 61.5, -60] }); return { ...r, ...s };`);
-  const slant = share(K, Math.hypot(1.5, 15));
-  check("FL3 the default ground wears the layer as a thing on it does (the ground's own dark colour is all the difference)", near(b.flat, slant) && near(b.ground, slant, 0.03), JSON.stringify({ b, want: +slant.toFixed(4) }));
-  check("FL4 the layer covers the sky at the horizon and thins towards overhead", b.horizon > 0.9 && near(b.up, share(K, 1.5 * Math.SQRT2), 0.03), JSON.stringify(b));
+  // The default ground is a lit, coloured surface, not a black control. Measure its dry red channel with
+  // the same view, then apply the white fog's linear mixture at each sampled pixel's actual distance.
+  const b = await js(`__flat = __box(0, 0, -15, 6); __flat.scale.y = 0.001; __flat.position.y = 0.01;
+    const eye = [0, 1.5, 0], at = [0, 1.2, -10], points = { flat: [0, 0.013, -15], ground: [5, 0, -15] }, planes = { flat: 0.013, ground: 0 };
+    await __env({}); const dry = await __read(eye, at, points, 8, planes);
+    await __env({ fogHeight: 3, fogHeightDensity: ${K} }); const wet = await __read(eye, at, points, 8, planes);
+    const s = await __read([0, 1.5, 0], [0, 6, -10], { horizon: [30, 6, -100], up: [0, 61.5, -60] }); return { dry, wet, ...s };`);
+  type PlaneSample = { value: number; metres: number };
+  const mean = (values: number[]) => values.reduce((sum, value) => sum + value, 0) / values.length;
+  const channel = (samples: PlaneSample[]) => mean(samples.map(({ value }) => value));
+  const mixed = (dry: number, metres: number) => dry + (1 - dry) * share(K, metres);
+  const want = (samples: PlaneSample[]) => mean(samples.map(({ value, metres }) => mixed(value, metres)));
+  const matchingView = (dry: PlaneSample[], wet: PlaneSample[]) =>
+    dry.length === 9 && wet.length === 9 && dry.every(({ metres }, i) => metres > 0 && Number.isFinite(metres) && near(metres, wet[i].metres, 0.001));
+  const flatWant = want(b.dry.flat), groundWant = want(b.dry.ground);
+  check("FL3 the default ground and the black control both wear the layer according to their own distance and unfogged colour",
+    matchingView(b.dry.flat, b.wet.flat) && matchingView(b.dry.ground, b.wet.ground) &&
+    channel(b.dry.flat) < 0.005 && channel(b.dry.ground) > 0.01 && channel(b.dry.ground) < 0.9 &&
+    near(channel(b.wet.flat), flatWant) && near(channel(b.wet.ground), groundWant, 0.03),
+    JSON.stringify({ flat: channel(b.wet.flat), ground: channel(b.wet.ground), dry: { flat: channel(b.dry.flat), ground: channel(b.dry.ground) }, want: { flat: flatWant, ground: groundWant } }));
+  check("FL4 the layer covers the sky at the horizon and thins towards overhead", b.horizon > 0.9 && near(b.up, share(K, 1.5 * Math.SQRT2), 0.03), JSON.stringify({ horizon: b.horizon, up: b.up }));
 
   // from above, straight down: Godot's fog_height, number for number
   const c = await js(`return await __read([0, 12, -14.5], [0, 0, -15], { flat: [0, 0, -15] });`);
